@@ -2,6 +2,7 @@
 
 ## Where to start
 
+- [Native 3D](docs/GPU.md) · Load a mesh once, choose a material, rotate and deform it, and test frame times. [Live demo](demo/live_gpu.zag) · [Surface shaders](docs/SURFACE.md).
 - [Fur buttons](docs/FUR.md) · The [tiny demo](demo/fur_button.zag) draws a button with `fur.button`. Change the style or advance a press with elapsed seconds. The caller handles input.
 - [3D mesh viewer](docs/MESH.md) · Use `study.save` for a framed cutaway or control projection, lighting and clipping with `mesh`. [Rendering example](demo/mesh.zag).
 - [Wet paint](zk/wet.zag) · Mix carried pigment, wetness and paint height. [Brush tests](tests/wet.zag).

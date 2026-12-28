@@ -1,0 +1,21 @@
+#!/bin/sh
+# Linux x86-64. Only the runtime SONAMEs are needed.
+set -eu
+cd "$(dirname "$0")/.."
+extra=""
+case "${1:-}" in
+    --live|--live-test)
+        src=demo/live_gpu.zag; bin=out/gpu-live
+        extra="--needed libSDL2-2.0.so.0"
+        if [ "$1" = --live-test ]; then export SDL_VIDEODRIVER=offscreen; fi
+        ;;
+    --test) src=tests/gpu.zag; bin=out/gpu-tests ;;
+    --stage) src=demo/stage.zag; bin=out/gpu-stage ;;
+    --run|--bench|'') src=demo/gpu.zag; bin=out/gpu-demo ;;
+    *) echo "usage: $0 [--live ASSETS | --live-test ASSETS | --test [msaa] | --run ASSETS | --bench ASSETS | --stage ASSETS [adaptive]]" >&2; exit 2 ;;
+esac
+mkdir -p out
+"${ZNC:-../zag/zag-poc/znc}" "$src" --no-zagd --analyze-strict --dynamic \
+    --needed libEGL.so.1 --needed libGLESv2.so.2 $extra -o "$bin"
+if [ "${1:-}" != --live ]; then export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"; fi
+if [ "$#" -gt 0 ]; then exec "$bin" "$@"; fi

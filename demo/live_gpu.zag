@@ -1,0 +1,192 @@
+// SDL owns the window and context. No staging image or CPU readback.
+@import("std:rt")
+@import("../zk/gpu.zag") as gpu
+@import("../core/math.zag") as m
+@import("../zk/cadence.zag") as cadence
+
+extern fn SDL_Init(flags:i32) i32 @cabi @io;
+extern fn SDL_Quit() void @cabi @io;
+extern fn SDL_GetError() *u8 @cabi @io;
+extern fn SDL_GL_SetAttribute(k:i32,v:i32) i32 @cabi @io;
+extern fn SDL_CreateWindow(title:@borrows *u8,x:i32,y:i32,w:i32,h:i32,flags:i32) i64 @cabi @io;
+extern fn SDL_DestroyWindow(w:i64) void @cabi @io;
+extern fn SDL_GL_CreateContext(w:i64) i64 @cabi @io;
+extern fn SDL_GL_DeleteContext(c:i64) void @cabi @io;
+extern fn SDL_GL_SetSwapInterval(n:i32) i32 @cabi @io;
+extern fn SDL_GL_SwapWindow(w:i64) void @cabi @io;
+extern fn SDL_PollEvent(e:@borrows_mut *u8) i32 @cabi @io;
+extern fn SDL_WaitEvent(e:@borrows_mut *u8) i32 @cabi @io;
+extern fn SDL_PushEvent(e:@borrows_mut *u8) i32 @cabi @io;
+extern fn SDL_Delay(ms:i32) void @cabi @io;
+
+struct Input {
+    yaw:f64, pitch:f64, split:f64, x:f64, y:f64, px:f64, py:f64,
+    spin:bool, press:bool, quit:bool, copper:bool, energy:f64,
+}
+
+// Linux SDL2 event layout. Only coordinates and keycodes are needed.
+fn word(e:@borrows *u8,i:i32) i32 {
+    return ((e[i] as i64) | ((e[i+1] as i64)<<8) | ((e[i+2] as i64)<<16) | ((e[i+3] as i64)<<24)) as i32;
+}
+
+fn event(s:@borrows_mut *Input,e:@borrows *u8) void {
+    let t:i32=word(e,0);
+    if (t==256 || (t==512 && e[12]==14)) { s.*.quit=true; }
+    if (t==512 && e[12]==13) { s.*.spin=false; s.*.press=false; }
+    if (t==768 && e[13]==0) {
+        let k:i32=word(e,20);
+        if (k==27) { s.*.quit=true; }
+        if (k==32) { s.*.split=1.0-s.*.split; }
+        if (k==109) { s.*.copper=!s.*.copper; }
+    }
+    if (t<1024 || t>1026) { return; }
+    let x:f64=word(e,20) as f64;
+    let y:f64=word(e,24) as f64;
+    if (t!=1024 && e[16]==1) { s.*.spin=t==1025; }
+    if (t!=1024 && e[16]==3) { s.*.press=t==1025; }
+    if (t==1024 && s.*.spin) {
+        s.*.yaw=s.*.yaw+(x-s.*.x)*0.01;
+        s.*.pitch=m.clamp_d(s.*.pitch+(y-s.*.y)*0.01,-1.45,1.45);
+    }
+    if (s.*.press) {
+        s.*.px=(x-360.0)/1.32;
+        s.*.py=(238.0-y)/1.32;
+        s.*.energy=0.85;
+    }
+    s.*.x=x; s.*.y=y;
+}
+
+fn send(e:@borrows_mut *u8,t:i32,button:i32,x:i32,y:i32) bool {
+    let i:i32=0;
+    while (i<64) { e[i]=0; i=i+1; }
+    e[0]=(t&255) as u8; e[1]=(t>>8) as u8; e[16]=button as u8;
+    e[20]=(x&255) as u8; e[21]=(x>>8) as u8; e[24]=y as u8;
+    unsafe { return SDL_PushEvent(e)==1; }
+}
+
+fn loop(w:i64,g:@borrows *gpu.Context,base:@borrows *gpu.Model,left:@borrows *gpu.Model,
+        right:@borrows *gpu.Model,brain:@borrows *gpu.Model,e:@borrows_mut *u8,test:bool) i32 {
+    let s:Input=Input{.yaw=0.4,.pitch=0.4,.split=1.0,.x=0.0,.y=0.0,.px=0.0,.py=0.0,
+        .spin=false,.press=false,.quit=false,.copper=false,.energy=0.0};
+    let p:cadence.Press=cadence.rest();
+    let last:i64=_zag_clock_monotonic_ms();
+    let phase:f64=0.0;
+    let frame:i32=0;
+    while (!s.quit) {
+        if (test) {
+            if (frame==1 && (!send(e,1025,1,310,100) || !send(e,1024,1,340,120) || !send(e,1026,1,340,120))) { return 11; }
+            if (frame==2 && (!send(e,768,0,109,0) || !send(e,1025,3,360,145))) { return 12; }
+            if (frame==3 && (!send(e,1026,3,360,145) || !send(e,768,0,32,0))) { return 13; }
+            if (frame==4 && !send(e,256,0,0,0)) { return 14; }
+        }
+        unsafe {
+            if (!test && frame>0 && s.energy<0.001 && p.depth<0.001 && !s.press) {
+                if (SDL_WaitEvent(e)==0) { return 5; }
+                event(&s,e);
+            }
+            while (SDL_PollEvent(e)!=0) { event(&s,e); }
+        }
+        if (s.quit) { break; }
+        let now:i64=_zag_clock_monotonic_ms();
+        let dt:f64=m.clamp_d(((now-last) as f64)*0.001,0.001,0.05);
+        last=now;
+        let goal:f64=0.0;
+        if (s.press) { goal=1.0; }
+        cadence.advance(&p,goal,dt);
+        phase=phase+dt*9.5;
+        s.energy=s.energy*m.exp_d(-3.1*dt);
+        let v:gpu.View=gpu.view(g.*.w,g.*.h);
+        v.scale=1.32; v.cy=238.0; v.yaw=s.yaw; v.pitch=s.pitch; v.split=s.split;
+        gpu.begin(g);
+        if (!gpu.draw(g,base,v)) { return 6; }
+        v.side=1.0;
+        if (!gpu.draw(g,left,v)) { return 7; }
+        v.side=-1.0;
+        if (!gpu.draw(g,right,v)) { return 8; }
+        v.side=0.0; v.kind=1;
+        if (s.copper) { gpu.metal(&v,0.95,0.64,0.54,0.24); v.soft=true; }
+        v.px=s.px; v.py=s.py; v.wx=s.px; v.wy=s.py;
+        v.energy=s.energy; v.phase=phase; v.force=p.depth;
+        if (!gpu.draw(g,brain,v)) { return 9; }
+        unsafe { SDL_GL_SwapWindow(w); }
+        if (test && frame==2 && (!s.press || p.depth<=0.0 || !s.copper)) { return 15; }
+        frame=frame+1;
+        let elapsed:i64=_zag_clock_monotonic_ms()-now;
+        if (!test && elapsed<15 && elapsed>=0) { unsafe { SDL_Delay(15-(elapsed as i32)); } }
+    }
+    if (test) {
+        if (frame!=4 || s.yaw<0.65 || s.press || s.spin || s.split!=0.0 || !gpu.finish()) { return 16; }
+        _zag_println("PASS SDL offscreen ES 3, drag, press, copper, hinge and four swaps");
+    }
+    return 0;
+}
+
+fn asset(name:@borrows []u8) gpu.Model {
+    let path:[]u8=_zag_str_concat(_zag_arg(2),name);
+    let model:gpu.Model=gpu.load(path);
+    _zag_str_free(path);
+    return model;
+}
+
+fn show(w:i64,test:bool) i32 {
+    let g:gpu.Context=gpu.attach(720,420,"render/surface.vert","render/surface.frag");
+    if (g.program==0) { return 3; }
+    gpu.renderer();
+    _zag_println("MSAA samples"); _zag_print_i64(g.samples as i64);
+    let base:gpu.Model=asset("/base.bin");
+    let left:gpu.Model=asset("/left.bin");
+    let right:gpu.Model=asset("/right.bin");
+    let brain:gpu.Model=asset("/cortex.bin");
+    let e:*u8=_zag_malloc(64) as *u8;
+    let rc:i32=loop(w,&g,&base,&left,&right,&brain,e,test);
+    _zag_free(e as *i8);
+    gpu.release(&base); gpu.release(&left); gpu.release(&right); gpu.release(&brain);
+    gpu.close(&g);
+    return rc;
+}
+
+fn window(name:@borrows *u8,test:bool,buffers:i32,samples:i32) i32 {
+    unsafe {
+        if (SDL_GL_SetAttribute(21,4)!=0 || SDL_GL_SetAttribute(17,3)!=0 || SDL_GL_SetAttribute(18,0)!=0 ||
+            SDL_GL_SetAttribute(6,24)!=0 || SDL_GL_SetAttribute(5,1)!=0 ||
+            SDL_GL_SetAttribute(13,buffers)!=0 || SDL_GL_SetAttribute(14,samples)!=0) { return 1; }
+        let w:i64=SDL_CreateWindow(name,805240832,805240832,720,420,6);
+        if (w==0) { return 1; }
+        let c:i64=SDL_GL_CreateContext(w);
+        let rc:i32=1;
+        if (c!=0) {
+            if (SDL_GL_SetSwapInterval(1)!=0) { _zag_println("Swap interval unavailable"); }
+            rc=show(w,test);
+            SDL_GL_DeleteContext(c);
+        }
+        SDL_DestroyWindow(w);
+        return rc;
+    }
+}
+
+fn main() i32 {
+    if (_zag_argc()!=3) { _zag_println("demo/build_gpu.sh --live|--live-test ASSETS"); return 2; }
+    let test:bool=_zag_strcmp(_zag_arg(1),"--live-test")!=0;
+    let title:[]u8="ZagKit   |   Drag to orbit   |   Right drag to press   |   Space to open/close   |   M for metal";
+    let name:*u8=_zag_malloc(title.len+1) as *u8;
+    let i:i32=0;
+    while (i<title.len) { name[i]=title[i]; i=i+1; }
+    name[i]=0;
+    let rc:i32=1;
+    unsafe {
+        if (SDL_Init(32)==0) {
+            rc=window(name,test,1,4);
+            if (rc==1) { rc=window(name,test,0,0); }
+        }
+        if (rc==1) {
+            let msg:*u8=SDL_GetError();
+            let n:i32=0;
+            while (msg[n]!=0) { n=n+1; }
+            _zag_println(msg[0..n]);
+        }
+        SDL_Quit();
+    }
+    _zag_free(name as *i8);
+    if (rc!=0) { _zag_println("SDL GPU error code"); _zag_print_i64(rc as i64); }
+    return rc;
+}

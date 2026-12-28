@@ -1,0 +1,96 @@
+# Retained meshes on Linux
+
+[zk/gpu.zag](../zk/gpu.zag) draws packed study meshes through EGL and OpenGL ES 3. The [turntable](../demo/gpu.zag) and [cutaway](../demo/stage.zag) run headlessly. They need Linux x86-64, libEGL.so.1, libGLESv2.so.2 and an ES 3 driver. The build script defaults to Mesa's surfaceless platform. Set `ZNC` to override the sibling Zag compiler. No C build tools or graphics headers are required.
+
+Run these commands from the repository root. The test builds its own triangle. The demos take a directory containing [study mesh files](MESH.md#study-mesh-bytes). Supply an absolute path if running from a different directory.
+
+```sh
+demo/build_gpu.sh --test
+demo/build_gpu.sh --test msaa
+demo/build_gpu.sh --run "$ASSETS"
+demo/build_gpu.sh --bench "$ASSETS"
+demo/build_gpu.sh --stage "$ASSETS"
+demo/build_gpu.sh --stage "$ASSETS" adaptive
+```
+
+* `--run` reads cranium.bin and writes out/gpu.png.
+* `--bench` also rotates the same full-resolution mesh for 5 warmup and 90 measured frames at 512 × 512. Each frame waits for completion. Loading, shader compilation, PNG encoding and pixel readback are outside the measured interval.
+* `--stage` reads base.bin, cortex.bin, left.bin and right.bin. It writes out/stage.png and reports individual completed frame times. It requires 4× MSAA. Adaptive mode adjusts extra sampling above the base viewport.
+
+The renderer name identifies the active driver. On machines where Mesa prints llvmpipe the CPU executes the shader and rasterizer. The timings measure offscreen rendering, excluding window presentation and the final image resolve. A 60 Hz frame budget is 16.67 ms. Measure on the intended hardware.
+
+## Live SDL2 window
+
+Install the SDL2 runtime and use the same four full-detail meshes as the cutaway. The [live demo](../demo/live_gpu.zag) keeps the meshes on the device. It swaps the default framebuffer without copying pixels to CPU memory. It requests 4× MSAA and retries without it if context setup fails. It sleeps on the SDL event queue once motion settles.
+
+```sh
+demo/build_gpu.sh --live "$ASSETS"
+demo/build_gpu.sh --live-test "$ASSETS"
+```
+
+Drag to orbit. Hold the right button over the exposed tissue to indent it and send a wave. Press Space to open or close the skull, M to toggle copper shading on the soft surface and Escape to exit. The test uses SDL's offscreen video driver and sends events through the same handler before four swaps.
+
+For your own window, create a fresh current ES 3 context with a depth buffer. Use `gpu.attach(w,h,vert,frag)` in place of `gpu.open`. Present each frame through the window system. Release all models and call `gpu.close` while that context is still current. The application retains ownership of the window and context. The renderer changes GL state, including culling, depth testing and scissor testing.
+
+## Lifetime
+
+Use one current context on one thread. Keep each context and model in a single owning variable. Release all models before closing that context. Both functions clear their handles. The host owns its EGL display for this lifetime.
+
+1. Open `gpu.open(w,h,"render/surface.vert","render/surface.frag")`, or use `gpu.open_aa(w,h,vert,frag,4)` for multisampling. A zero `program` indicates failure. Read `samples` for the driver's actual sample count. The capacity limit is 8,388,608 pixels. The shader arguments are paths.
+2. Call `gpu.load(path)` or `gpu.upload(bytes)` once per mesh. A zero `count` indicates invalid geometry or upload failure. The count is the number of indices. You can free the source bytes immediately. Positions, packed normals with accessibility and indices remain resident between frames.
+3. Optionally call `gpu.viewport(&g,w,h)` within the allocated capacity. Build `v` with `gpu.view(g.w,g.h)`. Configure the view, call `gpu.begin(&g)` once, then `gpu.draw(&g,&model,v)` once per visible layer. Check each draw's boolean result. Depth is shared across draws. Empty scissor intervals skip work.
+4. Use `gpu.finish()` for a blocking completion check. For captures, `gpu.read(&g,ptr,byte_capacity)` writes bottom-up RGBA8 into at least 4 × width × height bytes. `gpu.save(&g,path)` writes an upright RGB PNG and returns zero on success. Both calls resolve multisampling and read back the active viewport.
+5. Use `gpu.release(&model)` and `gpu.close(&g)` on all exit paths.
+
+## Applying a material
+
+For a polished copper finish, set the linear red, green and blue reflectance and the roughness before drawing.
+
+```zag
+let v: gpu.View = gpu.view(g.w,g.h);
+gpu.metal(&v,0.95,0.64,0.54,0.24);
+gpu.begin(&g);
+let ok: bool = gpu.draw(&g,&model,v);
+```
+
+Use `gpu.material(&v,0.065,0.25,0.58,0.44,0.0)` for a satin blue dielectric. The final parameter controls metallicity. Both helpers select the custom shader, restore dielectric reflectance to 0.04 and reset diffuse wrap to zero. They preserve framing, rotation and clipping.
+
+## Uniforms
+
+The [shader reference](SURFACE.md) documents units and lighting. Angles are in radians. The view center is measured in pixels from the top left, scale in pixels per model unit. The horizontal interval runs from `left` inclusive to `right` exclusive.
+
+```zag
+let v: gpu.View = gpu.view(g.w,g.h);
+v.kind = 1;
+v.yaw = 0.35;
+v.py = 57.0;
+v.force = 0.6;
+v.wy = v.py;
+v.energy = 0.45;
+v.phase = seconds * 9.5;
+gpu.begin(&g);
+let ok: bool = gpu.draw(&g,&brain,v);
+```
+
+Use kind 0 for bone, 1 for tissue, 2 for the cast or 3 for custom shading. Set linear `red`, `green`, `blue`, `roughness`, `metallic`, `f0` and `wrap` in the range 0–1 for a custom surface. The built-in uniforms are cached. For an additional vec4 in a modified shader, cache `gpu.location(&g,"accent")` at startup and call `gpu.uniform(loc,r,g,b,a)` before drawing. Use finite values. Uniform packing flushes binary32 subnormals to zero.
+
+## Soft custom materials
+
+Set `v.soft = true` on any material for local pressure and surface waves. Set `px` and `py` in projected model coordinates. Drive `force` from 0 to 1, or call `cadence.advance(&press,goal,elapsed_seconds)` and assign `v.force = press.depth`. Initialize press once using `cadence.rest()`. The shader applies a local, reversible displacement. No remeshing is required. The tissue preset enables this response by default.
+
+## Frame budget
+
+Keep a `cadence.target(60.0)` budget per viewport and feed `cadence.sample(&budget, elapsed_ms, false)` after completed frames. Use true when measuring display intervals. Skip loads and idle gaps. Multiply the base viewport dimensions by `cadence.scale(&budget, moving)`. Reserve 1.5× capacity per dimension. The scale moves between 1, 1.25 and 1.5, with extra sampling restored at rest. This leaves the MSAA sample count, lighting model and all triangles intact. The stage benchmark defaults to a fixed resolution for comparable results.
+
+The optional command `python3 tools/mesh_locality.py "$ASSETS" out/ordered` groups nearby opaque triangles and reindexes their vertices. It checks oriented triangle identity and vertex attributes on every file. Only use for opaque models without order-dependent depth ties. Compare frame times on the target device before adopting the new order.
+
+## Reproduce the full-detail run
+
+Set `ASSETS` to the playground's `dist/assets` directory. For a separate checkout, the five input files are [cranium.bin](https://zagkit-playground.aridosprey4096.chatgpt.site/assets/cranium.bin), [base.bin](https://zagkit-playground.aridosprey4096.chatgpt.site/assets/base.bin), [left.bin](https://zagkit-playground.aridosprey4096.chatgpt.site/assets/left.bin), [right.bin](https://zagkit-playground.aridosprey4096.chatgpt.site/assets/right.bin) and [cortex.bin](https://zagkit-playground.aridosprey4096.chatgpt.site/assets/cortex.bin). Keep the [model credits and license terms](https://zagkit-playground.aridosprey4096.chatgpt.site/credits.txt) with the data.
+
+```sh
+tests/run_surface.sh "$ASSETS"
+python3 tests/check_stage.py --require-fps 60
+```
+
+The first command checks the controller, the GPU renderer with and without MSAA, the SDL event path and the output pixels. The stage test runs 8 warmup and 60 measured frames on the four full-resolution meshes at 720×420 with 4× MSAA, orbiting the camera and varying pressure and wave phase. The second command fails if 95% of the measured frames cannot fit within 16.67 ms each. Passing correctness checks alone says nothing about meeting this budget. The browser's Test FPS reports animation frame cadence including browser scheduling at the displayed canvas size, which is a different workload.

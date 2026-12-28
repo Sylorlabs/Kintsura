@@ -1,0 +1,93 @@
+@import("std:rt")
+@import("../zk/gpu.zag") as gpu
+
+fn check(g:@borrows_mut *gpu.Context,b:@borrows_mut *u8,a:@borrows_mut *gpu.Model) i32 {
+    if (gpu.viewport(g,33,32) || !gpu.viewport(g,24,24)) { return 1; }
+    let i:i32=0;
+    while (i<4096) { b[i]=0; i=i+1; }
+    // Clockwise triangle at (4,4), (20,4), (4,20). White AO, normals toward camera.
+    b[0]=3; b[4]=3;
+    b[14]=32; b[15]=3;
+    b[22]=224; b[23]=252;
+    b[28]=129; b[29]=127; b[32]=129; b[33]=127; b[36]=129; b[37]=127;
+    b[40]=1; b[42]=3;
+    a.*=gpu.upload(b[0..44]);
+    if (a.*.count!=0) { return 2; }
+    b[42]=2;
+    a.*=gpu.upload(b[0..44]);
+    if (a.*.count!=3 || a.*.format!=0x1403) { return 3; }
+    // Reuse the source memory for readback. Repeated draws use device buffers.
+    let v:gpu.View=gpu.view(24,24);
+    v.cx=4.0; v.cy=4.0; v.scale=4.0; gpu.metal(&v,0.95,0.62,0.35,0.28);
+    if (v.kind!=3 || v.metallic!=1.0 || v.roughness!=0.28) { return 14; }
+    gpu.material(&v,0.9,0.04,0.02,0.26,0.5);
+    let left:i32=((23-7)*24+6)*4;
+    let right:i32=((23-7)*24+13)*4;
+    gpu.begin(g);
+    v.right=10;
+    if (!gpu.draw(g,a,v) || gpu.read(g,b,5) || !gpu.read(g,b,4096)) { return 4; }
+    if (b[left]<=b[left+2] || b[right]!=0) { return 5; }
+    v.red=0.02; v.blue=0.9; v.right=24;
+    if (!gpu.draw(g,a,v) || !gpu.read(g,b,4096)) { return 6; }
+    // Equal depth retains the first draw. The unclipped part now turns blue.
+    if (b[left]<=b[left+2] || b[right]>=b[right+2]) { return 7; }
+    gpu.begin(g);
+    v.left=10;
+    if (!gpu.draw(g,a,v) || !gpu.read(g,b,4096)) { return 8; }
+    if (b[left]!=0 || b[right+2]==0) { return 9; }
+    gpu.begin(g);
+    if (!gpu.finish() || !gpu.read(g,b,4096) || b[right+2]!=0) { return 10; }
+    // The same metal can flex or remain rigid. A center hit must affect
+    // shading and switching back must reproduce the previous image exactly.
+    v.left=0;
+    v.px=1.0; v.py = -1.0; v.force=1.0;
+    gpu.metal(&v,0.83,0.44,0.16,0.28);
+    gpu.begin(g);
+    if (!gpu.draw(g,a,v) || !gpu.read(g,b,4096)) { return 16; }
+    let k:i32=0;
+    while (k<2304) { b[2304+k/4]=b[k]; k=k+4; }
+    v.soft=true;
+    gpu.begin(g);
+    if (!gpu.draw(g,a,v) || !gpu.read(g,b,2304)) { return 17; }
+    let changed:i32=0;
+    k=0;
+    while (k<2304) {
+        if (b[2304+k/4]!=b[k]) { changed=changed+1; }
+        k=k+4;
+    }
+    if (changed<30) { return 18; }
+    v.soft=false;
+    gpu.begin(g);
+    if (!gpu.draw(g,a,v) || !gpu.read(g,b,2304)) { return 19; }
+    k=0;
+    while (k<2304) {
+        if (b[2304+k/4]!=b[k]) { return 20; }
+        k=k+4;
+    }
+    gpu.release(a);
+    if (gpu.draw(g,a,v)) { return 11; }
+    return 0;
+}
+
+fn suite(samples:i32) i32 {
+    let g:gpu.Context=gpu.open_aa(32,32,"render/surface.vert","render/surface.frag",samples);
+    if (g.program==0) { _zag_println("EGL / ES 3 initialization or shader failure"); return 12; }
+    gpu.renderer();
+    if (g.samples<samples) { gpu.close(&g); return 13; }
+    let b:*u8=_zag_malloc(4096) as *u8;
+    let a:gpu.Model=gpu.upload("");
+    let rc:i32=check(&g,b,&a);
+    gpu.release(&a);
+    _zag_free(b as *i8);
+    gpu.close(&g);
+    if (rc==0) { _zag_println("PASS retained mesh, viewport, depth, custom material, scissor and readback"); }
+    else { _zag_print_i64(rc as i64); }
+    return rc;
+}
+
+
+fn main() i32 {
+    let rc:i32=suite(0);
+    if (rc==0 && _zag_argc()>2 && _zag_strcmp(_zag_arg(2),"msaa")) { return suite(4); }
+    return rc;
+}
