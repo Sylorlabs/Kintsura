@@ -1,0 +1,104 @@
+@import("std:rt")
+@import("../zk/material_stack.zag") as stack
+@import("../core/math.zag") as m
+
+fn paint(data: @borrows *i8, index: i32, out: @borrows_mut *stack.Pixel, count: i32) i32 {
+    let colors: *f64 = data as *f64;
+    if (colors[index] < 0.0) { return 7; }
+    let p: i32 = 0;
+    while (p < count) {
+        out[p] = stack.rgba(colors[index], p as f64, 0.25, 0.5);
+        p = p + 1;
+    }
+    return 0;
+}
+
+fn near(a: f64, b: f64) bool { return m.abs_d(a - b) < 0.000000000001; }
+
+fn check(reference: @borrows *stack.Pixel, cached: @borrows *stack.Pixel) bool {
+    let i: i32 = 0;
+    while (i < 2) {
+        let want: stack.Pixel = reference[i];
+        let got: stack.Pixel = cached[i];
+        if (!near(want.r, got.r) || !near(want.g, got.g) || !near(want.b, got.b) || !near(want.a, got.a)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn exercise(live: @borrows_mut *u8, colors: @borrows_mut *f64, a: @borrows_mut *stack.Pixel, b: @borrows_mut *stack.Pixel) i32 {
+    live[0] = 0;
+    live[1] = 0;
+    live[2] = 1;
+    live[3] = 0;
+    live[4] = 0;
+    colors[0] = 0.1;
+    colors[1] = 0.2;
+    colors[2] = 0.3;
+    colors[3] = 0.4;
+    colors[4] = 0.5;
+    let state: stack.Stack = stack.init(5, 2, live, 2);
+    let data: *i8 = colors as *i8;
+    let rc: i32 = validate(&state, data, colors, a, b);
+    stack.destroy(&state);
+    if (rc != 0) { return rc; }
+
+    let limited: stack.Stack = stack.init(5, 2, live, 1);
+    let limited_rc: i32 = check_budget(&limited, data, a, b);
+    stack.destroy(&limited);
+    return limited_rc;
+}
+
+fn validate(state: @borrows_mut *stack.Stack, data: @borrows *i8, colors: @borrows_mut *f64,
+            a: @borrows_mut *stack.Pixel, b: @borrows_mut *stack.Pixel) i32 {
+    if (state.*.count != 3) { return 1; }
+    if (stack.full(state, a, data, paint) != 0) { return 2; }
+    if (!near(a[0].r, 0.403125) || !near(a[0].a, 0.96875)) { return 3; }
+    if (stack.draw(state, b, data, paint) != 0 || !check(a, b)) { return 4; }
+    if (state.*.shaded != 5 || state.*.rebuilt != 2) { return 5; }
+
+    colors[2] = 0.7;
+    if (stack.full(state, a, data, paint) != 0) { return 6; }
+    if (stack.draw(state, b, data, paint) != 0 || !check(a, b)) { return 7; }
+    if (state.*.shaded != 1 || state.*.rebuilt != 0) { return 8; }
+
+    colors[0] = 0.8;
+    stack.invalidate(state, 0, 1);
+    if (stack.full(state, a, data, paint) != 0) { return 9; }
+    if (stack.draw(state, b, data, paint) != 0 || !check(a, b)) { return 10; }
+    if (state.*.shaded != 3 || state.*.rebuilt != 1) { return 11; }
+
+    colors[4] = -1.0;
+    stack.invalidate(state, 4, 5);
+    if (stack.draw(state, b, data, paint) != 7) { return 12; }
+    colors[4] = 0.9;
+    if (stack.full(state, a, data, paint) != 0) { return 13; }
+    if (stack.draw(state, b, data, paint) != 0 || !check(a, b)) { return 14; }
+    if (state.*.shaded != 3 || state.*.rebuilt != 1) { return 15; }
+    return 0;
+}
+
+fn check_budget(state: @borrows_mut *stack.Stack, data: @borrows *i8,
+                a: @borrows_mut *stack.Pixel, b: @borrows_mut *stack.Pixel) i32 {
+    if (stack.full(state, a, data, paint) != 0) { return 16; }
+    if (stack.draw(state, b, data, paint) != 0 || !check(a, b)) { return 17; }
+    if (state.*.shaded != 5 || state.*.rebuilt != 1) { return 18; }
+    if (stack.draw(state, b, data, paint) != 0 || !check(a, b)) { return 19; }
+    if (state.*.shaded != 3 || state.*.rebuilt != 0) { return 20; }
+    return 0;
+}
+
+fn main() i32 {
+    let live: *i8 = _zag_malloc(5);
+    let colors: *i8 = _zag_malloc(5 * @sizeOf[f64]());
+    let a: *i8 = _zag_malloc(2 * @sizeOf[stack.Pixel]());
+    let b: *i8 = _zag_malloc(2 * @sizeOf[stack.Pixel]());
+    let rc: i32 = exercise(live as *u8, colors as *f64, a as *stack.Pixel, b as *stack.Pixel);
+    _zag_free(b);
+    _zag_free(a);
+    _zag_free(colors);
+    _zag_free(live);
+    return rc;
+}

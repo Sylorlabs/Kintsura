@@ -1,0 +1,168 @@
+// Full-frame source-over compositor for independently shaded material layers.
+@import("std:rt")
+
+// Premultiplied linear RGB. Alpha is coverage in [0, 1].
+pub struct Pixel { r: f64, g: f64, b: f64, a: f64 }
+
+pub fn rgba(r: f64, g: f64, b: f64, a: f64) Pixel {
+    return Pixel{ .r = r * a, .g = g * a, .b = b * a, .a = a };
+}
+
+pub struct Run {
+    start: i32,
+    end: i32,
+    plane: i32,
+    dirty: bool,
+}
+
+@resource
+pub struct Stack {
+    layers: i32,
+    pixels: i32,
+    runs: @owned(_zag_free) *Run,
+    count: i32,
+    storage: @owned(_zag_free) *Pixel,
+    shaded: i32,
+    rebuilt: i32,
+}
+
+// Flags are per layer, back to front. A nonzero flag renders every frame.
+// The stack owns a scratch plane plus up to cache_planes stable composites.
+pub fn init(layers: i32, pixels: i32, live: @borrows *u8, cache_planes: i32) Stack {
+    let count: i32 = 0;
+    let cached: i32 = 0;
+    let valid: bool = layers > 0 && pixels > 0 && live != null as *u8 &&
+        layers <= 2147483647 / @sizeOf[Run]() && pixels <= 2147483647 / @sizeOf[Pixel]();
+    if (valid) {
+        let budget: i32 = 2147483647 / @sizeOf[Pixel]() / pixels - 1;
+        let i: i32 = 0;
+        while (i < layers) {
+            if (i == 0 || (live[i] == 0) != (live[i - 1] == 0)) {
+                count = count + 1;
+                if (live[i] == 0 && cached < cache_planes && cached < budget) { cached = cached + 1; }
+            }
+            i = i + 1;
+        }
+    }
+    let storage_bytes: i32 = 1;
+    let run_bytes: i32 = 1;
+    if (valid) {
+        storage_bytes = (cached + 1) * pixels * @sizeOf[Pixel]();
+        run_bytes = count * @sizeOf[Run]();
+    }
+    let runs: *Run = _zag_malloc(run_bytes) as *Run;
+    let storage: *Pixel = _zag_malloc(storage_bytes) as *Pixel;
+    let start: i32 = 0;
+    let run: i32 = 0;
+    let plane: i32 = 0;
+    while (run < count) {
+        let animated: bool = live[start] != 0;
+        let end: i32 = start + 1;
+        while (end < layers && (live[end] != 0) == animated) { end = end + 1; }
+        let slot: i32 = 0;
+        if (!animated && plane < cached) {
+            plane = plane + 1;
+            slot = plane;
+        }
+        runs[run] = Run{ .start = start, .end = end, .plane = slot, .dirty = slot != 0 };
+        start = end;
+        run = run + 1;
+    }
+    return Stack{
+        .layers = layers, .pixels = pixels, .runs = runs, .count = count,
+        .storage = storage, .shaded = 0, .rebuilt = 0,
+    };
+}
+
+pub fn destroy(s: @consumes *Stack) void {
+    _zag_free(s.*.storage as *i8);
+    _zag_free(s.*.runs as *i8);
+}
+
+// Call after changing any stable input. Give the half-open layer range that
+// depends on the change, or [0, layers) for shared lighting or camera changes.
+pub fn invalidate(s: @borrows_mut *Stack, start: i32, end: i32) void {
+    if (start >= end) { return; }
+    let i: i32 = 0;
+    while (i < s.*.count) {
+        let r: Run = s.*.runs[i];
+        if (r.plane != 0 && r.start < end && start < r.end) {
+            s.*.runs[i].dirty = true;
+        }
+        i = i + 1;
+    }
+}
+
+fn over(dst: @borrows_mut *Pixel, src: @borrows *Pixel, pixels: i32) void {
+    let p: i32 = 0;
+    while (p < pixels) {
+        let front: Pixel = src[p];
+        let back: Pixel = dst[p];
+        let transmit: f64 = 1.0 - front.a;
+        dst[p] = Pixel{
+            .r = front.r + transmit * back.r, .g = front.g + transmit * back.g,
+            .b = front.b + transmit * back.b, .a = front.a + transmit * back.a,
+        };
+        p = p + 1;
+    }
+}
+
+// A painter fills every pixel in its plane from the layer's own inputs.
+fn paint_range(s: @borrows_mut *Stack, dst: @borrows_mut *Pixel, start: i32, end: i32, replace: bool,
+               context: @borrows *i8, paint: fn(@borrows *i8, i32, @borrows_mut *Pixel, i32) i32) i32 {
+    let first: i32 = start;
+    if (replace) {
+        let rc: i32 = paint(context, start, dst, s.*.pixels);
+        if (rc != 0) { return rc; }
+        s.*.shaded = s.*.shaded + 1;
+        first = first + 1;
+    }
+    let i: i32 = first;
+    while (i < end) {
+        let rc: i32 = paint(context, i, s.*.storage, s.*.pixels);
+        if (rc != 0) { return rc; }
+        s.*.shaded = s.*.shaded + 1;
+        over(dst, s.*.storage, s.*.pixels);
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Layer counts refer to the most recent invocation. Full redraw provides the
+// reference and shares the same shading and blend primitives.
+pub fn full(s: @borrows_mut *Stack, dst: @borrows_mut *Pixel, context: @borrows *i8, paint: fn(@borrows *i8, i32, @borrows_mut *Pixel, i32) i32) i32 {
+    if (s.*.count == 0) { return 1; }
+    s.*.shaded = 0;
+    s.*.rebuilt = 0;
+    return paint_range(s, dst, 0, s.*.layers, true, context, paint);
+}
+
+pub fn draw(s: @borrows_mut *Stack, dst: @borrows_mut *Pixel, context: @borrows *i8, paint: fn(@borrows *i8, i32, @borrows_mut *Pixel, i32) i32) i32 {
+    if (s.*.count == 0) { return 1; }
+    s.*.shaded = 0;
+    s.*.rebuilt = 0;
+    let i: i32 = 0;
+    while (i < s.*.count) {
+        let r: Run = s.*.runs[i];
+        if (r.plane == 0) {
+            let rc: i32 = paint_range(s, dst, r.start, r.end, i == 0, context, paint);
+            if (rc != 0) { return rc; }
+        } else {
+            let plane: *Pixel = &s.*.storage[r.plane * s.*.pixels];
+            if (r.dirty) {
+                let rc: i32 = paint_range(s, plane, r.start, r.end, true, context, paint);
+                if (rc != 0) { return rc; }
+                s.*.runs[i].dirty = false;
+                s.*.rebuilt = s.*.rebuilt + 1;
+            }
+            if (i == 0) {
+                let p: i32 = 0;
+                while (p < s.*.pixels) { dst[p] = plane[p]; p = p + 1; }
+            } else {
+                over(dst, plane, s.*.pixels);
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
