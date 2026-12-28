@@ -38,12 +38,73 @@ fn check(g:@borrows *gpu.Context,b:@borrows_mut *batch.Batch,p:@borrows_mut *u8,
     return 0;
 }
 
+// Compare a patched retained batch with an independent full upload, pixel for
+// pixel. Include translucent overlaps, a second edit before draw and regrowth.
+fn edits(g:@borrows *gpu.Context,b:@borrows_mut *batch.Batch,p:@borrows_mut *u8) i32 {
+    let i:i32=0;
+    let changed:batch.Effect=batch.ring(12.5,13.5,10.2);
+    changed.red=0.9; changed.alpha=0.25;
+    let move:batch.Effect=batch.ring(4.1,21.9,7.5);
+    let a:batch.Effect=batch.ring(15.5,12.5,10.0);
+    a.alpha=0.5;
+    if (!batch.begin(b,32,32)) { return 21; }
+    // Only three instances cover the center. Others remain visible at the edge.
+    while (i<1000) {
+        let e:batch.Effect=batch.ring(1.0,1.0,1.0);
+        if (i>=497 && i<=499) { e=a; }
+        if (!batch.push(b,e)) { return 22; }
+        i=i+1;
+    }
+    gpu.begin(g);
+    if (!batch.draw(b,0.2) || b.*.uploaded!=48000) { return 23; }
+    if (batch.update(b,1000,a) || batch.update(b, -1,a) ||
+        batch.update(b,0,batch.ring(0.0,0.0,0.0)) || b.*.dirty) { return 24; }
+    if (!batch.update(b,498,changed)) { return 25; }
+    gpu.begin(g);
+    if (!batch.draw(b,0.2) || b.*.uploaded!=48 || !gpu.read(g,p,4096)) { return 26; }
+    // Change two separated slots in reverse order. The middle slot must survive.
+    if (!batch.update(b,499,move) || !batch.update(b,497,changed)) { return 27; }
+    gpu.begin(g);
+    if (!batch.draw(b,0.2) || b.*.uploaded!=144 || !gpu.read(g,((p as i64)+4096) as *u8,4096)) { return 28; }
+    gpu.begin(g);
+    if (!batch.draw(b,0.2) || b.*.uploaded!=0) { return 29; }
+    let pass:i32=0;
+    while (pass<2) {
+        if (!batch.begin(b,32,32)) { return 30; }
+        i=0;
+        while (i<1000) {
+            let r:batch.Effect=batch.ring(1.0,1.0,1.0);
+            if (i>=497 && i<=499) { r=a; }
+            if (i==498 || (i==497 && pass==1)) { r=changed; }
+            if (i==499 && pass==1) { r=move; }
+            if (!batch.push(b,r)) { return 31; }
+            i=i+1;
+        }
+        gpu.begin(g);
+        if (!batch.draw(b,0.2) || b.*.uploaded!=48000 || !gpu.read(g,((p as i64)+8192) as *u8,4096)) { return 32; }
+        i=0;
+        while (i<4096) {
+            if (p[i+4096*pass]!=p[i+8192]) { return 33; }
+            i=i+1;
+        }
+        pass=pass+1;
+    }
+    if (!batch.begin(b,32,32) || !batch.push(b,a) || !batch.draw(b,0.2) ||
+        !batch.push(b,changed) || !batch.draw(b,0.2) || b.*.uploaded!=96) { return 34; }
+    return 0;
+}
+
 fn suite(frag:@borrows []u8,custom:bool) i32 {
     let g:gpu.Context=gpu.open(32,32,"render/batch.vert",frag);
     if (g.program==0) { return 1; }
     let b:batch.Batch=batch.create(g.program,g.frame,2);
-    let p:*u8=_zag_malloc(8192) as *u8;
+    let p:*u8=_zag_malloc(12288) as *u8;
     let rc:i32=check(&g,&b,p,custom);
+    if (rc==0) {
+        let large:batch.Batch=batch.create(g.program,g.frame,1000);
+        rc=edits(&g,&large,p);
+        batch.release(&large);
+    }
     _zag_free(p as *i8);
     batch.release(&b);
     gpu.close(&g);
@@ -53,7 +114,7 @@ fn suite(frag:@borrows []u8,custom:bool) i32 {
 fn main() i32 {
     let rc:i32=suite("render/batch.frag",false);
     if (rc==0) { rc=suite("tests/batch.frag",true); }
-    if (rc==0) { _zag_println("PASS ES3 animation, clipping, capacity, custom shader and source-over"); }
+    if (rc==0) { _zag_println("PASS ES3 animation, clipping, capacity, custom shader source-over and 1000-slot patch parity"); }
     else { _zag_print_i64(rc as i64); }
     return rc;
 }
