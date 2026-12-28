@@ -2,7 +2,7 @@
 # Linux x86-64. SDL2 is loaded at runtime, no development headers needed.
 set -eu
 cd "$(dirname "$0")/.."
-ZNC="${ZNC:-../zag/zag-poc/znc}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc}"
 case "${1:-}" in
     --run|--test|--bench|'') ;;
     *) echo "usage: $0 [--run|--test|--bench]" >&2; exit 2 ;;

@@ -9,7 +9,7 @@ esac
 mkdir -p out
 src="${2:-demo/matter_live.syl}"
 bin="out/$(basename "$src" .syl)"
-"${ZNC:-../zag/zag-poc/znc}" "$src" --no-zagd --analyze-strict \
+"${ZNC:-../Sylor/zag-poc/znc}" "$src" --no-zagd --analyze-strict \
     --dynamic --needed libSDL2-2.0.so.0 -o "$bin"
 case "${1:-}" in
     --run) exec "$bin" ;;

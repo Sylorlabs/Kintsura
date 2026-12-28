@@ -5,7 +5,7 @@
 #
 # No frameworks: the lint imports only std:rt, so this is a quick build.
 set -eu
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 OUT="${OUT:-$(pwd)/out}"
 mkdir -p "$OUT"
 "$ZNC" tools/kintsura_lint.syl --target macos-arm64 -o "$OUT/kintsura_lint"

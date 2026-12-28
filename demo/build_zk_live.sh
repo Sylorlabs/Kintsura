@@ -9,7 +9,7 @@
 #
 # SRC overrides the tree to build (default: this repo).
 set -eu
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 SDK="${SDK:-$(xcrun --show-sdk-path)}"
 SRC="${SRC:-$(pwd)}"
 OUT="${OUT:-$SRC/out}"

@@ -36,9 +36,9 @@ From the Kintsura root, with the Sylor compiler in a sibling checkout, run
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc tests/nature.syl --no-zagd -o out/test-nature
+../Sylor/zag-poc/znc tests/nature.syl --no-zagd -o out/test-nature
 out/test-nature
-../zag/zag-poc/znc demo/nature.syl --no-zagd -o out/nature
+../Sylor/zag-poc/znc demo/nature.syl --no-zagd -o out/nature
 out/nature
 ```
 

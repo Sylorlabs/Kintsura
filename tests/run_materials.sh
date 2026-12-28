@@ -2,7 +2,7 @@
 # Build every fixture from scratch. No window system or GPU required.
 set -eu
 cd "$(dirname "$0")/.."
-ZNC=$(command -v "${ZNC:-$PWD/../zag/zag-poc/znc}") || {
+ZNC=$(command -v "${ZNC:-$PWD/../Sylor/zag-poc/znc}") || {
     echo "Set ZNC to the path to the Sylor compiler." >&2
     exit 1
 }

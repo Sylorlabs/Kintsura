@@ -6,7 +6,7 @@ import subprocess as sp
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-compiler = os.environ.get('ZNC',root.parent/'zag/zag-poc/znc')
+compiler = os.environ.get('ZNC',root.parent/'Sylor/zag-poc/znc')
 cli = root / 'tools/materials.py'
 recipes = json.loads(sp.check_output([cli, '--live', '--json']))
 if not {'clear', 'gel', 'molasses', 'enamel'}.issubset({r['name'] for r in recipes}):

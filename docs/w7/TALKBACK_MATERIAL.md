@@ -43,7 +43,7 @@ registration and model updates.
 From the Kintsura root on Linux with a built sibling Sylor checkout:
 
 ```sh
-../zag/zag-poc/znc tests/talkback_material.syl --no-zagd -o /tmp/kintsura-talkback
+../Sylor/zag-poc/znc tests/talkback_material.syl --no-zagd -o /tmp/kintsura-talkback
 /tmp/kintsura-talkback
 ```
 

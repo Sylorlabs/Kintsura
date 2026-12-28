@@ -12,7 +12,7 @@ const temp = mkdtempSync(join(tmpdir(), 'flow-web-'));
 let native;
 try {
     const binary = join(temp, 'oracle');
-    execFileSync(process.env.ZNC || '../zag/zag-poc/znc',
+    execFileSync(process.env.ZNC || '../Sylor/zag-poc/znc',
         ['tests/flow_web.syl', '--no-zagd', '--analyze-strict', '-o', binary], {cwd});
     const words = execFileSync(binary, {encoding:'utf8'}).trim().split(/\s+/);
     native = new Float64Array(BigInt64Array.from(words, BigInt).buffer);

@@ -4,7 +4,7 @@ Run the benchmark from the Kintsura root with a sibling Sylor checkout.
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc demo/glass_stack.syl --no-zagd -o out/glass_stack
+../Sylor/zag-poc/znc demo/glass_stack.syl --no-zagd -o out/glass_stack
 out/glass_stack
 ```
 

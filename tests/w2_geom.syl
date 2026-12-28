@@ -1,6 +1,6 @@
 // tests/w2_geom.syl — W2 item 0 geometry fixture.
 // Build:
-//   /Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64 tests/w2_geom.syl \
+//   ../Sylor/zag-poc/znc-macos-arm64 tests/w2_geom.syl \
 //     --no-zagd --no-analyze --no-foreground-cache -o /tmp/w2_geom
 // Run: /tmp/w2_geom
 

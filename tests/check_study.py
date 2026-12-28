@@ -8,7 +8,7 @@ import tempfile
 import zlib
 
 root = Path(__file__).resolve().parents[1]
-compiler = os.environ.get("ZNC", root.parent / "zag/zag-poc/znc")
+compiler = os.environ.get("ZNC", root.parent / "Sylor/zag-poc/znc")
 example = (root / "docs/MESH.md").read_text().split("```syl\n", 1)[1].split("```")[0]
 # Use an axis-aligned case with an independently predictable screen footprint.
 example = (example.replace("480,400", "100,80").replace("-0.67", "0.0")

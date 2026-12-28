@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-ZNC="${ZNC:-../zag/zag-poc/znc}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc}"
 mkdir -p out
 "$ZNC" demo/matter.syl --no-zagd --analyze-strict -o out/matter
 out/matter

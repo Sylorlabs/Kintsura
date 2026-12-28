@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-ZNC = os.environ.get('ZNC', ROOT.parent / 'zag/zag-poc/znc')
+ZNC = os.environ.get('ZNC', ROOT.parent / 'Sylor/zag-poc/znc')
 cli = ROOT / 'tools/materials.py'
 items = json.loads(subprocess.check_output([cli, '--json']))
 bad = subprocess.run([cli, 'tuf'], capture_output=True, text=True)

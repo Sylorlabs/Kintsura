@@ -3,7 +3,7 @@
 `zk/mesh.syl` draws indexed triangles on the CPU. Run from the repository root with a Sylor compiler and a study mesh supplied separately.
 
 ```sh
-ZNC=${ZNC:-../zag/zag-poc/znc}
+ZNC=${ZNC:-../Sylor/zag-poc/znc}
 mkdir -p out
 "$ZNC" tests/mesh.syl --no-zagd --analyze-strict -o out/test-mesh
 out/test-mesh
@@ -32,7 +32,7 @@ fn main() i32 {
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc demo/cutaway.syl --no-zagd --analyze-strict -o out/cutaway
+../Sylor/zag-poc/znc demo/cutaway.syl --no-zagd --analyze-strict -o out/cutaway
 out/cutaway
 ```
 

@@ -2,7 +2,7 @@
 
 Run from the Kintsura root on Linux x86-64 with SDL2 2.0.12 or newer
 (`libSDL2-2.0.so.0`). The script looks for the compiler at
-`../zag/zag-poc/znc`. Set `ZNC` to override it.
+`../Sylor/zag-poc/znc`. Set `ZNC` to override it.
 
 ```sh
 demo/build_matter_live.sh --run

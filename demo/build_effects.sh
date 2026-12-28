@@ -7,5 +7,5 @@ case "${1:---test}" in
     *) echo "usage: $0 [--test | --bench]" >&2; exit 2 ;;
 esac
 mkdir -p out
-"${ZNC:-../zag/zag-poc/znc}" "$src" --no-zagd --analyze-strict -o "$bin"
+"${ZNC:-../Sylor/zag-poc/znc}" "$src" --no-zagd --analyze-strict -o "$bin"
 exec "$bin"

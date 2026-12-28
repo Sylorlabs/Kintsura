@@ -4,7 +4,7 @@ Run from the Kintsura repository root with the Sylor compiler in the adjacent ch
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc demo/fur_button.syl --no-zagd -o out/fur_button
+../Sylor/zag-poc/znc demo/fur_button.syl --no-zagd -o out/fur_button
 ./out/fur_button
 ```
 
@@ -51,6 +51,6 @@ Drive `press` and `direction` from your own time curve for a rebound. The built-
 ## Check the renderer
 
 ```sh
-../zag/zag-poc/znc tests/fur.syl --no-zagd -o out/fur_test
+../Sylor/zag-poc/znc tests/fur.syl --no-zagd -o out/fur_test
 ./out/fur_test
 ```

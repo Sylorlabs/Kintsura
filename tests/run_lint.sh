@@ -8,7 +8,7 @@
 # fixtures and must agree on those codes, and the Sylor lint must agree with it
 # on the real app files (Z001-Z004, unique line+code).
 set -u
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 OUT="${OUT:-$(pwd)/out}"
 LINT="$OUT/kintsura_lint"
 TMP="$OUT/lint_test"

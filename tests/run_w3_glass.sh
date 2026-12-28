@@ -4,7 +4,7 @@
 # with plausible content.
 set -eu
 
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 OUT="${OUT:-$(pwd)/out/w3}"
 mkdir -p "$OUT"
 

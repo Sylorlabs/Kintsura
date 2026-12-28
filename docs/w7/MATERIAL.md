@@ -52,9 +52,9 @@ display synchronization, event latency and PNG readback.
 Run from the Kintsura root with a sibling Sylor checkout.
 
 ```sh
-../zag/zag-poc/znc tests/material.syl --no-zagd -o /tmp/test-material
+../Sylor/zag-poc/znc tests/material.syl --no-zagd -o /tmp/test-material
 /tmp/test-material
-../zag/zag-poc/znc demo/material_bench.syl --no-zagd -o /tmp/material_bench
+../Sylor/zag-poc/znc demo/material_bench.syl --no-zagd -o /tmp/material_bench
 /tmp/material_bench off /tmp/off.png
 /tmp/material_bench on /tmp/on.png
 ```

@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/run_tools.sh — the tooling gate: the lint fixtures and the icon ink bounds.
 set -u
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 OUT="${OUT:-$(pwd)/out}"
 mkdir -p "$OUT"
 FAIL=0

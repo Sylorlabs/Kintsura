@@ -3,7 +3,7 @@
 Context for every prompt: the pure-Sylor PrismStudio workbench lives in
 `/Users/Shared/micah/Documents/Kintsura-native/zagnative/` (`workbench.syl`,
 `raster.syl`, `font.syl`, `app.syl`, built by `./build.sh` with
-`/Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64`). Rule: **100% native
+`../Sylor/zag-poc/znc-macos-arm64`). Rule: **100% native
 Sylor** — no C/Objective-C shims, no HTML/JS, no foreign UI or render engines.
 Public OS ABIs (syscalls, libobjc message sends, X11/Wayland wire protocol,
 Metal via the ObjC runtime) are allowed only as narrow seams called from Sylor.

@@ -21,7 +21,7 @@
 #      command line is the same everywhere.
 # The gate scripts (tests/run_*.sh) do not use it and keep their own flags.
 set -u
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 SDK="${SDK:-$(xcrun --show-sdk-path)}"
 OUT="${OUT:-$(pwd)/out}"
 mkdir -p "$OUT"

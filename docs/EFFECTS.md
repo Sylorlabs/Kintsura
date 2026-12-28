@@ -21,7 +21,7 @@ Start with [the fur example](../demo/effects.syl). Give each reusable appearance
 
 ## Verification
 
-Run from the Kintsura root on Linux x86-64 with the Sylor compiler at `../zag/zag-poc/znc` or set `ZNC`.
+Run from the Kintsura root on Linux x86-64 with the Sylor compiler at `../Sylor/zag-poc/znc` or set `ZNC`.
 
 ```sh
 demo/build_effects.sh --test

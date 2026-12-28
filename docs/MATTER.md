@@ -1,6 +1,6 @@
 # Build a material
 
-Start with `tools/materials.py gel --live > demo/my_finish.syl`. Edit the recipe in `scene` and keep `matter.run` in main. The starter handles cleanup on early returns. See [matter.syl](../demo/matter.syl) for a larger rendering example. Run `tools/run_matter.sh` from the repository root to draw three finishes on the same geometry into `out/matter.png`. Python is optional. You can substitute `clear`, `molasses` or `enamel`. Use `tools/materials.py --live --json` for discovery. Compile files in demo/ with `../zag/zag-poc/znc demo/name.syl --no-zagd --analyze-strict -o out/name`.
+Start with `tools/materials.py gel --live > demo/my_finish.syl`. Edit the recipe in `scene` and keep `matter.run` in main. The starter handles cleanup on early returns. See [matter.syl](../demo/matter.syl) for a larger rendering example. Run `tools/run_matter.sh` from the repository root to draw three finishes on the same geometry into `out/matter.png`. Python is optional. You can substitute `clear`, `molasses` or `enamel`. Use `tools/materials.py --live --json` for discovery. Compile files in demo/ with `../Sylor/zag-poc/znc demo/name.syl --no-zagd --analyze-strict -o out/name`.
 
 | To change | Use |
 |---|---|

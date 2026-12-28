@@ -2,7 +2,7 @@
 # kit/tests/run.sh — build + run every kit test and the gallery. Run anywhere.
 set -euo pipefail
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-ZNC=${ZNC:-/Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64}
+ZNC=${ZNC:-../../Sylor/zag-poc/znc-macos-arm64}
 mkdir -p ../out/kit-tests ../out/gallery
 fail=0
 for t in tests/t_*.syl; do

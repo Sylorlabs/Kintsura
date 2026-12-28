@@ -1,7 +1,7 @@
 // tests/w3_glass.syl — W3 item 5 fixture: the glass material's optics.
 //
 // Build:
-//   /Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64 tests/w3_glass.syl \
+//   ../Sylor/zag-poc/znc-macos-arm64 tests/w3_glass.syl \
 //     --no-zagd --no-analyze -o /tmp/w3_glass
 // Run: /tmp/w3_glass
 //

@@ -1,7 +1,7 @@
 // tests/w3_math.syl — W3 item 1 fixture: the numeric kernel.
 //
 // Build:
-//   /Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64 tests/w3_math.syl \
+//   ../Sylor/zag-poc/znc-macos-arm64 tests/w3_math.syl \
 //     --no-zagd --no-analyze -o /tmp/w3_math
 // Run: /tmp/w3_math
 

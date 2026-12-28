@@ -1,7 +1,7 @@
 # W2 plan — Kintsura core (pure Sylor, no Zig)
 
 Wave W2 of *Koryphaios on Sylor*. Repo: `/Users/Shared/micah/Documents/kintsura`.
-Compiler: `/Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64` (verified
+Compiler: `../Sylor/zag-poc/znc-macos-arm64` (verified
 byte-identical stage-3 fixpoint).
 
 ## Hard constraints

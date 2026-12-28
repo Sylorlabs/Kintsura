@@ -11,7 +11,7 @@
 // Then runs two more loops: frame-limit exit (1) and surface-too-small (3).
 //
 // Build/run:
-//   /Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64 \
+//   ../Sylor/zag-poc/znc-macos-arm64 \
 //     tests/w2_loop_headless.syl --no-zagd --no-analyze --no-foreground-cache \
 //     -o /tmp/w2_loop_headless && /tmp/w2_loop_headless
 //

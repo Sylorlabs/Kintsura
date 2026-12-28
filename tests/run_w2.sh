@@ -2,7 +2,7 @@
 # tests/run_w2.sh — W2 core/layout/iface fixtures plus the Linux CPU canvas smoke
 # test (pure Sylor, so it also runs on the Mac). No GPU needed.
 set -u
-ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
+ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
 OUT="${OUT:-$(pwd)/out/w2}"
 mkdir -p "$OUT" out/review/zkimg
 FAIL=0

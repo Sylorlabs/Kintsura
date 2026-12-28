@@ -1,6 +1,6 @@
 // tests/w2_color.syl — W2 item 1 color fixture.
 // Build:
-//   /Users/Shared/micah/Documents/zag/zag-poc/znc-macos-arm64 tests/w2_color.syl \
+//   ../Sylor/zag-poc/znc-macos-arm64 tests/w2_color.syl \
 //     --no-zagd --no-analyze --no-foreground-cache -o /tmp/w2_color
 // Run: /tmp/w2_color
 

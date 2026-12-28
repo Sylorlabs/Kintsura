@@ -122,7 +122,7 @@ To run the GPU fixtures yourself:
 
 ```sh
 SDK=$(xcrun --show-sdk-path)
-ZNC=$HOME/Documents/zag/zag-poc/znc-macos-arm64
+ZNC=../Sylor/zag-poc/znc-macos-arm64
 FLAGS="--target macos-arm64 --dynamic -F $SDK/System/Library/Frameworks -framework Metal -framework Foundation"
 $ZNC tests/w4_metal.syl $FLAGS -o /tmp/w4_metal && /tmp/w4_metal
 $ZNC tests/w4_gpu.syl   $FLAGS -o /tmp/w4_gpu   && /tmp/w4_gpu
