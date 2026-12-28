@@ -555,13 +555,6 @@ fn sample(ui: @borrows_mut *zk.Ui, lv: @borrows_mut *Live) bool {
         while (k < nk) {
             lv.*.key = host.key_at(&lv.*.win, k);
             zk.input(ui, 0.0, 0.0, lv.*.key);
-            // zk.input keeps its existing shortcut and ASCII path. AppKit's
-            // UTF-8 characters bridge supplies non-ASCII scalars separately.
-            let cp: i64 = lv.*.key >> 20;
-            let mods: i64 = (lv.*.key >> 16) & 15;
-            if (cp >= 127 && (mods & 8) == 0 && host.key_text_len(&lv.*.win, k) > 0) {
-                zk.input_text(ui, host.key_text(&lv.*.win, k));
-            }
             k = k + 1;
         }
         if (lv.*.trace > 0) { _zag_print("trace key code="); print_i32((lv.*.key & 65535) as i32); _zag_print(" mods="); print_i32(((lv.*.key >> 16) & 15) as i32); _zag_print(" char="); print_i32((lv.*.key >> 20) as i32); _zag_println(""); }

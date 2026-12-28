@@ -1125,9 +1125,8 @@ pub fn input(ui: @borrows_mut *Ui, wheel_dx: f64, wheel_dy: f64, key: i64) void 
     if (code == 36 || code == 76) { input_key(ui, Key.enter); return; }
     if (code == 53) { input_key(ui, Key.escape); return; }
     if (code == 48) { input_key(ui, Key.tab); return; }
-    if (!cmd && cp >= 32 && cp < 127 && ui.*.n_in_p < IN_CAP()) {
-        ui.*.inb[ui.*.n_in_p] = cp as u8;
-        ui.*.n_in_p = ui.*.n_in_p + 1;
+    if (!cmd) {
+        ui.*.n_in_p = tb.append_key(ui.*.inb, ui.*.n_in_p, IN_CAP(), cp);
     }
 }
 

@@ -1,0 +1,22 @@
+@import("std:rt")
+@import("../zk/text_boundary.zag") as tb
+
+fn main() i32 {
+    let buf: *u8 = _zag_malloc(10) as *u8;
+    let n: i32 = tb.append_key(buf, 0, 10, 65);
+    n = tb.append_key(buf, n, 10, 233);
+    n = tb.append_key(buf, n, 10, 26085);
+    n = tb.append_key(buf, n, 10, 128187);
+    let want: []u8 = "Aé日💻";
+    let ok: bool = n == want.len;
+    let i: i32 = 0;
+    while (i < want.len) {
+        if (buf[i] != want[i]) { ok = false; }
+        i = i + 1;
+    }
+    if (tb.append_key(buf, 0, 10, 63232) != 0 || tb.append_key(buf, 0, 10, 127) != 0
+        || tb.append_key(buf, 0, 10, 55296) != 0 || tb.append_key(buf, 7, 10, 128187) != 7) { ok = false; }
+    _zag_free(buf as *i8);
+    if (!ok) { return 1; }
+    return 0;
+}

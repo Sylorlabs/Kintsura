@@ -105,3 +105,26 @@ pub fn count(s: @borrows []u8) i32 {
     }
     return n;
 }
+
+// Append one printable scalar from the host's packed event. AppKit sends
+// function keys in U+F700..U+F8FF. Never insert those or split a scalar.
+pub fn append_key(dst: @borrows_mut *u8, pos: i32, cap: i32, cp: i64) i32 {
+    if (pos < 0 || pos >= cap || cp < 32 || cp > 1114111) { return pos; }
+    if ((cp >= 127 && cp < 160) || (cp >= 55296 && cp <= 57343)
+        || (cp >= 63232 && cp <= 63743)) { return pos; }
+    if (cp < 128) { dst[pos] = cp as u8; return pos + 1; }
+    let n: i32 = 2;
+    let lead: i64 = 192;
+    if (cp >= 2048) { n = 3; lead = 224; }
+    if (cp >= 65536) { n = 4; lead = 240; }
+    if (cap - pos < n) { return pos; }
+    let v: i64 = cp;
+    let j: i32 = n - 1;
+    while (j > 0) {
+        dst[pos + j] = (128 | (v & 63)) as u8;
+        v = v >> 6;
+        j = j - 1;
+    }
+    dst[pos] = (lead | v) as u8;
+    return pos + n;
+}
