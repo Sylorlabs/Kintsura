@@ -507,7 +507,7 @@ fn snapshot(ui: @borrows *zk.Ui, lv: @borrows_mut *Live) void {
 
 // Sample the input for the next declaration. Returns true if it differs from
 // what the last declaration saw (a reason to draw).
-fn sample(lv: @borrows_mut *Live) bool {
+fn sample(ui: @borrows_mut *zk.Ui, lv: @borrows_mut *Live) bool {
     if (lv.*.script == 1) {
         let f: i32 = lv.*.nf;
         lv.*.px = script.tour_x(lv.*.tour, f);
@@ -549,7 +549,14 @@ fn sample(lv: @borrows_mut *Live) bool {
     lv.*.key = 0 - 1;
     let nk: i32 = host.key_count(&lv.*.win);
     if (nk > 0) {
-        lv.*.key = host.key_at(&lv.*.win, nk - 1);
+        // Drain the batch in order. Down followed by Return in one pump
+        // must activate the new selection. Keep the last event for last_key.
+        let k: i32 = 0;
+        while (k < nk) {
+            lv.*.key = host.key_at(&lv.*.win, k);
+            zk.input(ui, 0.0, 0.0, lv.*.key);
+            k = k + 1;
+        }
         if (lv.*.trace > 0) { _zag_print("trace key code="); print_i32((lv.*.key & 65535) as i32); _zag_print(" mods="); print_i32(((lv.*.key >> 16) & 15) as i32); _zag_print(" char="); print_i32((lv.*.key >> 20) as i32); _zag_println(""); }
         host.keys_clear(&lv.*.win);
         changed = true;
@@ -602,7 +609,7 @@ pub fn frame(ui: @borrows_mut *zk.Ui, lv: @borrows_mut *Live) bool {
         // The queue is drained in a script too (the window must stay alive and
         // visible); its input is ignored there.
         keep = host.pump(&lv.*.win);
-        let changed: bool = sample(lv);
+        let changed: bool = sample(ui, lv);
         if (host.take_resized(&lv.*.win) != 0 && lv.*.script == 0) { follow_resize(ui, lv); changed = true; }
         let now: i64 = _zag_clock_monotonic_ms();
         if (lv.*.run_ms > 0 && now - lv.*.t0 >= lv.*.run_ms) { keep = 0; }
@@ -636,7 +643,7 @@ pub fn frame(ui: @borrows_mut *zk.Ui, lv: @borrows_mut *Live) bool {
     lv.*.lpx = lv.*.px;
     lv.*.lpy = lv.*.py;
     lv.*.ldown = lv.*.pdown;
-    zk.input(ui, lv.*.sx, lv.*.sy, lv.*.key);
+    zk.input(ui, lv.*.sx, lv.*.sy, 0 - 1);
     zk.test_pointer(ui, lv.*.px, lv.*.py, lv.*.pdown != 0);
     let _more: bool = zk.frame(ui);
     ui.*.io.dt = lv.*.dt;

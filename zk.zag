@@ -369,7 +369,7 @@ fn FIELD_N() i32 { return 32; }
 fn FIELD_CAP() i32 { return 256; }
 fn FMETA() i32 { return 8; }    // lanes per field: slot len caret anchor submitted scroll*64 seen secure
 fn IN_CAP() i32 { return 64; }  // typed bytes per frame
-fn KEY_CAP() i32 { return 16; } // editing keys per frame
+fn KEY_CAP() i32 { return 32; } // match the macOS event queue
 
 @resource
 pub struct Ui {
