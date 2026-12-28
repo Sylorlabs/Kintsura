@@ -7,23 +7,8 @@ extern fn _zag_write_file(path: @borrows []u8, content: @borrows []u8) i32 @io;
 fn bake(rgb: @borrows_mut *u8, on: bool, track: @borrows []u8, cap: @borrows []u8) i32 {
     bench.render_track(rgb, on);
     if (_zag_write_file(track, rgb[0..2016000]) != 0) { return 1; }
-    bench.render_base(rgb, on);
-    let x: i32 = 226;
-    if (on) { x = 530; }
-    let sprite: *u8 = _zag_malloc(248 * 248 * 3) as *u8;
-    let y: i32 = 0;
-    while (y < 248) {
-        let src: i32 = ((y + 156) * 1200 + x - 124) * 3;
-        let i: i32 = 0;
-        while (i < 744) {
-            sprite[y * 744 + i] = rgb[src + i];
-            i = i + 1;
-        }
-        y = y + 1;
-    }
-    let rc: i32 = _zag_write_file(cap, sprite[0..184512]);
-    _zag_free(sprite as *i8);
-    return rc;
+    bench.render_cap(rgb, on);
+    return _zag_write_file(cap, rgb[0..184512]);
 }
 
 fn main() i32 {

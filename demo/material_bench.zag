@@ -171,7 +171,20 @@ fn pixel(x: f64, y: f64, heat: f64, thumb_visible: bool) m.V3 {
     return m.v3_add(body, ember(heat * 0.047 * halo(tr - 142.0, 37.0)));
 }
 
-// Four samples near silhouette and lathed edges, one elsewhere.
+// Split a pixel into four rotated samples. At hard transitions repeat this
+// pattern in each quadrant for sixteen samples per pixel.
+fn sample_quad(x: f64, y: f64, heat: f64, thumb_visible: bool, scale: f64) m.V3 {
+    let u: f64 = 0.375 * scale;
+    let v: f64 = 0.125 * scale;
+    let a: m.V3 = pixel(x - u, y - v, heat, thumb_visible);
+    let b: m.V3 = pixel(x + v, y - u, heat, thumb_visible);
+    let c: m.V3 = pixel(x + u, y + v, heat, thumb_visible);
+    let d: m.V3 = pixel(x - v, y + u, heat, thumb_visible);
+    return m.v3_scale(m.v3_add(m.v3_add(a, b), m.v3_add(c, d)), 0.25);
+}
+
+fn crosses(r: f64, edge: f64) bool { return m.abs_d(r - edge) < 0.71; }
+
 fn antialias(x: f64, y: f64, heat: f64, thumb_visible: bool) m.V3 {
     if (m.abs_d(y) > 166.0) { return pixel(x, y, heat, thumb_visible); }
     let tr: f64 = m.len2(x - m.clamp_d(x, 226.0, 530.0), y);
@@ -179,11 +192,19 @@ fn antialias(x: f64, y: f64, heat: f64, thumb_visible: bool) m.V3 {
     let knob_r: f64 = m.len2(x - 937.0, y);
     if ((tr > 135.0 && tr < 153.0) || (thumb_visible && thumb > 108.0 && thumb < 123.0) ||
         (knob_r > 130.0 && knob_r < 166.0)) {
-        let a: m.V3 = pixel(x - 0.375, y - 0.125, heat, thumb_visible);
-        let b: m.V3 = pixel(x + 0.125, y - 0.375, heat, thumb_visible);
-        let c: m.V3 = pixel(x + 0.375, y + 0.125, heat, thumb_visible);
-        let d: m.V3 = pixel(x - 0.125, y + 0.375, heat, thumb_visible);
-        return m.v3_scale(m.v3_add(m.v3_add(a, b), m.v3_add(c, d)), 0.25);
+        if (crosses(tr, 136.0) || crosses(tr, 141.0) || crosses(tr, 146.0) || crosses(tr, 152.0)
+            || (thumb_visible && (crosses(thumb, 109.0) || crosses(thumb, 112.0)
+                || crosses(thumb, 119.0) || crosses(thumb, 122.0)))
+            || crosses(knob_r, 132.0) || crosses(knob_r, 135.0) || crosses(knob_r, 138.0)
+            || crosses(knob_r, 151.0) || crosses(knob_r, 155.0) || crosses(knob_r, 162.0)
+            || crosses(knob_r, 165.0)) {
+            let a: m.V3 = sample_quad(x - 0.25, y - 0.25, heat, thumb_visible, 0.5);
+            let b: m.V3 = sample_quad(x + 0.25, y - 0.25, heat, thumb_visible, 0.5);
+            let c: m.V3 = sample_quad(x + 0.25, y + 0.25, heat, thumb_visible, 0.5);
+            let d: m.V3 = sample_quad(x - 0.25, y + 0.25, heat, thumb_visible, 0.5);
+            return m.v3_scale(m.v3_add(m.v3_add(a, b), m.v3_add(c, d)), 0.25);
+        }
+        return sample_quad(x, y, heat, thumb_visible, 1.0);
     }
     return pixel(x, y, heat, thumb_visible);
 }
@@ -247,6 +268,30 @@ fn backdrop(rgb: @borrows_mut *u8, power: bool, left: i32, thumb_visible: bool) 
         if (i % 5 == 0) { mark(rgb, theta, 175.0, 189.0, 1.8, gray(0.62)); }
         else { mark(rgb, theta, 176.0, 182.0, 1.0, gray(0.19)); }
         i = i + 1;
+    }
+}
+
+// Bake straight RGB without any track colors in partially covered texels.
+// Extend the dark 119–122 px rim through the padding. Coverage and shadow
+// are applied once by the live compositor, wherever the cap is placed.
+pub fn render_cap(rgb: @borrows_mut *u8, power: bool) void {
+    let heat: f64 = 0.0;
+    if (power) { heat = 1.0; }
+    let center: f64 = m.mix_d(226.0, 530.0, heat);
+    let y: i32 = 0;
+    while (y < 248) {
+        let x: i32 = 0;
+        while (x < 248) {
+            let dx: f64 = (x as f64) - 123.5;
+            let dy: f64 = (y as f64) - 123.5;
+            let c: m.V3 = gray(0.003);
+            if (dx * dx + dy * dy < 121.0 * 121.0) {
+                c = antialias(center + dx, dy, heat, true);
+            }
+            put(rgb, (y * 248 + x) * 3, c);
+            x = x + 1;
+        }
+        y = y + 1;
     }
 }
 
