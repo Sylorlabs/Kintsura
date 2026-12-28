@@ -84,14 +84,16 @@ fn main() i32 {
     chk(m.cos_d(0.0), 1.0, 1e-6, 135, fp);
     chk(m.cos_d(m.pi()), -1.0, 1e-4, 136, fp);
     // sin^2 + cos^2 == 1 over a sweep
-    let a: f64 = -6.0;
+    let sample: i32 = 0;
     let worst: f64 = 0.0;
-    while (a < 6.0) {
+    // Cover [-6, 6) without accumulating floating-point step error.
+    while (sample < 694) {
+        let a: f64 = -6.0 + (sample as f64) * 0.0173;
         let s: f64 = m.sin_d(a);
         let c: f64 = m.cos_d(a);
         let e: f64 = m.abs_d(s * s + c * c - 1.0);
         if (e > worst) { worst = e; }
-        a = a + 0.0173;
+        sample = sample + 1;
     }
     check(worst < 1e-5, 137, fp);
 
