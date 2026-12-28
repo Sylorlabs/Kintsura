@@ -1,0 +1,92 @@
+// Single-interface screen-space transport. All lighting is linear RGB.
+// The caller chooses the surface, thickness, and filtered radiance lookups.
+@import("../core/math.zag") as m
+@import("material.zag") as mat
+
+pub struct Medium {
+    ior: f64,           // Index relative to air
+    absorption: m.V3,   // Beer-Lambert coefficients per pixel of travel
+    scatter: m.V3,      // Fraction of extinguished light replaced by ambient
+    transmission: f64,  // Transmissive fraction of the dielectric
+}
+
+pub fn defaults() Medium {
+    return Medium{ .ior = 1.5, .absorption = m.v3(0.0, 0.0, 0.0),
+                   .scatter = m.v3(0.0, 0.0, 0.0), .transmission = 1.0 };
+}
+
+pub struct Ray {
+    offset: m.V2,       // Add to the hit's pixel coordinates for backdrop lookup
+    direction: m.V3,    // Refracted unit vector, or zero under total reflection
+    distance: f64,
+    fresnel: f64,       // Unpolarised dielectric reflectance
+    cosine: f64,        // Absolute incident cosine
+    tir: bool,
+}
+
+// Unit view points toward the viewer. An outward normal facing away from
+// view means the ray is leaving the medium. Depth is axial thickness in px.
+pub fn trace(s: mat.Surface, medium: Medium, view: m.V3, depth: f64) Ray {
+    let n: m.V3 = s.normal;
+    let signed_cos: f64 = m.v3_dot(n, view);
+    let c: f64 = m.saturate(m.abs_d(signed_cos));
+    let index: f64 = m.max_d(1.0, medium.ior);
+    let eta: f64 = 1.0 / index;
+    if (signed_cos < 0.0) {
+        n = m.v3_scale(n, -1.0);
+        eta = index;
+    }
+
+    let direction: m.V3 = m.v3_scale(view, -1.0);
+    let f: f64 = 0.0;
+    if (eta != 1.0) {
+        let k: f64 = 1.0 - eta * eta * (1.0 - c * c);
+        if (k <= 0.0) {
+            return Ray{ .offset = m.v2(0.0, 0.0), .direction = m.v3(0.0, 0.0, 0.0),
+                        .distance = 0.0, .fresnel = 1.0, .cosine = c, .tir = true };
+        }
+        // Share Snell's transmitted cosine with both Fresnel polarisations.
+        let ct: f64 = m.sqrt_d(k);
+        direction = m.v3_add(m.v3_scale(direction, eta), m.v3_scale(n, eta * c - ct));
+        let rs: f64 = (eta * c - ct) / (eta * c + ct);
+        let rp: f64 = (c - eta * ct) / (c + eta * ct);
+        f = 0.5 * (rs * rs + rp * rp);
+    }
+
+    // Limit the projected path at grazing incidence to 1000 slab depths.
+    let path: f64 = m.max_d(0.0, depth) / m.max_d(0.001, m.abs_d(direction.z));
+    return Ray{ .offset = m.v2(direction.x * path, direction.y * path),
+                .direction = direction, .distance = path, .fresnel = f, .cosine = c, .tir = false };
+}
+
+fn channel(base: f64, absorption: f64, scatter: f64, distance: f64,
+           backdrop: f64, reflection: f64, ambient: f64,
+           diffuse: f64, through: f64, specular: f64, metal_tint: f64) f64 {
+    let tint: f64 = m.saturate(base);
+    let result: f64 = (specular + metal_tint * tint) * reflection + diffuse * tint * ambient;
+    if (through <= 0.0) { return result; }
+    if (absorption <= 0.0 || distance <= 0.0) { return result + through * backdrop; }
+    let t: f64 = m.saturate(m.exp_d(-absorption * distance));
+    return result + through * (t * backdrop + (1.0 - t) * m.saturate(scatter) * ambient);
+}
+
+// Prefilter reflection and backdrop for s.roughness before calling. Metals
+// reflect with a coloured Schlick response and never transmit. The remaining
+// dielectric energy is split between diffuse and volume transport.
+pub fn shade(s: mat.Surface, medium: Medium, ray: Ray, backdrop: m.V3,
+             reflection: m.V3, ambient: m.V3) m.V3 {
+    let metal: f64 = m.saturate(s.metal);
+    let edge: f64 = m.fresnel_schlick(ray.cosine, 0.0);
+    let specular: f64 = m.mix_d(ray.fresnel, edge, metal);
+    let tint: f64 = metal * (1.0 - edge);
+    let body: f64 = (1.0 - metal) * (1.0 - ray.fresnel);
+    let through: f64 = body * m.saturate(medium.transmission);
+    let diffuse: f64 = body - through;
+    return m.v3_add(s.emission, m.v3(
+        channel(s.base.x, medium.absorption.x, medium.scatter.x, ray.distance,
+                backdrop.x, reflection.x, ambient.x, diffuse, through, specular, tint),
+        channel(s.base.y, medium.absorption.y, medium.scatter.y, ray.distance,
+                backdrop.y, reflection.y, ambient.y, diffuse, through, specular, tint),
+        channel(s.base.z, medium.absorption.z, medium.scatter.z, ray.distance,
+                backdrop.z, reflection.z, ambient.z, diffuse, through, specular, tint)));
+}

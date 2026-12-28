@@ -1,0 +1,48 @@
+// Optional neutral strip-light studio. Call matter.light directly for a
+// custom environment or HDR backdrop. All inputs and results are linear.
+@import("../core/math.zag") as m
+@import("material.zag") as mat
+@import("matter.zag") as matter
+@import("medium.zag") as optics
+@import("flow.zag") as flow
+
+fn panel(d: f64, radius: f64, soft: f64) f64 {
+    return m.smoothstep(radius+soft, radius-soft, m.abs_d(d));
+}
+
+pub fn radiance(dir: m.V3, rough: f64) m.V3 {
+    let x: f64 = dir.x*0.94 - dir.y*0.34;
+    let y: f64 = dir.x*0.34 + dir.y*0.94;
+    let blur: f64 = 0.009 + 1.85*rough*rough;
+    let key: f64 = panel(y + 0.37, 0.039, blur) * panel(x + 0.30, 0.37, 0.085+blur);
+    let soft: f64 = panel(y + 0.48, 0.16, 0.21+blur)*panel(x + 0.28, 0.43, 0.29+blur);
+    let fill: f64 = panel(x - 0.66, 0.032, blur)*panel(y - 0.04, 0.46, 0.17+blur);
+    let rim: f64 = panel(y - 0.72, 0.075, blur*1.7)*panel(x - 0.17, 0.37, 0.13+blur);
+    let edge: f64 = panel(x + 0.81, 0.016, blur)*panel(y + 0.2, 0.34, 0.125+blur);
+    let front: f64 = m.smoothstep(-0.25,0.32,dir.z);
+    let peak: f64 = 1.0/(1.0+14.0*rough*rough);
+    let color: m.V3 = m.v3_scale(m.v3(1.0,0.925,0.84), 0.044 + front*(2.9*soft + peak*(55.0*key+16.0*edge)));
+    color = m.v3_add(color, m.v3_scale(m.v3(1.0,0.73,0.41),front*peak*24.0*fill));
+    return m.v3_add(color, m.v3_scale(m.v3(0.68,0.85,1.0), front*peak*9.0*rim));
+}
+
+pub fn ambient() m.V3 { return m.v3(0.56,0.54,0.53); }
+pub fn eye() m.V3 { return m.v3(0.0,0.0,1.0); }
+
+pub fn response(r: matter.Recipe, depth: f64, behind: m.V3) m.V3 {
+    let path: optics.Ray = matter.ray(r, eye(), depth);
+    let reflected: m.V3 = radiance(mat.reflection(r.surface, eye()), r.surface.roughness);
+    return matter.light(r, path, behind, reflected, ambient());
+}
+
+pub fn sample(r: matter.Recipe, field: @borrows *flow.Field, x: f64, y: f64, behind: m.V3) m.V3 {
+    let depth: f64 = flow.sample(field,x,y);
+    if (depth <= 0.0) { return behind; }
+    let local: matter.Recipe = matter.on_field(r,field,x,y);
+    return m.v3_lerp(behind,response(local,depth,behind),m.smoothstep(0.0,0.08,depth));
+}
+
+pub fn channel(value: f64) u8 {
+    let v: f64 = m.max_d(value,0.0);
+    return (255.0*m.sqrt_fast(m.saturate(v/(0.82+0.71*v)))+0.5) as u8;
+}

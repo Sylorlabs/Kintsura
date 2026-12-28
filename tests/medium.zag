@@ -1,0 +1,76 @@
+@import("../core/math.zag") as m
+@import("../zk/material.zag") as mat
+@import("../zk/medium.zag") as med
+
+fn near(a: f64, b: f64) bool { return m.abs_d(a - b) < 0.000001; }
+fn matches(color: m.V3, x: f64, y: f64, z: f64) bool {
+    return near(color.x, x) && near(color.y, y) && near(color.z, z);
+}
+
+fn main() i32 {
+    let black: m.V3 = m.v3(0.0, 0.0, 0.0);
+    let white: m.V3 = m.v3(1.0, 1.0, 1.0);
+    let v: m.V3 = m.v3(0.0, 0.0, 1.0);
+    let s: mat.Surface = mat.surface(m.v3(0.2, 0.4, 0.6), v, 0.1, 0.0, black);
+    let medium: med.Medium = med.defaults();
+    let r: med.Ray = med.trace(s, medium, v, 10.0);
+    if (r.tir || !near(r.fresnel, 0.04) || !near(r.distance, 10.0)) { return 1; }
+    if (!matches(med.shade(s, medium, r, white, black, white), 0.96, 0.96, 0.96)) { return 2; }
+
+    // sin(i)=0.6 gives sin(t)=0.4. References use cos(t)=sqrt(0.84)
+    // and the average of squared s and p amplitude ratios.
+    let oblique: m.V3 = m.v3(0.6, 0.0, 0.8);
+    r = med.trace(s, medium, oblique, 10.0);
+    if (!matches(r.direction, -0.4, 0.0, -0.916515139) || !near(r.fresnel, 0.043894736)) { return 3; }
+    if (!near(r.offset.x, -4.364357805) || !near(r.offset.y, 0.0) || !near(r.distance, 10.910894512)) { return 4; }
+    medium.absorption = m.v3(0.1, 0.0, 0.0);
+    let lit: m.V3 = med.shade(s, medium, r, white, black, black);
+    if (!near(lit.x, 0.335850402 * 0.956105264)) { return 5; }
+
+    // A tilted normal bends a head-on ray even with no camera slant.
+    s.normal = m.v3(0.0, 0.6, 0.8);
+    r = med.trace(s, medium, v, 10.0);
+    if (!near(r.offset.x, 0.0) || !near(r.offset.y, -2.362373842)) { return 6; }
+
+    // Exit, first below the critical angle (sin(t)=0.9), then above it.
+    s.normal = m.v3(0.0, 0.0, -1.0);
+    r = med.trace(s, medium, oblique, 10.0);
+    if (r.tir || !near(r.fresnel, 0.114141100) || !near(r.offset.x, -20.647416048)) { return 7; }
+    r = med.trace(s, medium, m.v3(0.8, 0.0, 0.6), 10.0);
+    if (!r.tir || !near(r.fresnel, 1.0) || !near(r.distance, 0.0) || !near(m.v2_len(r.offset), 0.0)) { return 8; }
+    let sky: m.V3 = m.v3(2.0, 0.3, 0.4);
+    if (!matches(med.shade(s, medium, r, white, sky, white), 2.0, 0.3, 0.4)) { return 9; }
+
+    // Index matching removes Fresnel and refraction. Coefficients ln(2)
+    // and ln(4) make two pixels transmit 1/4 and 1/16 respectively.
+    s.normal = v;
+    medium.ior = 1.0;
+    medium.absorption = m.v3(0.69314718056, 1.38629436112, -2.0);
+    r = med.trace(s, medium, v, 2.0);
+    if (!matches(med.shade(s, medium, r, white, sky, black), 0.25, 0.0625, 1.0)) { return 10; }
+    medium.scatter = m.v3(0.5, 3.0, -0.1);
+    if (!matches(med.shade(s, medium, r, black, sky, white), 0.375, 0.9375, 0.0)) { return 11; }
+    medium.absorption = m.v3(1000.0, 1000.0, 1000.0);
+    if (!matches(med.shade(s, medium, r, white, sky, sky), 1.0, 0.3, 0.0)) { return 12; }
+    r = med.trace(s, medium, oblique, -5.0);
+    if (!near(r.distance, 0.0) || !matches(r.direction, -0.6, 0.0, -0.8)) { return 13; }
+    if (!matches(med.shade(s, medium, r, sky, white, white), 2.0, 0.3, 0.4)) { return 14; }
+    r = med.trace(s, medium, m.v3(1.0, 0.0, 0.0), 1.0);
+    if (r.tir || !near(r.distance, 1000.0) || !near(r.fresnel, 0.0)) { return 15; }
+
+    // Emission stays additive. A full metal ignores both ambient and backdrop.
+    medium = med.defaults();
+    s.metal = 1.0;
+    s.emission = m.v3(1.0, 0.0, 0.1);
+    r = med.trace(s, medium, v, 1.0);
+    if (!matches(med.shade(s, medium, r, white, sky, white), 1.4, 0.12, 0.34)) { return 16; }
+    s.metal = 0.5;
+    medium.transmission = 0.25;
+    // Half metal + half dielectric. Diffuse weight 0.36, through 0.12.
+    if (!matches(med.shade(s, medium, r, white, white, white), 1.312, 0.484, 0.756)) { return 17; }
+    medium.transmission = -1.0;
+    if (!matches(med.shade(s, medium, r, white, black, white), 1.096, 0.192, 0.388)) { return 18; }
+    medium.transmission = 2.0;
+    if (!matches(med.shade(s, medium, r, white, black, white), 1.48, 0.48, 0.58)) { return 19; }
+    return 0;
+}

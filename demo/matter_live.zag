@@ -1,0 +1,7 @@
+// Press 1, 2 or 3 to re-shade the same moving surface.
+@import("../zk/matter.zag") as matter
+@import("../zk/matter_viewer.zag") as viewer
+
+fn main() i32 {
+    return viewer.show(matter.molasses(), matter.gel(), matter.enamel());
+}

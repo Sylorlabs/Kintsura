@@ -1,5 +1,31 @@
 # Zagkit
 
+## Interactive materials
+
+**For an interactive UI**, copy [demo/matter_live.zag](demo/matter_live.zag) to a new file under `demo/`. Edit the three recipes passed to `viewer.show`. ZagKit handles the fields, gestures and cleanup. For example, import `@import("../core/math.zag") as m` and replace the body of main with
+
+```zag
+    let mint: matter.Recipe = matter.enamel();
+    mint.surface.base = m.v3(0.10, 0.84, 0.51);
+    mint.motion.viscosity = 1.8;
+    return viewer.show(mint, matter.gel(), matter.molasses());
+```
+
+Use `demo/build_matter_live.sh --test demo/your_file.zag` to exercise SDL gestures and pixel readback headlessly. Use `--run` instead to open the window. The test expects three visibly distinct finishes. See [the viewer guide](docs/MATTER_LIVE.md).
+
+**For a headless simulation**, start from this program and edit the recipe inside `scene`. Keep `matter.run` in main so early returns are safe. Choose a new filename for each experiment.
+
+```sh
+tools/materials.py gel --live > demo/my_finish.zag
+mkdir -p out
+../zag/zag-poc/znc demo/my_finish.zag --no-zagd --analyze-strict -o out/my_finish
+out/my_finish
+```
+
+Run `demo/build_matter_live.sh --run` for the [interactive SDL demo](docs/MATTER_LIVE.md). Use `--test` for the headless gesture and pixel checks.
+
+See [the material guide](docs/MATTER.md) for a persistent surface with independent optics and motion. Run `tools/materials.py --live` for choices and `tools/materials.py gel --live` for an editable program. Use `tools/run_matter.sh` to render three finishes. Use [knobs and faders](docs/w7/CONTROLS.md) to change their parameters.
+
 ## Material prototypes
 
 Start with `tools/materials.py` to list presets, `tools/materials.py --json`
@@ -12,7 +38,7 @@ at two different settling times. Run `tools/materials.py pour --example --advanc
 to customize the radius, height and viscosity.
 
 
-Run `./tests/run_materials.sh` with Python 3 and a sibling Zag checkout,
+Run `./tests/run_materials.sh` with Python 3, Node.js and a sibling Zag checkout,
 or set `ZNC` to your compiler path. This builds the headless fixtures,
 compares stacked glass against full redraws, compiles the catalog examples
 and checks that three deliberately broken renderers fail the optical tests.

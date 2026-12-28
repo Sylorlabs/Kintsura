@@ -1,0 +1,53 @@
+// Custom transparent red resin with a clear finish, a pushed deposit, and
+// numeric checks for conserved volume and wavelength-dependent transmission.
+@import("std:rt")
+@import("../core/math.zag") as m
+@import("../zk/flow.zag") as flow
+@import("../zk/matter.zag") as matter
+@import("../zk/studio.zag") as studio
+
+fn resin() matter.Recipe {
+    let r: matter.Recipe = matter.clear();
+    // Keep the clear coat, tint the volume red by absorbing blue most.
+    r.surface.roughness = 0.10;
+    r.medium.ior = 1.42;
+    r.medium.absorption = m.v3(0.18, 0.62, 1.45);
+    r.medium.scatter = m.v3(0.0, 0.0, 0.0);
+    r.motion.viscosity = 0.42;
+    r.motion.tension = 0.12;
+    r.motion.yield_stress = 0.0;
+    return r;
+}
+
+fn main() i32 {
+    let f: flow.Field = flow.init(64, 48);
+    let rc: i32 = 0;
+    let r: matter.Recipe = resin();
+
+    // Deposit once, move the same blob, then advance several solver frames.
+    flow.add(&f, 24.0, 24.0, 4.0, 120.0);
+    let deposited: f64 = flow.volume(&f);
+    flow.push(&f, 24.0, 24.0, 8.0, 2.0, 10.0);
+    let pushed: f64 = flow.volume(&f);
+    let frame: i32 = 0;
+    while (frame < 6) {
+        flow.step(&f, r.motion, 1.0 / 60.0);
+        frame = frame + 1;
+    }
+    let settled: f64 = flow.volume(&f);
+
+    // Subtract black-background output to isolate transmitted white light.
+    let white: m.V3 = m.v3(1.0, 1.0, 1.0);
+    let black: m.V3 = m.v3(0.0, 0.0, 0.0);
+    let thin: m.V3 = m.v3_sub(studio.response(r, 0.0, white), studio.response(r, 0.0, black));
+    let deep: m.V3 = m.v3_sub(studio.response(r, 5.0, white), studio.response(r, 5.0, black));
+
+    // Red must out-transmit blue at depth, and lose red transmission as depth grows.
+    if (m.abs_d(deposited - 120.0) > 0.00001) { rc = 2; }
+    if (m.abs_d(deposited - pushed) > 0.00001) { rc = 3; }
+    if (m.abs_d(deposited - settled) > 0.00001) { rc = 4; }
+    if (deep.x <= deep.z) { rc = 5; }
+    if (thin.x <= deep.x) { rc = 6; }
+    flow.destroy(&f);
+    return rc;
+}

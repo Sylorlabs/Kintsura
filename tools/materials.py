@@ -79,7 +79,28 @@ def main():
     group.add_argument('--json', action='store_true', help='machine-readable catalog')
     group.add_argument('--example', action='store_true', help='emit an editable function')
     parser.add_argument('--advanced', action='store_true', help='show tunable brush, rake or pour options')
+    parser.add_argument('--live', action='store_true', help='stateful material recipes and runnable examples (docs/MATTER.md)')
     args = parser.parse_args()
+    if args.live:
+        source = (ROOT / 'zk/matter.zag').read_text()
+        names = re.findall(r'^pub fn (\w+)\(\) Recipe', source, re.M)
+        if args.advanced or args.example:
+            parser.error('--live emits a complete editable program by default')
+        if args.name and args.name not in names:
+            parser.error('live recipes: ' + ', '.join(names))
+        entries = [dict(name=n, expression=f'matter.{n}()', example=f'tools/materials.py {n} --live',
+                        guide='docs/MATTER.md', controls=['motion.viscosity', 'motion.tension',
+                        'motion.yield_stress', 'medium.ior', 'medium.absorption', 'medium.scatter',
+                        'medium.transmission', 'surface.base', 'surface.emission', 'surface.metal',
+                        'surface.normal', 'surface.roughness']) for n in names if not args.name or n==args.name]
+        if args.json:
+            print(json.dumps(entries, indent=2))
+        elif args.name:
+            print((ROOT / 'tools/live_example.zag.txt').read_text().replace('PRESET',args.name), end='')
+        else:
+            for e in entries:
+                print(e['example'])
+        return
     if args.advanced and args.name not in STROKES:
         parser.error('--advanced needs brush, rake or pour')
     items = catalog()
