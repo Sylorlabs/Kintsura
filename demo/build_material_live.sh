@@ -14,7 +14,7 @@ layers_current() {
         cap=out/cap-$light.rgb
         [ -f "$track" ] && [ "$(wc -c < "$track")" -eq 2016000 ] || return 1
         [ -f "$cap" ] && [ "$(wc -c < "$cap")" -eq 184512 ] || return 1
-        for source in demo/material_bake.zag demo/material_bench.zag zk/material.zag core/math.zag "$ZNC"; do
+        for source in demo/material_bake.zag demo/material_bench.zag zk/material.zag zk/basalt.zag core/math.zag "$ZNC"; do
             if [ "$source" -nt "$track" ] || [ "$source" -nt "$cap" ]; then return 1; fi
         done
     done
