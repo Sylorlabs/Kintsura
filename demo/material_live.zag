@@ -2,6 +2,7 @@
 // The desktop, keyboard and the in-process scenario share a semantic reducer.
 @import("std:rt")
 @import("../zk/talkback.zag") as tb
+@import("../core/math.zag") as math
 @import("material_bench.zag") as bench
 @import("../render/png.zag") as png
 
@@ -99,52 +100,71 @@ extern fn SDL_SetTextureBlendMode(t: @borrows *u8, mode: i32) i32 @cabi @io;
 extern fn SDL_WaitEventTimeout(event: @borrows_mut *u8, ms: i32) i32 @cabi @io;
 extern fn _zag_read_file(path: @borrows []u8) []u8 @io @alloc;
 
-// CPU-baked RGB24 cap plus antialiased coverage and contact shadow. SDL2
-// expects ABGR8888 (RGBA bytes on little-endian), tightly packed rectangles.
-fn cap_texture(renderer: @borrows *u8, src: @borrows []u8) *u8 {
-    let nil: *u8 = null as *u8;
-    let tex: *u8 = nil;
-    let buf: *u8 = _zag_malloc(300 * 300 * 4) as *u8;
-    if (src.len == 184512) {
-        let y: i32 = 0;
-        while (y < 300) {
-            let x: i32 = 0;
-            while (x < 300) {
-                let dx: f64 = (x as f64) - 149.5;
-                let dy: f64 = (y as f64) - 149.5;
-                let d: f64 = dx * dx + dy * dy;
-                let p: i32 = (y * 300 + x) * 4;
-                if (d < 15129.0) {
-                    let q: i32 = ((y - 26) * 248 + x - 26) * 3;
-                    buf[p] = src[q];
-                    buf[p + 1] = src[q + 1];
-                    buf[p + 2] = src[q + 2];
-                    let a: f64 = (15129.0 - d) / 245.0;
-                    if (a > 1.0) { a = 1.0; }
-                    buf[p + 3] = (a * 255.0) as u8;
-                } else {
-                    let s: f64 = (19600.0 - dx * dx - (dy - 8.0) * (dy - 8.0)) / 4800.0;
-                    if (s < 0.0) { s = 0.0; }
-                    if (s > 1.0) { s = 1.0; }
-                    buf[p] = 0; buf[p + 1] = 0; buf[p + 2] = 0;
-                    buf[p + 3] = (s * s * 203.0) as u8;
-                }
-                x = x + 1;
+extern fn SDL_SetTextureScaleMode(t: @borrows *u8, mode: i32) i32 @cabi @io;
+
+// Union the cap with its black contact shadow before converting to SDL's
+// straight-alpha format. The shadow continues under the entire coverage ramp.
+fn cap_pixels(buf: @borrows_mut *u8, src: @borrows []u8) void {
+    let y: i32 = 0;
+    while (y < 300) {
+        let x: i32 = 0;
+        while (x < 300) {
+            let dx: f64 = (x as f64) - 149.5;
+            let dy: f64 = (y as f64) - 149.5;
+            let d: f64 = dx * dx + dy * dy;
+            let p: i32 = (y * 300 + x) * 4;
+            let cover: f64 = math.saturate((122.5 * 122.5 - d) / 244.0);
+            let s: f64 = math.saturate((19600.0 - dx * dx - (dy - 8.0) * (dy - 8.0)) / 4800.0);
+            let alpha: f64 = cover + (1.0 - cover) * s * s * (203.0 / 255.0);
+            if (cover > 0.0) {
+                let q: i32 = ((y - 26) * 248 + x - 26) * 3;
+                let gain: f64 = cover / alpha;
+                buf[p] = ((src[q] as f64) * gain + 0.5) as u8;
+                buf[p + 1] = ((src[q + 1] as f64) * gain + 0.5) as u8;
+                buf[p + 2] = ((src[q + 2] as f64) * gain + 0.5) as u8;
+            } else {
+                buf[p] = 0; buf[p + 1] = 0; buf[p + 2] = 0;
             }
-            y = y + 1;
+            buf[p + 3] = (alpha * 255.0 + 0.5) as u8;
+            x = x + 1;
         }
-        unsafe {
-            tex = SDL_CreateTexture(renderer, 376840196, 0, 300, 300);
-            if (tex != nil) {
-                if (SDL_SetTextureBlendMode(tex, 1) != 0 || SDL_UpdateTexture(tex, nil, buf, 1200) != 0) {
-                    SDL_DestroyTexture(tex);
-                    tex = nil;
-                }
-            }
-        }
+        y = y + 1;
     }
-    _zag_free(buf as *i8);
-    return tex;
+}
+
+// Interpolate lighting before compositing so the shared alpha never stacks.
+// Fold fractional horizontal motion into the same pass, even on software
+// renderers that snap sprite coordinates. The outer columns are transparent.
+fn mix_cap(dst: @borrows_mut *u8, left: @borrows *u8, right: @borrows *u8, travel: f64) void {
+    let offset: f64 = 304.0 * travel;
+    let frac: i32 = ((offset - ((offset as i32) as f64)) * 256.0 + 0.5) as i32;
+    let hot: i32 = (travel * 256.0 + 0.5) as i32;
+    let p: i32 = 0;
+    while (p < 4) { dst[p] = 0; p = p + 1; }
+    while (p < 360000) {
+        let a: i32 = (left[p] as i32) * (256 - hot) + (right[p] as i32) * hot;
+        let b: i32 = (left[p - 4] as i32) * (256 - hot) + (right[p - 4] as i32) * hot;
+        dst[p] = ((a * (256 - frac) + b * frac + 32768) >> 16) as u8;
+        p = p + 1;
+    }
+}
+
+// Probe the bottom rim and contact shadow on the actual baked layers.
+// The old crop leaked track colors here and the two-pass blend darkened
+// partially covered pixels as the light changed.
+fn probe_cap(buf: @borrows_mut *u8, left: @borrows *u8, right: @borrows *u8,
+             cold: @borrows []u8, hot: @borrows []u8) bool {
+    let rim: i32 = (246 * 248 + 124) * 3;
+    if (cold[rim] != 14 || hot[rim] != 14) { return false; }
+    let shadow: i32 = (272 * 300 + 150) * 4 + 3;
+    mix_cap(buf, left, right, 0.5);
+    if (buf[shadow] != 203 || buf[shadow - 1200] != 255) { return false; }
+    // Shift the rightmost rim by half a pixel. At this row the two
+    // adjacent alpha samples differ by over 60 levels.
+    let edge: i32 = (150 * 300 + 272) * 4 + 3;
+    mix_cap(buf, left, right, 0.5 / 304.0);
+    let expected: i32 = ((left[edge] as i32) + (left[edge - 4] as i32) + 1) / 2;
+    return expected > 180 && expected < 230 && (buf[edge] as i32) == expected;
 }
 
 fn rect_field(b: @borrows_mut *u8, pos: i32, v: i32) void {
@@ -212,18 +232,15 @@ fn draw_layer(ren: @borrows *u8, tex: @borrows *u8, dest: @borrows *u8, amount: 
 }
 
 fn composite(ren: @borrows *u8, cold: @borrows *u8, hot: @borrows *u8,
-             left: @borrows *u8, right: @borrows *u8, rect: @borrows_mut *u8,
+             cap: @borrows *u8, rect: @borrows_mut *u8,
              travel: f64, drive: f64) bool {
     let nil: *u8 = null as *u8;
     let amount: f64 = travel * (0.38 + drive * 0.62);
-    rect_field(rect, 0, (76.5 + 304.0 * travel) as i32);
+    rect_field(rect, 0, 76 + (304.0 * travel) as i32);
     unsafe { if (SDL_RenderClear(ren) != 0) { return false; } }
     if (!draw_layer(ren, cold, nil, 1.0)) { return false; }
     if (!draw_layer(ren, hot, nil, amount)) { return false; }
-    if (!draw_layer(ren, left, rect, 1.0)) { return false; }
-    if (!draw_layer(ren, right, rect, travel)) { return false; }
-
-    return true;
+    return draw_layer(ren, cap, rect, 1.0);
 }
 
 fn scenario(r: @borrows_mut *tb.Registry, m: @borrows_mut *Model, i: i32) bool {
@@ -284,9 +301,16 @@ fn run(renderer: @borrows *u8, cold: @borrows *u8, smoke: bool, measure: bool) i
     let lit: []u8 = _zag_read_file("out/track-hot.rgb");
     let dark: []u8 = _zag_read_file("out/track-cold.rgb");
     let left_pixels: []u8 = _zag_read_file("out/cap-cold.rgb");
-    let left: *u8 = cap_texture(renderer, left_pixels);
     let right_pixels: []u8 = _zag_read_file("out/cap-hot.rgb");
-    let right: *u8 = cap_texture(renderer, right_pixels);
+    let left: *u8 = _zag_malloc(360000) as *u8;
+    let right: *u8 = _zag_malloc(360000) as *u8;
+    let cap_ok: bool = true;
+    let layers_ok: bool = left_pixels.len == 184512 && right_pixels.len == 184512;
+    if (layers_ok) {
+        cap_pixels(left, left_pixels);
+        cap_pixels(right, right_pixels);
+        if (smoke) { cap_ok = probe_cap(rgb, left, right, left_pixels, right_pixels); }
+    }
     _zag_str_free(left_pixels);
     _zag_str_free(right_pixels);
     let rect: *u8 = _zag_malloc(16) as *u8;
@@ -302,18 +326,25 @@ fn run(renderer: @borrows *u8, cold: @borrows *u8, smoke: bool, measure: bool) i
     let rc: i32 = 0;
     let i: i32 = 0;
     let nil: *u8 = null as *u8;
+    let cap: *u8 = nil;
     let hot: *u8 = nil;
     unsafe {
         hot = SDL_CreateTexture(renderer, 386930691, 1, 1200, 560);
-        if (hot == nil || SDL_SetTextureBlendMode(hot, 1) != 0) { rc = 6; }
+        // SDL_PIXELFORMAT_ABGR8888 (RGBA bytes on little-endian).
+        cap = SDL_CreateTexture(renderer, 376840196, 1, 300, 300);
+        if (hot == nil || cap == nil || SDL_SetTextureBlendMode(hot, 1) != 0
+            || SDL_SetTextureBlendMode(cap, 1) != 0 || SDL_SetTextureScaleMode(cap, 1) != 0
+            || SDL_SetTextureScaleMode(hot, 1) != 0 || SDL_SetTextureScaleMode(cold, 1) != 0) { rc = 6; }
     }
+    if (!cap_ok) { _zag_println("Unexpected cap rim, shadow or subpixel motion"); rc = 14; }
     if (smoke && !probe_inputs(&r, ev)) { rc = 13; }
     if (!publish(&r, m)) { rc = 6; }
-    if (lit.len != 2016000 || dark.len != 2016000 || left == nil || right == nil) {
+    if (lit.len != 2016000 || dark.len != 2016000 || !layers_ok) {
         _zag_println("Missing material layers. Run demo/build_material_live.sh from the repository root.");
         rc = 11;
     }
     let drive_before: f64 = 0.0 - 1.0;
+    let travel_before: f64 = -1.0;
     let travel: f64 = 1.0;
     let last_ms: i64 = _zag_clock_monotonic_ms();
     let start_ms: i64 = 0;
@@ -346,7 +377,12 @@ fn run(renderer: @borrows *u8, cold: @borrows *u8, smoke: bool, measure: bool) i
         }
         if (dirty) {
             let ease: f64 = travel * travel * (3.0 - 2.0 * travel);
-            if (!composite(renderer, cold, hot, left, right, rect, ease, m.drive)) { rc = 7; break; }
+            if (travel != travel_before) {
+                mix_cap(rgb, left, right, ease);
+                unsafe { if (SDL_UpdateTexture(cap, nil, rgb, 1200) != 0) { rc = 7; break; } }
+                travel_before = travel;
+            }
+            if (!composite(renderer, cold, hot, cap, rect, ease, m.drive)) { rc = 7; break; }
             if (smoke) {
                 if (i == 1 && travel == 0.0) {
                     if (!save_frame(renderer, rgb, rect, "out/drive-off.png", -20, 4)) { rc = 12; break; }
@@ -404,10 +440,11 @@ fn run(renderer: @borrows *u8, cold: @borrows *u8, smoke: bool, measure: bool) i
         }
     }
     unsafe {
-        if (left != nil) { SDL_DestroyTexture(left); }
-        if (right != nil) { SDL_DestroyTexture(right); }
+        if (cap != nil) { SDL_DestroyTexture(cap); }
         if (hot != nil) { SDL_DestroyTexture(hot); }
     }
+    _zag_free(left as *i8);
+    _zag_free(right as *i8);
     tb.deinit(&r);
     _zag_free(patch as *i8);
     _zag_free(ev as *i8);

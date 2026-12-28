@@ -2,7 +2,8 @@
 
 ## Try the live controls
 
-On Linux x86-64, install the SDL2 runtime (`libSDL2-2.0.so.0`). By default
+On Linux x86-64, install the SDL2 runtime version 2.0.12 or later
+(`libSDL2-2.0.so.0`). By default
 the build uses a sibling Zag checkout. Set `ZNC` to an absolute compiler
 path to override it. Run from the ZagKit root.
 
@@ -22,15 +23,20 @@ The script reuses them while the inputs are unchanged. The four RGB files
 occupy 4,401,024 bytes together. The live host interpolates these baked
 lighting states, slides the cap and uses SDL2 to composite them. Turning
 the dial only re-uploads a 256 × 256 section of each track texture.
-Power changes reuse the existing textures. While idle the host blocks on
-events. The demo uses an explicit bake step and approximate lighting.
+During power transitions the host mixes both cap colors and fractional
+horizontal motion into one 300 × 300 RGBA texture. The shadow and silhouette
+share a single alpha mask across lighting states. SDL uses linear filtering
+for all three textures when resizing. At extreme zoom the source resolution
+still limits detail. While idle the host blocks on events. The demo uses
+an explicit bake step and approximate lighting.
 It has no automatic material compiler or Tori integration.
 
 `--test` runs the material and [Talkback](TALKBACK_MATERIAL.md) fixtures,
 then uses SDL's dummy video driver and software renderer. It exercises the
 mouse and keyboard decoder with synthetic events and runs seven semantic
 operations on `synth.power` and `synth.drive`. These paths share the same
-state update function. The scenario checks the average red minus blue on
+state update function. The scenario checks the cap rim, shadow opacity and
+half-pixel translation, then checks the average red minus blue on
 the chrome dial at three stages and saves `out/drive-off.png`,
 `out/drive-mid.png` and `out/drive-on.png`. The checks exercise the
 composited image independently of the semantic assertions.
@@ -101,7 +107,7 @@ secondary rays or solve general scene visibility.
 
 ## Reuse the pixels
 
-All five functions in `demo/material_bench.zag` borrow a writable, tightly
+The five frame functions in `demo/material_bench.zag` borrow a writable, tightly
 packed RGB8 buffer of at least 2,016,000 bytes, top-left origin. The caller
 owns the buffer. Drive is clamped to [0,1] across a 270° sweep.
 
@@ -112,6 +118,12 @@ owns the buffer. Drive is clamped to [0,1] across a 270° sweep.
 | `render_track(rgb, power)` | Same as base with the switch thumb and its shadow removed |
 | `overlay_drive(rgb, power, drive)` | Indicator only. Restore the base before each redraw |
 | `render_drive(rgb, power, drive)` | Repaint columns 720 through 1199 at unchanged power |
+
+The separate `render_cap(rgb, power)` writes a 248 × 248 RGB8 sprite
+(184,512 bytes). The dark rim extends into the padding so that filtering
+never samples the underlying track. Apply a circular coverage mask centered
+at (124,124) with radius 122 when compositing. Both the frame and sprite
+bakes average 16 samples at hard trim boundaries before tone mapping.
 
 For interaction, cache both base states and copy the selected base before
 drawing the indicator. A full CPU render takes seconds on the development
