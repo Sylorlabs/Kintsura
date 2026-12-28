@@ -62,13 +62,24 @@ pub fn init(g:@borrows *gpu.Context) Cache {
 // and the wave adds <= 1.6*(1+0.047*10) per axis after pressure.
 // Leave margin for float rounding, rasterization and MSAA coverage.
 fn bounds(c:@borrows_mut *Cache,g:@borrows *gpu.Context,brain:@borrows *gpu.Model,v:gpu.View) void {
-    let r:f64=(brain.*.radius+8.0)*v.scale+2.0;
+    let cx:f64=v.cx;
+    let cy:f64=v.cy;
+    let radius:f64=brain.*.radius;
+    if (brain.*.br<radius) {
+        let x:f64=m.cos_d(v.yaw)*brain.*.bx+m.sin_d(v.yaw)*brain.*.bz;
+        let z:f64=m.cos_d(v.yaw)*brain.*.bz-m.sin_d(v.yaw)*brain.*.bx;
+        let y:f64=m.cos_d(v.pitch)*brain.*.by-m.sin_d(v.pitch)*z;
+        cx=cx+x*v.scale;
+        cy=cy-y*v.scale;
+        radius=brain.*.br;
+    }
+    let r:f64=(radius+8.0)*v.scale+2.0;
     let w:f64=g.*.w as f64;
     let h:f64=g.*.h as f64;
-    c.*.x=m.clamp_d(v.cx-r,0.0,w) as i32;
-    c.*.y=m.clamp_d(h-v.cy-r,0.0,h) as i32;
-    c.*.width=(m.clamp_d(v.cx+r+1.0,0.0,w) as i32)-c.*.x;
-    c.*.height=(m.clamp_d(h-v.cy+r+1.0,0.0,h) as i32)-c.*.y;
+    c.*.x=m.clamp_d(cx-r,0.0,w) as i32;
+    c.*.y=m.clamp_d(h-cy-r,0.0,h) as i32;
+    c.*.width=(m.clamp_d(cx+r+1.0,0.0,w) as i32)-c.*.x;
+    c.*.height=(m.clamp_d(h-cy+r+1.0,0.0,h) as i32)-c.*.y;
 }
 
 // Only allocate the patch, rounded up to avoid churn at the clipping edge.

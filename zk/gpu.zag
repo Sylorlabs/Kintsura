@@ -50,6 +50,12 @@ extern fn glDeleteVertexArrays(n:i32,id:@borrows *i32) void @cabi @io;
 extern fn glVertexAttribPointer(slot:i32,n:i32,t:i32,norm:i32,stride:i32,offset:i64) void @cabi @io;
 extern fn glEnableVertexAttribArray(slot:i32) void @cabi @io;
 extern fn glDrawElements(mode:i32,count:i32,t:i32,offset:i64) void @cabi @io;
+extern fn glDisable(cap:i32) void @cabi @io;
+extern fn glTransformFeedbackVaryings(p:i32,n:i32,names:@borrows *i64,mode:i32) void @cabi @io;
+extern fn glBindBufferBase(t:i32,index:i32,b:i32) void @cabi @io;
+extern fn glBeginTransformFeedback(mode:i32) void @cabi @io;
+extern fn glDrawArrays(mode:i32,first:i32,n:i32) void @cabi @io;
+extern fn glEndTransformFeedback() void @cabi @io;
 extern fn glFinish() void @cabi @io;
 extern fn glGenFramebuffers(n:i32,b:@borrows_mut *i32) void @cabi @io;
 extern fn glBindFramebuffer(t:i32,b:i32) void @cabi @io;
@@ -65,7 +71,7 @@ extern fn glReadPixels(x:i32,y:i32,w:i32,h:i32,fmt:i32,t:i32,b:@borrows_mut *u8)
 
 pub struct Context {
     display:i64, surface:i64, context:i64, w:i32, h:i32, program:i32, samples:i32, capw:i32, caph:i32,
-    fbo:i32, color:i32, depth:i32,
+    fbo:i32, color:i32, depth:i32, feedback:bool,
     spin:i32, frame:i32, part:i32, wave:i32, poke:i32, albedo:i32, finish:i32,
 }
 
@@ -146,7 +152,18 @@ fn compile(t:i32,src:@borrows []u8) i32 {
     return 0;
 }
 
-fn link_shader(vert:@borrows []u8,frag:@borrows []u8) i32 {
+// Capture unrotated surface.vert outputs once per indexed vertex.
+// The default path, including arbitrary user shaders, needs no feedback.
+fn capture(p:i32) void {
+    let names:*i64=_zag_malloc(24) as *i64;
+    names[0]=_zag_slice_ptr("model\0") as i64;
+    names[1]=_zag_slice_ptr("viewNormal\0") as i64;
+    names[2]=_zag_slice_ptr("detail\0") as i64;
+    unsafe { glTransformFeedbackVaryings(p,3,names,0x8C8C); }
+    _zag_free(names as *i8);
+}
+
+fn link_shader(vert:@borrows []u8,frag:@borrows []u8,feedback:bool) i32 {
     let v:i32=compile(0x8B31,vert);
     let f:i32=compile(0x8B30,frag);
     let p:i32=0;
@@ -155,6 +172,7 @@ fn link_shader(vert:@borrows []u8,frag:@borrows []u8) i32 {
             p=glCreateProgram();
             glAttachShader(p,v);
             glAttachShader(p,f);
+            if (feedback) { capture(p); }
             glLinkProgram(p);
             let ok:i32=0;
             glGetProgramiv(p,0x8B82,&ok);
@@ -196,7 +214,7 @@ pub fn open(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8) Context {
 }
 
 pub fn open_aa(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8,samples:i32) Context {
-    return create(w,h,vert,frag,samples,true);
+    return create(w,h,vert,frag,samples,true,false);
 }
 
 // The caller supplies a fresh current ES 3 context with a depth buffer,
@@ -208,7 +226,12 @@ pub fn attach(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8) Context {
 // For samples > 0 the window must be single-sampled RGBA8. Resolve
 // to the window with present() before each swap.
 pub fn attach_aa(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8,samples:i32) Context {
-    return create(w,h,vert,frag,samples,false);
+    return create(w,h,vert,frag,samples,false,false);
+}
+
+// Use the stock surface interface with optional vertex preparation.
+pub fn study(w:i32,h:i32,samples:i32,headless:bool) Context {
+    return create(w,h,"render/surface.vert","render/surface.frag",samples,headless,true);
 }
 
 fn pbuffer(g:@borrows_mut *Context) bool {
@@ -218,14 +241,18 @@ fn pbuffer(g:@borrows_mut *Context) bool {
     return ok;
 }
 
-fn create(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8,samples:i32,headless:bool) Context {
-    let g:Context=Context{.fbo=0,.color=0,.depth=0,.samples=samples,.capw=w,.caph=h,.display=0,.surface=0,.context=0,.w=w,.h=h,.program=0,
+fn create(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8,samples:i32,headless:bool,feedback:bool) Context {
+    let g:Context=Context{.feedback=feedback,.fbo=0,.color=0,.depth=0,.samples=samples,.capw=w,.caph=h,.display=0,.surface=0,.context=0,.w=w,.h=h,.program=0,
         .spin=-1,.frame=-1,.part=-1,.wave=-1,.poke=-1,.albedo=-1,.finish=-1};
     if (w<=0 || h<=0 || w>8388608/h || samples<0) { return g; }
     if (headless && !pbuffer(&g)) { close(&g); return g; }
     let vs:[]u8=_zag_read_file(_zag_str_concat("",vert));
     let fs:[]u8=_zag_read_file(_zag_str_concat("",frag));
-    g.program=link_shader(vs,fs);
+    g.program=link_shader(vs,fs,feedback);
+    if (feedback && g.program==0) {
+        g.feedback=false;
+        g.program=link_shader(vs,fs,false);
+    }
     _zag_str_free(vs);
     _zag_str_free(fs);
     if (g.program==0) { close(&g); return g; }
@@ -267,9 +294,22 @@ pub fn renderer() void {
     }
 }
 
-pub struct Model { vao:i32, vertices:i32, indices:i32, count:i32, format:i32, radius:f64 }
+pub struct Model {
+    vao:i32, vertices:i32, indices:i32, count:i32, format:i32, radius:f64,
+    bx:f64, by:f64, bz:f64, br:f64,
+    n:i32, baked:i32, stream:i32, bone:bool, packed_only:bool,
+}
+
+fn discard_stream(a:@borrows_mut *Model) void {
+    unsafe {
+        glDeleteVertexArrays(1,&a.*.baked);
+        glDeleteBuffers(1,&a.*.stream);
+    }
+    a.*.baked=0; a.*.stream=0;
+}
 
 pub fn release(a:@borrows_mut *Model) void {
+    discard_stream(a);
     unsafe {
         glDeleteVertexArrays(1,&a.*.vao);
         glDeleteBuffers(1,&a.*.vertices);
@@ -286,28 +326,51 @@ fn coord(src:@borrows []u8,i:i32) f64 {
 
 // Origin-centred sphere preserved by yaw and pitch. Include all vertices
 // even if a particular topology leaves some of them unreferenced.
-fn radius(src:@borrows []u8,n:i32) f64 {
+fn bounds(a:@borrows_mut *Model,src:@borrows []u8,n:i32) void {
+    let xmin:f64=164.0; let xmax:f64= -164.0;
+    let ymin:f64=164.0; let ymax:f64= -164.0;
+    let zmin:f64=164.0; let zmax:f64= -164.0;
     let r:f64=0.0;
     let i:i32=8;
     while (i<8+6*n) {
         let x:f64=coord(src,i);
         let y:f64=coord(src,i+2);
         let z:f64=coord(src,i+4);
+        xmin=m.min_d(xmin,x); xmax=m.max_d(xmax,x);
+        ymin=m.min_d(ymin,y); ymax=m.max_d(ymax,y);
+        zmin=m.min_d(zmin,z); zmax=m.max_d(zmax,z);
         r=m.max_d(r,x*x+y*y+z*z);
         i=i+6;
     }
-    return m.sqrt_d(r);
+    a.*.radius=m.sqrt_d(r);
+    // A second sphere centered on the box avoids restoring empty space
+    // when the soft layer sits far above the model origin.
+    a.*.bx=(xmin+xmax)*0.5;
+    a.*.by=(ymin+ymax)*0.5;
+    a.*.bz=(zmin+zmax)*0.5;
+    i=8;
+    r=0.0;
+    while (i<8+6*n) {
+        let dx:f64=coord(src,i)-a.*.bx;
+        let dy:f64=coord(src,i+2)-a.*.by;
+        let dz:f64=coord(src,i+4)-a.*.bz;
+        r=m.max_d(r,dx*dx+dy*dy+dz*dz);
+        i=i+6;
+    }
+    a.*.br=m.sqrt_d(r);
 }
 
 pub fn upload(src:@borrows []u8) Model {
-    let a:Model=Model{.vao=0,.vertices=0,.indices=0,.count=0,.format=0x1403,.radius=0.0};
+    let a:Model=Model{.vao=0,.vertices=0,.indices=0,.count=0,.format=0x1403,.radius=0.0,
+        .bx=0.0,.by=0.0,.bz=0.0,.br=0.0,.n=0,.baked=0,.stream=0,.bone=false,.packed_only=false};
     if (!mesh.valid(src)) { return a; }
     let n:i32=(src[0] as i32)+256*(src[1] as i32)+65536*(src[2] as i32);
     let stride:i32=2;
     if (n>=65536) { a.format=0x1405; stride=4; }
     let end:i32=8+n*10;
     a.count=(src.len-end)/stride;
-    a.radius=radius(src,n);
+    a.n=n;
+    bounds(&a,src,n);
     unsafe {
         glGenVertexArrays(1,&a.vao);
         glBindVertexArray(a.vao);
@@ -372,6 +435,44 @@ pub fn uniform(loc:i32,x:f64,y:f64,z:f64,w:f64) void {
     unsafe { glUniform4fv(loc,1,&data.xy); }
 }
 
+// Stock shader only. Kind 2 has the same unmasked AO as tissue but
+// leaves normals alone, even before pressure or waves are applied.
+pub fn prepare(g:@borrows *Context,a:@borrows_mut *Model,bone:bool) bool {
+    if (!g.*.feedback || a.*.count==0 || g.*.program==0) { return false; }
+    if (a.*.baked!=0) { discard_stream(a); }
+    a.*.bone=bone;
+    let kind:f64=2.0;
+    if (bone) { kind=0.0; }
+    uniform(g.*.spin,1.0,0.0,1.0,0.0);
+    uniform(g.*.part,kind,0.0,0.0,1.0);
+    uniform(g.*.poke,0.0,0.0,0.0,0.0);
+    unsafe {
+        glGenBuffers(1,&a.*.stream);
+        glBindBuffer(0x8892,a.*.stream);
+        glBufferData(0x8892,(36*a.*.n) as i64,null as *i8,0x88E6);
+        glBindBufferBase(0x8C8E,0,a.*.stream);
+        glBindVertexArray(a.*.vao);
+        glEnable(0x8C89);
+        glBeginTransformFeedback(0);
+        glDrawArrays(0,0,a.*.n);
+        glEndTransformFeedback();
+        glDisable(0x8C89);
+        glBindBufferBase(0x8C8E,0,0);
+        glGenVertexArrays(1,&a.*.baked);
+        glBindVertexArray(a.*.baked);
+        glVertexAttribPointer(0,3,0x1406,0,36,0);
+        glVertexAttribPointer(1,4,0x1406,0,36,12);
+        glVertexAttribPointer(2,1,0x1406,0,36,28);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2);
+        glBindBuffer(0x8893,a.*.indices);
+        glBindVertexArray(0);
+        if (glGetError()!=0) { discard_stream(a); return false; }
+    }
+    return true;
+}
+
 pub fn viewport(g:@borrows_mut *Context,w:i32,h:i32) bool {
     if (w<=0 || h<=0 || w>g.*.capw || h>g.*.caph || g.*.program==0) { return false; }
     unsafe {
@@ -397,7 +498,13 @@ pub fn draw(g:@borrows *Context,a:@borrows *Model,v:View) bool {
     let dy:f64=2.0/(g.*.h as f64);
     uniform(g.*.spin,m.cos_d(v.yaw),m.sin_d(v.yaw),m.cos_d(v.pitch),m.sin_d(v.pitch));
     uniform(g.*.frame,v.scale*dx,v.scale*dy,v.cx*dx-1.0,1.0-v.cy*dy);
-    uniform(g.*.part,v.kind as f64,v.split,v.side,1.0);
+    let packed:f64=1.0;
+    let vao:i32=a.*.vao;
+    if (!a.*.packed_only && a.*.baked!=0 && a.*.bone==(v.kind==0)) {
+        vao=a.*.baked;
+        packed=0.0;
+    }
+    uniform(g.*.part,v.kind as f64,v.split,v.side,packed);
     let deform:f64=0.0;
     if (v.soft || v.kind==1) {
         deform=1.0;
@@ -411,7 +518,7 @@ pub fn draw(g:@borrows *Context,a:@borrows *Model,v:View) bool {
     }
     unsafe {
         glScissor(v.left,0,v.right-v.left,g.*.h);
-        glBindVertexArray(a.*.vao);
+        glBindVertexArray(vao);
         glDrawElements(4,a.*.count,a.*.format,0);
         return glGetError()==0;
     }

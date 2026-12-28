@@ -36,3 +36,19 @@ For one repeatable check, run `python3 tests/check_effects.py "$ASSETS" --requir
 The CPU tests check every channel against a separate pixel-first reference, including overlapping translucent images, opaque clipping, removal, resizing, budget failure and interrupted paint. The 1080p CPU demo measures the first composition separately, then 60 idle frames and 60 updates of one fur button among 1,000. It also moves all instances offscreen and checks for zero resident skin pixels.
 
 Read the renderer name before comparing machines. For 30, 60 and 120 Hz the respective frame budgets are 33.33, 16.67 and 8.33 ms. Use the 95th percentile and count of over-budget frames alongside the mean. Allow time for the game, input, resolve and presentation. These benchmarks time only their own rendering paths. A software renderer does not establish a physical iGPU minimum.
+
+## Reference run on a software renderer
+
+For the 1080p command above with `--require-fps 60`, llvmpipe (LLVM 19.1.7, 256 bits) produced these warm frame times on the shared Linux runner. The gate failed. These figures are a record of one run under concurrent compiler load, not a hardware minimum or a portable FPS prediction.
+
+| Workload | Mean ms | p95 ms | Frames over 33.33 ms |
+| --- | ---: | ---: | ---: |
+| Press one of 1,000 shared fur buttons | 1.90 | 2.95 | 0 / 60 |
+| 1,000 moving rings, 36 px | 10.51 | 15.92 | 0 / 90 |
+| 1,000 overlapping rings, 96 px | 34.50 | 44.45 | 39 / 90 |
+| Fixed camera, tissue deformation | 96.61 | 143.63 | 30 / 30 |
+| Orbit, all four meshes | 161.48 | 179.13 | 30 / 30 |
+
+The 3D rows use 4× MSAA and prepared vertices. The alternating packed-vertex comparison measured p95 of 204.80 ms for deformation and 189.89 ms for orbit. Other runs saw reversals, so benchmark both before choosing the extra memory. All 16 comparison frames matched the reference exactly. The ring cases use the same shader and instance count but cover 1.30 and 9.22 million quad pixels respectively before clipping. The second case requires shading and blending many more overlapping fragments. Changing the upload strategy alone cannot remove that work.
+
+For a game, measure the entire game frame on the intended GPU with the overlay enabled and disabled. On a machine with an integrated GPU, check the reported renderer before recording a hardware result. Retain the two timing rows per mesh workload and record the output resolution, samples and number of overshoots. A single pass on a shared runner is insufficient to certify the 16.67 ms target.
