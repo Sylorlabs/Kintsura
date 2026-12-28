@@ -2,7 +2,7 @@
 
 Run `demo/build_batch.sh --test` and `demo/build_batch.sh --bench` from the repository root on Linux x86-64 with EGL and GLES 3. Set `ZNC` to override the compiler path. Both commands default to a surfaceless EGL pbuffer. The tests check animation on a retained list, capacity, clipping and ordered premultiplied alpha using a second fragment shader.
 
-The benchmark in `demo/batch.zag` clears a 1920 × 1080 target, rebuilds 1,000 moving quads, uploads 48,000 bytes, issues one instanced triangle strip draw and waits for completion with `glFinish` every frame. It runs 36 × 36 pixel rings first, then overlapping 96 × 96 rings. Each case has five warmups and 90 timed frames. The shader computes the rotor per vertex and passes it flat to the fragment shader. No frame limiter, resolution scaling or geometric detail reduction is applied.
+The benchmark in `demo/batch.syl` clears a 1920 × 1080 target, rebuilds 1,000 moving quads, uploads 48,000 bytes, issues one instanced triangle strip draw and waits for completion with `glFinish` every frame. It runs 36 × 36 pixel rings first, then overlapping 96 × 96 rings. Each case has five warmups and 90 timed frames. The shader computes the rotor per vertex and passes it flat to the fragment shader. No frame limiter, resolution scaling or geometric detail reduction is applied.
 
 Read `mean_us`, `p95_us`, `max_us` and `over_33ms` (frames longer than 33,333 µs). A high average frame rate can hide missed frames. The reported times exclude the host game and presentation. Overlap, covered pixels and shader complexity all affect cost.
 

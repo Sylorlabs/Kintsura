@@ -1,6 +1,6 @@
 # Use the study in a browser
 
-Run these commands from ZagKit with the supplied study folder. Choose a new or empty output directory. No JS build tool or Zag compiler is required.
+Run these commands from Kintsura with the supplied study folder. Choose a new or empty output directory. No JS build tool or Sylor compiler is required.
 
 ```sh
 python3 tools/export_surface.py ../luna-input out/study

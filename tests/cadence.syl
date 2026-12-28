@@ -1,0 +1,35 @@
+@import("../zk/cadence.syl") as c
+@import("../core/math.syl") as m
+
+fn main() i32 {
+    let b: c.Budget = c.target(60.0);
+    c.sample(&b,0.0,false);
+    c.sample(&b,2000.0,false);
+    let i: i32 = 0;
+    while (i < 200) {
+        c.sample(&b,16.6667,true);
+        i = i+1;
+    }
+    if (b.tier != 2 || b.slow != 0) { return 1; }
+    c.sample(&b,48.0,true);
+    c.sample(&b,16.67,true);
+    if (b.slow != 0 || b.tier != 2) { return 2; }
+    i = 0;
+    while (i < 4) { c.sample(&b,24.0,false); i = i+1; }
+    if (c.scale(&b,true) != 1.25) { return 3; }
+    i = 0;
+    while (i < 90) { c.sample(&b,24.0,false); i = i+1; }
+    if (c.scale(&b,true) != 1.0 || c.scale(&b,false) != 1.5) { return 4; }
+    i = 0;
+    while (i < 270) { c.sample(&b,7.0,false); i = i+1; }
+    if (b.tier != 2) { return 5; }
+    let p: c.Press = c.rest();
+    let q: c.Press = c.rest();
+    c.advance(&p,1.0,0.1);
+    i = 0;
+    while (i < 12) { c.advance(&q,1.0,1.0/120.0); i = i+1; }
+    if (p.depth < 0.60 || p.depth > 0.64 || m.abs_d(p.depth-q.depth)>0.00001) { return 6; }
+    c.advance(&p,0.0,0.8);
+    if (p.depth < 0.0 || p.depth > 0.00001) { return 7; }
+    return 0;
+}

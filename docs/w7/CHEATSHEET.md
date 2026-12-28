@@ -3,19 +3,19 @@
 One import. No numbers. Every opener gets a `zk.close(ui)`. Run it and fix every `AUDIT` line.
 
 ## Rules
-1. `@import("zagkit/zk.zag") as zk` (inside this repo: `@import("../zk.zag") as zk`). Never import `render/`, `ui/`, `kit/`, `gfx/`, `core/`, `zk/`, `host/` (lint Z008).
+1. `@import("kintsura/zk.syl") as zk` (inside this repo: `@import("../zk.syl") as zk`). Never import `render/`, `ui/`, `kit/`, `gfx/`, `core/`, `zk/`, `host/` (lint Z008).
 2. Openers, each closed by `zk.close(ui)`: `screen vstack hstack zstack grid scroll glass window card toolbar section section_detail group sheet` (lint Z005).
 3. Never type a number for layout or colour: `zk.Space.*`, `zk.Dim.*`, `zk.Radius.*`, `zk.Type.*`, `zk.Role.*`, `zk.Tone.*`.
 4. Controls are value in, value out: `n.x = zk.toggle(ui, "X", n.x);`. Buttons and rows return `true` once per tap.
 5. In a loop, call `zk.key(ui, i)` first (lint Z006).
 6. Modifiers act on the node just opened, added or closed: `fill_w fill_h fill fixed max_w full_width align justify pad_xy color radius elevation truncate lines text_align secure stick_to_bottom tab_icons nav_subtitle dock_running dock_tints tint`.
 8. Never size a screen for the desktop yourself: zk caps widths for you (see "Safe widths"). Write the phone layout; it looks intentional on a desktop window too.
-7. Check: `./tools/build_lint.sh && out/zagkit_lint app.zag` must print `0 finding(s)`; the run must print `audit=0 (clean)`. `// lint:allow Z00x` at the end of a line silences that one finding.
+7. Check: `./tools/build_lint.sh && out/kintsura_lint app.syl` must print `0 finding(s)`; the run must print `audit=0 (clean)`. `// lint:allow Z00x` at the end of a line silences that one finding.
 
 ## Skeleton (copy this)
-```zag
+```syl
 @import("std:rt")
-@import("../zk.zag") as zk
+@import("../zk.syl") as zk
 
 struct State { night: bool, level: f64, }
 
@@ -86,7 +86,7 @@ Sizing: nodes hug their content; `fill` shares free space; stacks stretch across
 | `Lines` | `l1 … l6`; `TextAlign`: `start, center, end`; `Axis`: `vertical, horizontal`; `Side`: `me, them`; `Cols`: `c1 … c6` |
 | `Art` | `sunset, ocean, forest, grape, ember, mono, dusk` (procedural artwork; `dusk` is the Control Centre's album art) |
 | `Hue` | `auto, blue, green, orange, yellow, red, pink, purple, indigo, teal, gray` (tile colours; `auto` = the icon's own: display blue, headphones pink, keyboard gray, trackpad indigo, app marks their app's) |
-| `Fit` | `fill, contain, cover` (images; paths: absolute, next to the app, or under `$ZAGKIT_ROOT`; a missing file draws a faint placeholder and logs once) |
+| `Fit` | `fill, contain, cover` (images; paths: absolute, next to the app, or under `$KINTSURA_ROOT`; a missing file draws a faint placeholder and logs once) |
 | `Elev` / `Motion` / `Glass` | `flat raised floating overlay` / `snappy smooth bouncy gentle` / `regular clear thick` (menus and sheets use a light popover frost by themselves) |
 | `Device` | `desktop` (36 pt controls, 28 pt min target, rows 44), `tablet`, `phone` (44 / 44, rows 52) |
 
@@ -133,11 +133,11 @@ Sizing: nodes hug their content; `fill` shares free space; stacks stretch across
 
 Icons: `sun_lo sun_hi speaker speaker_hi moon tone check play pause back forward display headphones keyboard trackpad chevron chevron_left chevron_down updown plus minus xmark search person gear bell chat home mail lock photo heart arrow_up ellipsis wifi bluetooth clock trash star bolt`, and the dock's app marks `app_files app_music app_notes app_settings app_messages` (`none` = no icon).
 
-## Ten screens (compiled and audited in demo/zk_examples.zag)
+## Ten screens (compiled and audited in demo/zk_examples.syl)
 Each is a view function; `main` is the skeleton's. `zk_examples out.png dark 2 phone p0..p9` renders them.
 
 State used by all ten:
-```zag
+```syl
 struct App {
     wifi: bool,
     bluetooth: bool,
@@ -161,7 +161,7 @@ struct App {
 ```
 
 ### 1. Settings (p0)
-```zag
+```syl
 fn settings(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -197,7 +197,7 @@ fn settings(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 2. List -> detail (p1)
-```zag
+```syl
 fn list(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -217,7 +217,7 @@ fn list(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 3. Login (p2)
-```zag
+```syl
 fn login(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -244,7 +244,7 @@ fn login(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 4. Chat (p3)
-```zag
+```syl
 fn chat(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -268,7 +268,7 @@ fn chat(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 5. Dashboard card grid (p4)
-```zag
+```syl
 fn stat(ui: @borrows_mut *zk.Ui, label: @borrows []u8, value: i64, trend: @borrows []u8, t: zk.Tone) void {
     zk.card(ui);
         zk.text(ui, label, zk.Type.footnote);
@@ -301,7 +301,7 @@ fn dashboard(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 6. Media player (p5)
-```zag
+```syl
 fn player(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -338,7 +338,7 @@ fn player(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 7. Onboarding (p6)
-```zag
+```syl
 fn onboarding(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -363,7 +363,7 @@ fn onboarding(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 8. Profile (p7)
-```zag
+```syl
 fn profile(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -399,7 +399,7 @@ fn profile(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 9. Search with results (p8)
-```zag
+```syl
 fn search(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);
@@ -425,7 +425,7 @@ fn search(ui: @borrows_mut *zk.Ui, s: App) App {
 }```
 
 ### 10. Modal sheet (p9)
-```zag
+```syl
 fn modal(ui: @borrows_mut *zk.Ui, s: App) App {
     let n: App = s;
     zk.screen(ui);

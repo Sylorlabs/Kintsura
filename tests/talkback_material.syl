@@ -1,0 +1,98 @@
+@import("std:rt")
+@import("../zk/talkback.syl") as tb
+
+struct Synth {
+    power: f64,
+    drive: f64,
+    alternate_layout: bool,
+    show_drive: bool,
+}
+
+fn publish_power(tree: @borrows_mut *tb.Registry, synth: @borrows *Synth) i32 {
+    return tb.register(tree, "synth.power", tb.ROLE_TOGGLE(), true, true, synth.*.power);
+}
+
+fn publish_drive(tree: @borrows_mut *tb.Registry, synth: @borrows *Synth) i32 {
+    return tb.register(tree, "synth.drive", tb.ROLE_SLIDER(),
+                       synth.*.power == 1.0, synth.*.show_drive, synth.*.drive);
+}
+
+fn publish(tree: @borrows_mut *tb.Registry, synth: @borrows *Synth) i32 {
+    tb.begin(tree);
+    if (synth.*.alternate_layout) {
+        if (publish_drive(tree, synth) != tb.OK()) { return 1; }
+        return publish_power(tree, synth);
+    }
+    if (publish_power(tree, synth) != tb.OK()) { return 1; }
+    return publish_drive(tree, synth);
+}
+
+fn apply_power(synth: @borrows_mut *Synth, action: tb.Action) i32 {
+    if (action.status != tb.OK()) { return action.status; }
+    synth.*.power = action.value;
+    return tb.OK();
+}
+
+fn apply_drive(synth: @borrows_mut *Synth, action: tb.Action) i32 {
+    if (action.status != tb.OK()) { return action.status; }
+    synth.*.drive = action.value;
+    return tb.OK();
+}
+
+fn replay_synth(tree: @borrows_mut *tb.Registry, alternate_layout: bool) i32 {
+    let synth: Synth = Synth{ .power = 0.0, .drive = 0.25,
+                              .alternate_layout = alternate_layout, .show_drive = true };
+    if (publish(tree, &synth) != tb.OK()) { return 1; }
+    let prior: tb.Target = tb.lookup(tree, "synth.drive");
+    let observed: tb.Observation = tb.inspect(tree, prior);
+    if (observed.status != tb.OK() || observed.control.role != tb.ROLE_SLIDER() ||
+        observed.control.enabled || !observed.control.visible) { return 2; }
+    if (tb.set_slider(tree, prior, 0.5).status != tb.DISABLED()) { return 3; }
+
+    if (apply_power(&synth, tb.replay_step(tree, "synth.power", tb.PRESS(), 0.0, 0.0)) != tb.OK()) { return 4; }
+    // Layout changes declaration order while the recorded developer IDs stay fixed.
+    synth.alternate_layout = !synth.alternate_layout;
+    if (publish(tree, &synth) != tb.OK()) { return 5; }
+    if (tb.drag_slider(tree, prior, 0.1).status != tb.STALE()) { return 6; }
+    if (tb.replay_step(tree, "synth.power", tb.ASSERT_VALUE(), 1.0, 0.0).status != tb.OK()) { return 7; }
+
+    if (apply_drive(&synth, tb.replay_step(tree, "synth.drive", tb.SET_SLIDER(), 0.60, 0.0)) != tb.OK()) { return 8; }
+    if (publish(tree, &synth) != tb.OK()) { return 9; }
+    if (apply_drive(&synth, tb.replay_step(tree, "synth.drive", tb.DRAG_SLIDER(), 0.17, 0.0)) != tb.OK()) { return 10; }
+    if (publish(tree, &synth) != tb.OK()) { return 11; }
+    if (tb.replay_step(tree, "synth.drive", tb.ASSERT_VALUE(), 0.77, 0.00001).status != tb.OK()) { return 12; }
+    if (tb.assert_value(tree, tb.lookup(tree, "synth.drive"), 0.70, 0.01) != tb.MISMATCH()) { return 13; }
+    if (tb.press(tree, tb.lookup(tree, "synth.drive")).status != tb.WRONG_ROLE()) { return 14; }
+    if (tb.set_slider(tree, tb.lookup(tree, "synth.drive"), 1.5).status != tb.INVALID()) { return 15; }
+    if (tb.drag_slider(tree, tb.lookup(tree, "synth.drive"), 0.5).value != 1.0) { return 16; }
+    if (tb.drag_slider(tree, tb.lookup(tree, "synth.drive"), 0.0 - 1.0).value != 0.0) { return 17; }
+
+    synth.show_drive = false;
+    if (publish(tree, &synth) != tb.OK()) { return 18; }
+    if (tb.replay_step(tree, "synth.drive", tb.DRAG_SLIDER(), 0.1, 0.0).status != tb.HIDDEN()) { return 19; }
+    if (tb.replay_step(tree, "synth.driv", tb.PRESS(), 0.0, 0.0).status != tb.MISSING()) { return 20; }
+    if (tb.register(tree, "synth.power", tb.ROLE_TOGGLE(), true, true, 0.0) != tb.DUPLICATE()) { return 21; }
+
+    if (apply_power(&synth, tb.replay_step(tree, "synth.power", tb.PRESS(), 0.0, 0.0)) != tb.OK()) { return 22; }
+    if (publish(tree, &synth) != tb.OK()) { return 23; }
+    if (tb.assert_value(tree, tb.lookup(tree, "synth.power"), 0.0, 0.0) != tb.OK()) { return 24; }
+    if (tb.assert_value(tree, tb.lookup(tree, "synth.drive"), 0.77, 0.00001) != tb.OK()) { return 25; }
+
+    let removed: tb.Target = tb.lookup(tree, "synth.drive");
+    tb.begin(tree);
+    if (publish_power(tree, &synth) != tb.OK()) { return 26; }
+    if (tb.drag_slider(tree, removed, 0.1).status != tb.STALE() ||
+        tb.drag_slider(tree, tb.lookup(tree, "synth.drive"), 0.1).status != tb.MISSING()) { return 27; }
+    return 0;
+}
+
+fn main() i32 {
+    let tree: tb.Registry = tb.init();
+    let first: i32 = replay_synth(&tree, false);
+    let reordered: i32 = replay_synth(&tree, true);
+    tb.deinit(&tree);
+    if (first != 0) { return first; }
+    if (reordered != 0) { return 40 + reordered; }
+    _zag_println("Talkback synth replay PASS (both declaration orders)");
+    return 0;
+}

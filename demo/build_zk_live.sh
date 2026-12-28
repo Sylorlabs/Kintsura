@@ -32,15 +32,15 @@ build() {   # live-source replay-source live-bin replay-bin
     echo "built $OUT/$3 $OUT/$4"
 }
 if [ "$APP" = "all" ]; then
-    build demo/zk_live.zag demo/zk_replay.zag zk_live zk_replay
-    build demo/zk_centre_live.zag demo/zk_centre_replay.zag zk_centre_live zk_centre_replay
-    build demo/zk_runs_live.zag demo/zk_runs.zag zk_runs_live zk_runs
+    build demo/zk_live.syl demo/zk_replay.syl zk_live zk_replay
+    build demo/zk_centre_live.syl demo/zk_centre_replay.syl zk_centre_live zk_centre_replay
+    build demo/zk_runs_live.syl demo/zk_runs.syl zk_runs_live zk_runs
 elif [ "$APP" = "runs" ]; then
-    build demo/zk_runs_live.zag demo/zk_runs.zag zk_runs_live zk_runs
+    build demo/zk_runs_live.syl demo/zk_runs.syl zk_runs_live zk_runs
 elif [ "$APP" = "centre" ]; then
-    build demo/zk_centre_live.zag demo/zk_centre_replay.zag zk_centre_live zk_centre_replay
+    build demo/zk_centre_live.syl demo/zk_centre_replay.syl zk_centre_live zk_centre_replay
 else
-    build demo/zk_live.zag demo/zk_replay.zag zk_live zk_replay
+    build demo/zk_live.syl demo/zk_replay.syl zk_live zk_replay
 fi
 if [ "${1:-}" = "--run" ]; then
     case "$APP" in

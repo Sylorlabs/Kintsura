@@ -1,7 +1,7 @@
 // node tools/flow-web.js > /tmp/flow-web.js
-// Narrow source emitter for zk/flow.zag. The current znc wasm target only
+// Narrow source emitter for zk/flow.syl. The current znc wasm target only
 // exports main and has no shared depth buffer. Keep all numerical bodies in
-// Zag and adapt memory ownership to the browser at the Field boundary.
+// Sylor and adapt memory ownership to the browser at the Field boundary.
 'use strict';
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
@@ -38,11 +38,11 @@ function lower(text) {
         .replace(/ +$/gm, '');
 }
 
-const flow = functions('zk/flow.zag');
+const flow = functions('zk/flow.syl');
 flow.delete('init');
 flow.delete('destroy');
 const kernel = lower([...flow.values()].join('\n\n'));
-const math = functions('core/math.zag');
+const math = functions('core/math.syl');
 const needed = new Set(Array.from(kernel.matchAll(/\bm\.(\w+)\(/g), match => match[1]));
 for (const name of needed) {
     if (!math.has(name)) throw Error('Missing math helper ' + name);
@@ -51,7 +51,7 @@ for (const name of needed) {
     }
 }
 
-const source = `// Generated from zk/flow.zag and core/math.zag by tools/flow-web.js.
+const source = `// Generated from zk/flow.syl and core/math.syl by tools/flow-web.js.
 (() => {
 'use strict';
 const m = (() => {

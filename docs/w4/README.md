@@ -1,6 +1,6 @@
 # W4 — the backend, and the two compiler gaps it closed
 
-> Historical (2026-12-06): demo/app.zag, demo/live.zag, demo/centre.zag, ui/kit.zag and tools/build_host.sh named below were retired when the Control Centre moved to zk. Build and run it with `demo/build_zk_live.sh centre` (see docs/w6/TONIGHT.md, Build).
+> Historical (2026-12-06): demo/app.syl, demo/live.syl, demo/centre.syl, ui/kit.syl and tools/build_host.sh named below were retired when the Control Centre moved to zk. Build and run it with `demo/build_zk_live.sh centre` (see docs/w6/TONIGHT.md, Build).
 
 > **Superseded in part by [W5](../w5/README.md)**, which puts the glass material on
 > the GPU and reports the Vulkan situation. This file remains the record of the
@@ -11,23 +11,23 @@ obstacle in front of the GPU is a shader fix rather than an unknown.
 
 ![The UI in a live window](freemilk://file?path=docs/w4/live-frame.png)
 
-That frame is `demo/app.zag` rendering `demo/centre.zag` — the same module
-`demo/live.zag` presents into a window, so this is not a mock-up of the port.
+That frame is `demo/app.syl` rendering `demo/centre.syl` — the same module
+`demo/live.syl` presents into a window, so this is not a mock-up of the port.
 
 ## What runs
 
 | File | What it does | State |
 |---|---|---|
-| `host/macos.zag` | Real AppKit window, CALayer presentation, polled pointer input | **Window verified on screen** |
+| `host/macos.syl` | Real AppKit window, CALayer presentation, polled pointer input | **Window verified on screen** |
 | `host/trampolines.s` | The three float-shaped `objc_msgSend` aliases | Works — this is the unlock |
-| `host/metal.zag` | Metal compute: device, pipelines, buffers, dispatch, readback | Device + buffers verified |
+| `host/metal.syl` | Metal compute: device, pipelines, buffers, dispatch, readback | Device + buffers verified |
 | `render/metal/glass.metal` | The glass material as MSL | Compiles to a `Pipeline`; fix landed, unverified |
-| `render/gpu_glass.zag` | Host side of the GPU path (`f32` bits, params, shader load) | Builds |
-| `demo/centre.zag` | The UI, host-agnostic | Shared by both entry points |
-| `demo/app.zag` | Offline PNG renderer | Works |
-| `demo/live.zag` | The window app: live input, live frames | **Runs, verified** |
+| `render/gpu_glass.syl` | Host side of the GPU path (`f32` bits, params, shader load) | Builds |
+| `demo/centre.syl` | The UI, host-agnostic | Shared by both entry points |
+| `demo/app.syl` | Offline PNG renderer | Works |
+| `demo/live.syl` | The window app: live input, live frames | **Runs, verified** |
 | `tools/build_host.sh` | Assembles the trampolines and links the live app | Works |
-| `tools/embed_shader.py` | Embeds the `.metal` into `shader_src.zag` | Works |
+| `tools/embed_shader.py` | Embeds the `.metal` into `shader_src.syl` | Works |
 
 Window verification output, from the app itself rather than assumed:
 
@@ -52,7 +52,7 @@ entire reason a window is possible.
 
 ## Gap 2 — `\x00` in a string literal is not a NUL
 
-Zag string literals do not interpret `\x00`. `"NSObject\x00"` is therefore *not*
+Sylor string literals do not interpret `\x00`. `"NSObject\x00"` is therefore *not*
 a C string, so `objc_getClass` and `sel_registerName` intern garbage and the
 process aborts:
 
@@ -76,7 +76,7 @@ the source — a misleading error that cost real time. Check the SDK header
 This is the deepest defect found in this wave and the one that made the first
 GPU driver produce garbage. Measured directly:
 
-```zag
+```syl
 let p: *i32 = mem as *i32;
 p[0] = 7;  p[1] = 9;
 // bytes actually written:  mem[0] = 7,  mem[4] = 0,  mem[8] = 9
@@ -94,8 +94,8 @@ type is, while a typed **load** uses the natural stride. So:
 
 Consequences: any `*i32` or `*f32` buffer silently mismatches its own readback,
 and any such buffer shared with the GPU is wrong on both sides. This is why
-`buffer_write_i32` and `buffer_read_i32` in `host/metal.zag` move four bytes at a
-time through a `*u8`, and why `render/gpu_glass.zag` writes its 33-lane parameter
+`buffer_write_i32` and `buffer_read_i32` in `host/metal.syl` move four bytes at a
+time through a `*u8`, and why `render/gpu_glass.syl` writes its 33-lane parameter
 block as bytes.
 
 Everything the toolkit stores is therefore `*u8` or `*f64` only. That constraint
@@ -115,7 +115,7 @@ full access:     MTLCreateSystemDefaultDevice() -> 4865462784
 Verified under full access: device, command queue, buffer allocate/write/read.
 The glass pipeline reached `newLibraryWithSource:` but the fixture passed the
 shader *without* its terminating NUL, so the guard rejected it before Metal ever
-saw it. That fix is in (`tests/w4_metal.zag` now passes `[0..len+1]`) and needs
+saw it. That fix is in (`tests/w4_metal.syl` now passes `[0..len+1]`) and needs
 one run to confirm.
 
 To run the GPU fixtures yourself:
@@ -124,8 +124,8 @@ To run the GPU fixtures yourself:
 SDK=$(xcrun --show-sdk-path)
 ZNC=$HOME/Documents/zag/zag-poc/znc-macos-arm64
 FLAGS="--target macos-arm64 --dynamic -F $SDK/System/Library/Frameworks -framework Metal -framework Foundation"
-$ZNC tests/w4_metal.zag $FLAGS -o /tmp/w4_metal && /tmp/w4_metal
-$ZNC tests/w4_gpu.zag   $FLAGS -o /tmp/w4_gpu   && /tmp/w4_gpu
+$ZNC tests/w4_metal.syl $FLAGS -o /tmp/w4_metal && /tmp/w4_metal
+$ZNC tests/w4_gpu.syl   $FLAGS -o /tmp/w4_gpu   && /tmp/w4_gpu
 ```
 
 ## The number that matters

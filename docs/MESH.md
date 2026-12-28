@@ -1,22 +1,22 @@
 # Orthographic meshes
 
-`zk/mesh.zag` draws indexed triangles on the CPU. Run from the repository root with a Zag compiler and a study mesh supplied separately.
+`zk/mesh.syl` draws indexed triangles on the CPU. Run from the repository root with a Sylor compiler and a study mesh supplied separately.
 
 ```sh
 ZNC=${ZNC:-../zag/zag-poc/znc}
 mkdir -p out
-"$ZNC" tests/mesh.zag --no-zagd --analyze-strict -o out/test-mesh
+"$ZNC" tests/mesh.syl --no-zagd --analyze-strict -o out/test-mesh
 out/test-mesh
-"$ZNC" demo/mesh.zag --no-zagd --analyze-strict -o out/mesh
+"$ZNC" demo/mesh.syl --no-zagd --analyze-strict -o out/mesh
 out/mesh /path/to/cortex.bin out/cortex.png
 ```
 
 ## Save a framed cutaway
 
-Put this example in `demo/cutaway.zag`. The helper reads both files, fits the rotated models together, saves an RGB PNG and releases the mesh and frame buffers.
+Put this example in `demo/cutaway.syl`. The helper reads both files, fits the rotated models together, saves an RGB PNG and releases the mesh and frame buffers.
 
-```zag
-@import("../zk/study.zag") as study
+```syl
+@import("../zk/study.syl") as study
 
 fn main() i32 {
     let v: study.View = study.view(480,400);
@@ -32,7 +32,7 @@ fn main() i32 {
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc demo/cutaway.zag --no-zagd --analyze-strict -o out/cutaway
+../zag/zag-poc/znc demo/cutaway.syl --no-zagd --analyze-strict -o out/cutaway
 out/cutaway
 ```
 
@@ -44,9 +44,9 @@ Supply the two study files in the working directory or change the paths. For a s
 
 ## Layering
 
-Call `mesh.init(w,h)` once. A zero width signals failure. Always call `mesh.destroy(&f)`, including after failure. Clear once per frame, draw all layers, then resolve into the frame's packed RGB8 buffer. The caller retains the byte slices. For automatic framing, set the angles on the inner layer and call `mesh.fit(&inner,f.w,f.h,cortex,shell)` before copying it to the outer layer. Check the returned boolean before drawing. See [the demo](../demo/mesh.zag) for file loading and PNG export.
+Call `mesh.init(w,h)` once. A zero width signals failure. Always call `mesh.destroy(&f)`, including after failure. Clear once per frame, draw all layers, then resolve into the frame's packed RGB8 buffer. The caller retains the byte slices. For automatic framing, set the angles on the inner layer and call `mesh.fit(&inner,f.w,f.h,cortex,shell)` before copying it to the outer layer. Check the returned boolean before drawing. See [the demo](../demo/mesh.syl) for file loading and PNG export.
 
-```zag
+```syl
 mesh.clear(&f,20,18,24);
 let inner: mesh.Layer = mesh.layer(f.w,f.h,3.0);
 inner.yaw = 0.35;

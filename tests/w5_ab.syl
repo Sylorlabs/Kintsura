@@ -1,0 +1,408 @@
+// tests/w5_ab.syl — CPU material vs GPU material, numerically.
+//
+// Renders the same scene twice — once through `render/glass.syl`, once through
+// the Metal kernel — and reports the worst channel difference inside the panel
+// plus the mean luminance ratio. This is the fixture that catches a regression
+// the pictures alone would not: it found that the GPU panel was sampling a
+// buffer nothing wrote.
+//
+// Requires GPU access (the app's command sandbox blocks IOKit); with no device
+// it prints SKIP.
+
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("../render/draw.syl") as draw
+@import("../render/glass.syl") as glass
+@import("../render/gpu.syl") as gp
+@import("../render/gpu_glass.syl") as gg
+@import("../host/metal.syl") as mtl
+@import("../core/alloc.syl") as al
+
+fn lin(c: f64) f64 { return m.pow_d(m.saturate(c), 2.2); }
+
+// Read one little-endian 32-bit word out of a byte buffer at a byte offset.
+// Declared with borrow contracts so the ownership checker can see that the
+// buffer neither escapes nor is consumed.
+fn le32(mem: @borrows *u8, off: i32) i32 {
+    let b0: i32 = mem[off] as i32;
+    let b1: i32 = mem[off + 1] as i32;
+    let b2: i32 = mem[off + 2] as i32;
+    let b3: i32 = mem[off + 3] as i32;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+fn le32b(mem: @borrows *u8, i: i32) i32 { return mem[i] as i32; }
+
+// The f32 at byte offset `off`, as f64. It takes the bit pattern rather than the
+// buffer: the ownership checker will not let an owned buffer reach
+// `gg.from_f32_bits`, which carries no borrow contract.
+fn f32_at(mem: @borrows *u8, off: i32) f64 {
+    let bits: i32 = le32(mem, off);
+    return gg.from_f32_bits(bits);
+}
+
+fn scene(fb: @borrows_mut *hdr.Fb) void {
+    let i: i32 = 0;
+    while (i < 8) {
+        let c: m.V3 = m.v3(lin(0.2 + 0.1 * (i as f64)), lin(0.7), lin(0.3 + 0.08 * (i as f64)));
+        draw.fill_box(fb, 20.0 + (i as f64) * 42.0, 30.0, 40.0, 240.0, 4.0, c, 1.0);
+        i = i + 1;
+    }
+    draw.fill_box(fb, 0.0, 280.0, 400.0, 30.0, 0.0,
+                  m.v3(lin(0.9), lin(0.2), lin(0.1)), 1.0);
+}
+
+fn main() i32 {
+    let w: i32 = 400;
+    let h: i32 = 320;
+    let g: glass.Glass = glass.glass_default(80.0, 60.0, 240.0, 180.0);
+    g.bevel = 26.0;
+    g.thickness = 30.0;
+    g.blur = 6.0;
+    g.tint = m.v3(0.86, 0.94, 1.0);
+
+    let cpu: hdr.Fb = hdr.fb_new(w, h);
+    scene(&cpu);
+    glass.paint(g, &cpu);
+
+    let gpu_fb: hdr.Fb = hdr.fb_new(w, h);
+    scene(&gpu_fb);
+    let gpu: gp.Gpu = gp.open(gp.backend_metal(), w * h, w * h, w * h, w * h * 2);
+    if (!gp.is_gpu(&gpu)) {
+        _zag_println("W5-AB: SKIP (no GPU)");
+        gp.close(&gpu);
+        hdr.fb_free(&gpu_fb);
+        hdr.fb_free(&cpu);
+        return 0;
+    }
+    let used: i32 = gp.panel_force_gpu(&gpu, &gpu_fb, g);
+    _zag_print("used_gpu="); _zag_println(_zag_i64_to_str(used as i64));
+    _zag_print("blur_on_gpu="); _zag_println(_zag_i64_to_str(gp.blur_passes(&gpu) as i64));
+
+    // ── the blur itself, GPU against the CPU reference ──
+    //
+    // A panel alone cannot check this: the CPU blur is a silent fallback, so a
+    // GPU dispatch that never lands still produces a correct-looking panel. Here
+    // the two are compared lane for lane on the same uploaded input.
+    let fails: i32 = 0;
+    if (gp.blur_passes(&gpu) < 1) {
+        _zag_println("  FAIL: the panel's blur fell back to the CPU");
+        fails = fails + 1;
+    }
+    let rx0: i32 = 50;
+    let ry0: i32 = 30;
+    let rx1: i32 = 350;
+    let ry1: i32 = 270;
+    // One framebuffer, blurred twice: once by the GPU probe and once by
+    // `hdr.fb_blur`, from the same snapshot and the same sigma. The CPU blur
+    // writes its result into the snapshot's blur buffer, which `snap_value`
+    // reads, so the comparison is like for like. Radius 6 is the full-
+    // resolution Gaussian; 16 and 40 take the reduced-resolution path (factor
+    // 2 and 4: box down, Gaussian, bilinear up) and must agree just as well.
+    let bwmax: i32 = w * h * 3;
+    let gpu_blur: *u8 = _zag_malloc(al.round8(bwmax * 4)) as *u8;
+    let bd: *u8 = _zag_malloc(8) as *u8;
+    let bworst: f64 = 0.0;
+    let brc: i32 = 1;
+    let pass: i32 = 0;
+    while (pass < 3) {
+        let rad: f64 = 6.0;
+        if (pass == 1) { rad = 16.0; }
+        if (pass == 2) { rad = 40.0; }
+        let bsrc: hdr.Fb = hdr.fb_new(w, h);
+        scene(&bsrc);
+        let rc1: i32 = gp.blur_probe(&gpu, &bsrc, rx0, ry0, rx1, ry1, rad, bd);
+        if (rc1 == 0) { brc = 0; }
+        let bw: i32 = le32(bd, 0);
+        let bh: i32 = le32(bd, 4);
+        _zag_print("blur_probe="); print_i32(rc1);
+        _zag_print(" radius="); print_i32(rad as i32);
+        _zag_print(" factor="); print_i32(hdr.blur_factor(rad));
+        _zag_print(" region="); print_i32(bw);
+        _zag_print("x"); print_i32(bh);
+        _zag_println("");
+        // Read the GPU region back before the CPU reference touches anything.
+        if (bw > 0 && bh > 0 && bw * bh <= w * h) {
+            gp.blur_read(&gpu, gpu_blur, bw * bh);
+        }
+        // The CPU reference over the identical snapshot: `blur_probe` left the
+        // snapshot in place, so `fb_blur` partitions exactly the same region.
+        hdr.fb_blur(&bsrc, rad);
+        let pworst: f64 = 0.0;
+        if (bw > 0 && bh > 0 && bw * bh <= w * h) {
+            let bsum: f64 = 0.0;
+            let bcnt: i32 = 0;
+            let byi: i32 = 0;
+            while (byi < bh) {
+                let bxi: i32 = 0;
+                while (bxi < bw) {
+                    let o: i32 = ((byi * bw + bxi) * 3) * 4;
+                    let gr: f64 = f32_at(gpu_blur, o);
+                    let gm: f64 = f32_at(gpu_blur, o + 4);
+                    let gb: f64 = f32_at(gpu_blur, o + 8);
+                    let cr: m.V3 = hdr.snap_value(&bsrc, rx0 - 2 + bxi, ry0 - 2 + byi);
+                    let dr: f64 = m.abs_d(gr - cr.x);
+                    let dg: f64 = m.abs_d(gm - cr.y);
+                    let db: f64 = m.abs_d(gb - cr.z);
+                    let d: f64 = m.max_d(dr, m.max_d(dg, db));
+                    if (d > pworst) { pworst = d; }
+                    bsum = bsum + d;
+                    bcnt = bcnt + 1;
+                    bxi = bxi + 1;
+                }
+                byi = byi + 1;
+            }
+            _zag_print("  blur_worst="); _zag_print(_zag_i64_to_str((pworst * 10000.0) as i64));
+            _zag_print(" blur_mean="); _zag_println(_zag_i64_to_str((bsum / (bcnt as f64) * 1000000.0) as i64));
+        } else {
+            brc = 0;
+        }
+        if (pworst > bworst) { bworst = pworst; }
+        // Quality: the reduced-resolution result against the exact full-
+        // resolution Gaussian of the same radius, on this busy scene.
+        if (hdr.blur_factor(rad) > 1) {
+            let ex: hdr.Fb = hdr.fb_new(w, h);
+            scene(&ex);
+            hdr.fb_snap(&ex, rx0 - 2, ry0 - 2, rx1 + 2, ry1 + 2);
+            hdr.fb_blur_exact(&ex, rad);
+            // Away from the snapshot's own edge (3 sigma): there the two clamp
+            // a different edge (one pixel against an f-pixel block mean), and
+            // a panel never samples there — its snapshot reaches 8 sigma
+            // beyond its outline (render/glass.syl `paint_px`).
+            let mg: i32 = hdr.blur_taps(rad);
+            let qworst: f64 = 0.0;
+            let qsum: f64 = 0.0;
+            let qy: i32 = ry0 - 2 + mg;
+            while (qy < ry1 + 2 - mg) {
+                let qx: i32 = rx0 - 2 + mg;
+                while (qx < rx1 + 2 - mg) {
+                    let a: m.V3 = hdr.snap_value(&bsrc, qx, qy);
+                    let e: m.V3 = hdr.snap_value(&ex, qx, qy);
+                    let d: f64 = m.max_d(m.abs_d(a.x - e.x), m.max_d(m.abs_d(a.y - e.y), m.abs_d(a.z - e.z)));
+                    if (d > qworst) { qworst = d; }
+                    qsum = qsum + d;
+                    qx = qx + 1;
+                }
+                qy = qy + 1;
+            }
+            let qn: f64 = ((rx1 - rx0 + 4 - mg * 2) * (ry1 - ry0 + 4 - mg * 2)) as f64;
+            _zag_print("  vs_exact_worst="); _zag_print(_zag_i64_to_str((qworst * 10000.0) as i64));
+            _zag_print("e-4 vs_exact_mean="); _zag_print(_zag_i64_to_str((qsum / qn * 10000.0) as i64));
+            _zag_println("e-4");
+            if (qworst > 0.03) {
+                _zag_println("  FAIL: the reduced-resolution blur strays from the exact Gaussian");
+                fails = fails + 1;
+            }
+            hdr.fb_free(&ex);
+        }
+        hdr.fb_free(&bsrc);
+        pass = pass + 1;
+    }
+    _zag_free(gpu_blur as *i8);
+    _zag_free(bd as *i8);
+    if (brc == 0) {
+        _zag_println("  FAIL: the GPU blur did not run");
+        fails = fails + 1;
+    }
+    if (bworst > 0.01) {
+        _zag_println("  FAIL: the GPU blur differs from the CPU blur");
+        fails = fails + 1;
+    }
+
+    // ── the shadow, GPU against the CPU reference ──
+    // `panel_force_gpu` passes zero ambient alpha, so the panel comparison above
+    // never draws a shadow. This does, into two blank framebuffers.
+    // Cleared to WHITE: a black shadow blended over black is black on both
+    // paths, which made this comparison vacuous. Two shapes: the panel with a
+    // downward offset, and a merged (gooey) pair.
+    let pass_s: i32 = 0;
+    while (pass_s < 2) {
+        let sg: glass.Glass = g;
+        if (pass_s == 1) {
+            sg = glass.glass_default(60.0, 70.0, 140.0, 60.0);
+            sg.radius = 30.0;
+            sg = glass.glass_merge(sg, 230.0, 80.0, 90.0, 44.0, 40.0);
+        }
+        let sh_gpu: hdr.Fb = hdr.fb_new(w, h);
+        let sh_cpu: hdr.Fb = hdr.fb_new(w, h);
+        hdr.fb_clear(&sh_gpu, 1.0, 1.0, 1.0);
+        hdr.fb_clear(&sh_cpu, 1.0, 1.0, 1.0);
+        let shrc: i32 = gp.shadow_probe(&gpu, &sh_gpu, sg, 0.0, 26.0, 58.0, 0.50, 14.0, 0.34);
+        glass.shadow(sg, &sh_cpu, 0.0, 26.0, 58.0, 0.50, 14.0, 0.34);
+        let shworst: f64 = 0.0;
+        if (shrc != 0) {
+            let sy: i32 = 0;
+            while (sy < h) {
+                let sx: i32 = 0;
+                while (sx < w) {
+                    let a: m.V3 = hdr.fb_get(&sh_cpu, sx, sy);
+                    let b: m.V3 = hdr.fb_get(&sh_gpu, sx, sy);
+                    let d: f64 = m.abs_d(a.x - b.x);
+                    if (d > shworst) { shworst = d; }
+                    sx = sx + 1;
+                }
+                sy = sy + 1;
+            }
+        }
+        _zag_print("shadow_case="); print_i32(pass_s);
+        _zag_print(" shadow_gpu="); print_i32(shrc);
+        _zag_print(" shadow_worst="); _zag_println(_zag_i64_to_str((shworst * 10000.0) as i64));
+        if (shrc == 0) {
+            _zag_println("  FAIL: the GPU shadow did not run");
+            fails = fails + 1;
+        }
+        if (shworst > 0.01) {
+            _zag_println("  FAIL: the GPU shadow differs from the CPU shadow");
+            fails = fails + 1;
+        }
+        // The slab: straight under the casting shape's lower edge, inside the
+        // offset outline, the shadow must be at full strength. The old shadow
+        // left this band unshadowed (white).
+        let probe_y: i32 = 60 + 180 + 6;
+        let probe_x: i32 = 200;
+        if (pass_s == 1) { probe_y = 70 + 60 + 6; probe_x = 130; }
+        let slab: m.V3 = hdr.fb_get(&sh_cpu, probe_x, probe_y);
+        _zag_print("  slab_luma="); _zag_println(_zag_i64_to_str((slab.x * 1000.0) as i64));
+        if (slab.x > 0.62) {
+            _zag_println("  FAIL: unshadowed slab under an offset shadow");
+            fails = fails + 1;
+        }
+        // Merged: the shadow follows the merged outline, so it must differ
+        // clearly from the shadow of the pair's bounding capsule (what the old
+        // code cast).
+        if (pass_s == 1) {
+            let cap: glass.Glass = glass.glass_default(sg.x, sg.y, sg.w, sg.h);
+            cap.radius = m.min_d(sg.w, sg.h) * 0.5;
+            let sh_cap: hdr.Fb = hdr.fb_new(w, h);
+            hdr.fb_clear(&sh_cap, 1.0, 1.0, 1.0);
+            glass.shadow(cap, &sh_cap, 0.0, 26.0, 58.0, 0.50, 14.0, 0.34);
+            let capd: f64 = 0.0;
+            let cy2: i32 = 0;
+            while (cy2 < h) {
+                let cx2: i32 = 0;
+                while (cx2 < w) {
+                    let a2: m.V3 = hdr.fb_get(&sh_cpu, cx2, cy2);
+                    let b2: m.V3 = hdr.fb_get(&sh_cap, cx2, cy2);
+                    let d2: f64 = m.abs_d(a2.x - b2.x);
+                    if (d2 > capd) { capd = d2; }
+                    cx2 = cx2 + 1;
+                }
+                cy2 = cy2 + 1;
+            }
+            hdr.fb_free(&sh_cap);
+            _zag_print("  merged_vs_capsule="); _zag_println(_zag_i64_to_str((capd * 1000.0) as i64));
+            if (capd < 0.10) {
+                _zag_println("  FAIL: merged shadow follows the bounding capsule");
+                fails = fails + 1;
+            }
+        }
+        hdr.fb_free(&sh_gpu);
+        hdr.fb_free(&sh_cpu);
+        pass_s = pass_s + 1;
+    }
+
+    // ── the content scrim, GPU against the CPU reference ──
+    // glass.legible_scrim / gp.legible_scrim: the shadow kernel with its mask
+    // off. Over white: full strength over the box, zero past its reach.
+    let sc_gpu: hdr.Fb = hdr.fb_new(w, h);
+    let sc_cpu: hdr.Fb = hdr.fb_new(w, h);
+    hdr.fb_clear(&sc_gpu, 1.0, 1.0, 1.0);
+    hdr.fb_clear(&sc_cpu, 1.0, 1.0, 1.0);
+    let scrc: i32 = gp.scrim_probe(&gpu, &sc_gpu, 100.0, 120.0, 180.0, 24.0, 12.0, 14.0, 0.40);
+    glass.legible_scrim(&sc_cpu, 100.0, 120.0, 180.0, 24.0, 12.0, 14.0, 0.40);
+    let scworst: f64 = 0.0;
+    let qy: i32 = 0;
+    while (qy < h) {
+        let qx: i32 = 0;
+        while (qx < w) {
+            let d: f64 = m.abs_d(hdr.fb_get(&sc_cpu, qx, qy).x - hdr.fb_get(&sc_gpu, qx, qy).x);
+            if (d > scworst) { scworst = d; }
+            qx = qx + 1;
+        }
+        qy = qy + 1;
+    }
+    let sc_mid: f64 = hdr.fb_get(&sc_cpu, 190, 132).x;
+    let sc_far: f64 = hdr.fb_get(&sc_cpu, 190, 132 + 12 + 30).x;
+    _zag_print("scrim_gpu="); print_i32(scrc);
+    _zag_print(" scrim_worst="); _zag_print(_zag_i64_to_str((scworst * 10000.0) as i64));
+    _zag_print(" scrim_mid="); _zag_print(_zag_i64_to_str((sc_mid * 1000.0) as i64));
+    _zag_print(" scrim_far="); _zag_println(_zag_i64_to_str((sc_far * 1000.0) as i64));
+    if (scrc == 0) { _zag_println("  FAIL: the GPU scrim did not run"); fails = fails + 1; }
+    if (scworst > 0.01) { _zag_println("  FAIL: the GPU scrim differs from the CPU scrim"); fails = fails + 1; }
+    if (m.abs_d(sc_mid - 0.60) > 0.01) { _zag_println("  FAIL: scrim not at full strength over its box"); fails = fails + 1; }
+    if (sc_far < 0.9999) { _zag_println("  FAIL: scrim reaches past its feather"); fails = fails + 1; }
+    hdr.fb_free(&sc_gpu);
+    hdr.fb_free(&sc_cpu);
+
+    // ── the frame encode, GPU against the CPU table ──
+    // The encode is the last per-pixel pass of a frame; it must be byte-for-byte
+    // the same picture as `hdr.fb_to_rgb8_lut`, including where the tone map
+    // compresses a highlight.
+    let enc_gpu: *u8 = _zag_malloc(al.round8(w * h * 3)) as *u8;
+    let enc_cpu: *u8 = _zag_malloc(al.round8(w * h * 3)) as *u8;
+    let lut: *f64 = hdr.srgb_lut_new();
+    let enc_ok: i32 = gp.encode_frame(&gpu, &gpu_fb, enc_gpu);
+    hdr.fb_to_rgb8_lut(&gpu_fb, enc_cpu, lut);
+    let eworst: i32 = 0;
+    let ei: i32 = 0;
+    while (ei < w * h * 3) {
+        let d: i32 = le32b(enc_gpu, ei) - le32b(enc_cpu, ei);
+        let ad: i32 = d;
+        if (ad < 0) { ad = 0 - ad; }
+        if (ad > eworst) { eworst = ad; }
+        ei = ei + 1;
+    }
+    _zag_print("encode_gpu="); print_i32(enc_ok);
+    _zag_print(" encode_byte_worst="); print_i32(eworst);
+    _zag_println("");
+    if (enc_ok == 0) {
+        _zag_println("  FAIL: the GPU encode did not run");
+        fails = fails + 1;
+    }
+    if (eworst > 1) {
+        _zag_println("  FAIL: the GPU encode differs from the CPU encode");
+        fails = fails + 1;
+    }
+    _zag_free(enc_gpu as *i8);
+    _zag_free(enc_cpu as *i8);
+    _zag_free(lut as *i8);
+
+    // Compare inside the shape only, where the material is doing real work.
+    let worst: f64 = 0.0;
+    let sum_ratio: f64 = 0.0;
+    let counted: i32 = 0;
+    let py: i32 = 90;
+    while (py < 210) {
+        let px: i32 = 110;
+        while (px < 290) {
+            let a: m.V3 = hdr.fb_get(&cpu, px, py);
+            let b: m.V3 = hdr.fb_get(&gpu_fb, px, py);
+            let dr: f64 = m.abs_d(a.x - b.x);
+            let dg: f64 = m.abs_d(a.y - b.y);
+            let db: f64 = m.abs_d(a.z - b.z);
+            let d: f64 = m.max_d(dr, m.max_d(dg, db));
+            if (d > worst) { worst = d; }
+            let la: f64 = 0.2126 * a.x + 0.7152 * a.y + 0.0722 * a.z;
+            let lb: f64 = 0.2126 * b.x + 0.7152 * b.y + 0.0722 * b.z;
+            if (la > 0.001) { sum_ratio = sum_ratio + lb / la; }
+            counted = counted + 1;
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+    _zag_print("worst="); _zag_println(_zag_i64_to_str((worst * 10000.0) as i64));
+    _zag_print("meanGPUoverCPU="); _zag_println(_zag_i64_to_str((sum_ratio / (counted as f64) * 1000.0) as i64));
+
+    let fails2: i32 = 0;
+    if (worst > 0.01) { fails2 = fails2 + 1; }
+    gp.close(&gpu);
+    hdr.fb_free(&gpu_fb);
+    hdr.fb_free(&cpu);
+    if (fails != 0 || fails2 != 0) {
+        _zag_println("W5-AB: FAIL (materials differ)");
+        return 1;
+    }
+    _zag_println("W5-AB: PASS");
+    return 0;
+}

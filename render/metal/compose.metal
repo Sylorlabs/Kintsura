@@ -10,7 +10,7 @@
 //
 // The CPU keeps a complete path — the same primitives rasterize themselves when
 // no GPU framebuffer is attached — so the two can be compared pixel for pixel,
-// which is how this port was validated (`tests/w5_frame.zag`).
+// which is how this port was validated (`tests/w5_frame.syl`).
 //
 // PARAMETER BLOCKS ARE ALL FLOAT. The int/float mix in the material's block was
 // a real bug once (fields read as zero); these follow the same discipline, with
@@ -21,7 +21,7 @@ using namespace metal;
 
 // ── shared helpers ─────────────────────────────────────────────────────────
 //
-// These are the MSL equivalents of core/math.zag's helpers. Where the CPU uses
+// These are the MSL equivalents of core/math.syl's helpers. Where the CPU uses
 // an approximation (`sqrt_fast`), the intrinsic here is exact, so the two paths
 // agree to well under one 8-bit code but not to the last bit.
 
@@ -36,7 +36,7 @@ static inline float smoothstep_f(float e0, float e1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-// core/math.zag's hash2: an integer hash folded into [0,1).
+// core/math.syl's hash2: an integer hash folded into [0,1).
 static inline float hash2_f(int ix, int iy) {
     int h = ix * 374761393 + iy * 668265263;
     h = (h ^ (h >> 13)) * 1274126177;
@@ -45,7 +45,7 @@ static inline float hash2_f(int ix, int iy) {
     return float(m) / 16777216.0f;
 }
 
-// render/sdf.zag's round_box, including the radius clamp draw.zag applies.
+// render/sdf.syl's round_box, including the radius clamp draw.syl applies.
 static inline float round_box(float cx, float cy, float hw, float hh, float r,
                               float px, float py) {
     float rr = clamp(r, 0.0f, min(hw, hh));
@@ -73,7 +73,7 @@ static inline void put_add(device float *dst, int i, float3 col, float a) {
     dst[i + 2] = dst[i + 2] + col.z * a;
 }
 
-// Khronos PBR Neutral — identical to render/hdr.zag's `tonemap_color`.
+// Khronos PBR Neutral — identical to render/hdr.syl's `tonemap_color`.
 static inline float3 tonemap(float3 c) {
     float startc = 0.76f;
     float desat_amt = 0.15f;
@@ -230,12 +230,12 @@ kernel void alpha_blend(device const float *a [[buffer(0)]],
 
 // ── fills ──────────────────────────────────────────────────────────────────
 //
-// One kernel for every primitive render/draw.zag has, plus the three wallpaper
-// patterns the Control Centre wallpaper (art/wallpaper.zag) draws. `kind` selects; the grid covers just the
+// One kernel for every primitive render/draw.syl has, plus the three wallpaper
+// patterns the Control Centre wallpaper (art/wallpaper.syl) draws. `kind` selects; the grid covers just the
 // primitive's bounding box, whose origin is (ox, oy).
 //
-// The layout is mirrored by `render/cmds.zag` and `fill_params` in
-// render/gpu_glass.zag. Kinds must match the constants there.
+// The layout is mirrored by `render/cmds.syl` and `fill_params` in
+// render/gpu_glass.syl. Kinds must match the constants there.
 struct F {
     float kind;   // 0 box, 1 circle, 2 vgrad, 3 hgrad, 4 capsule,
                   // 5 glow, 6 glow_box, 7 rings, 8 bands, 9 grain, 10 stroke
@@ -276,7 +276,7 @@ kernel void fill(device float *fb [[buffer(0)]],
                             u.w * 0.5f, u.h * 0.5f, u.r, fx, fy);
         put_over(fb, i, col, u.a * sat(0.5f - d));
     } else if (kind == 10) {
-        // Rounded-box outline: the band |sdf| <= p0 / 2 (render/draw.zag stroke_box).
+        // Rounded-box outline: the band |sdf| <= p0 / 2 (render/draw.syl stroke_box).
         float d = fabs(round_box(u.x + u.w * 0.5f, u.y + u.h * 0.5f,
                                  u.w * 0.5f, u.h * 0.5f, u.r, fx, fy)) - u.p0 * 0.5f;
         put_over(fb, i, col, u.a * sat(0.5f - d));
@@ -425,7 +425,7 @@ kernel void glyph(device float *fb [[buffer(0)]],
 
 // Dither for the final 8-bit encode. Triangular PDF spanning (-0.5, 0.5) code
 // units, hashed from the pixel coordinate and channel with integer arithmetic
-// only, so render/hdr.zag's `enc_dither` reproduces it bit for bit. The span is
+// only, so render/hdr.syl's `enc_dither` reproduces it bit for bit. The span is
 // kept inside half a code on purpose: a value that is exactly representable
 // (flat UI colour, black, white) still rounds to itself, and only the shallow
 // gradients that would otherwise contour into bands get noise.

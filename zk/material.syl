@@ -1,0 +1,61 @@
+// Open, allocation-free CPU shading contract. Inputs and result are linear RGB.
+// A material is any Sylor function returning Surface. The host supplies a filtered
+// environment lookup and can accumulate as many incident lights as needed.
+@import("../core/math.syl") as m
+
+pub struct Surface {
+    base: m.V3,
+    normal: m.V3,
+    emission: m.V3,
+    roughness: f64,
+    metal: f64,
+}
+
+pub fn surface(base: m.V3, normal: m.V3, roughness: f64, metal: f64, emission: m.V3) Surface {
+    return Surface{
+        .base = base, .normal = m.v3_norm(normal), .emission = emission,
+        .roughness = m.clamp_d(roughness, 0.045, 1.0), .metal = m.saturate(metal),
+    };
+}
+
+fn product(a: m.V3, b: m.V3) m.V3 {
+    return m.v3(a.x * b.x, a.y * b.y, a.z * b.z);
+}
+
+fn fresnel(s: Surface, cosine: f64) m.V3 {
+    let f0: m.V3 = m.v3_lerp(m.v3(0.04, 0.04, 0.04), s.base, s.metal);
+    return m.v3_lerp(f0, m.v3(1.0, 1.0, 1.0), m.powi_d(1.0 - m.saturate(cosine), 5));
+}
+
+// Both view and light point away from the surface and must be unit vectors.
+pub fn reflection(s: Surface, view: m.V3) m.V3 {
+    return m.v3_reflect(m.v3_scale(view, -1.0), s.normal);
+}
+
+// Evaluate once per sample. Ambient includes the Lambertian 1/pi integral.
+// Reflection is radiance prefiltered by the caller for the given roughness.
+pub fn indirect(s: Surface, view: m.V3, ambient: m.V3, reflected: m.V3) m.V3 {
+    let f: m.V3 = fresnel(s, m.v3_dot(s.normal, view));
+    let diffuse: m.V3 = m.v3_scale(product(s.base, ambient), 1.0 - s.metal);
+    let spec: m.V3 = m.v3_scale(reflected, 1.0 - 0.65 * s.roughness);
+    return m.v3_add(s.emission, m.v3_add(diffuse, product(f, m.v3_sub(spec, diffuse))));
+}
+
+// Isotropic GGX, Schlick-GGX visibility and Fresnel, Lambert diffuse.
+// Multiply incident light by attenuation and visibility before calling.
+pub fn direct(s: Surface, view: m.V3, light: m.V3, incident: m.V3) m.V3 {
+    let nl: f64 = m.v3_dot(s.normal, light);
+    let nv: f64 = m.v3_dot(s.normal, view);
+    if (nl <= 0.0 || nv <= 0.0) { return m.v3(0.0, 0.0, 0.0); }
+    let halfdir: m.V3 = m.v3_norm(m.v3_add(view, light));
+    let nh: f64 = m.saturate(m.v3_dot(s.normal, halfdir));
+    let f: m.V3 = fresnel(s, m.v3_dot(halfdir, view));
+    let a2: f64 = m.powi_d(s.roughness, 4);
+    let d: f64 = nh * nh * (a2 - 1.0) + 1.0;
+    let k: f64 = (s.roughness + 1.0) * (s.roughness + 1.0) / 8.0;
+    let g: f64 = (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k);
+    let spec: m.V3 = m.v3_scale(f, a2 / (4.0 * d * d * g));
+    let matte: m.V3 = product(s.base, m.v3_sub(m.v3(1.0, 1.0, 1.0), f));
+    let brdf: m.V3 = m.v3_add(spec, m.v3_scale(matte, 1.0 - s.metal));
+    return m.v3_scale(product(brdf, incident), nl / m.pi());
+}

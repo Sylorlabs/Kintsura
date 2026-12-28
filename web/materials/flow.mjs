@@ -1,4 +1,4 @@
-// Generated from zk/flow.zag and core/math.zag by tools/flow-web.js.
+// Generated from zk/flow.syl and core/math.syl by tools/flow-web.js.
 'use strict';
 const m = (() => {
 function clamp_d(v, lo, hi) {

@@ -1,14 +1,14 @@
 // render/metal/glass.metal — the liquid-glass material as a Metal compute kernel.
 //
-// This is a transliteration of render/glass.zag. Every term is present, in the
+// This is a transliteration of render/glass.syl. Every term is present, in the
 // same order, with the same constants, so a numeric comparison against the CPU
 // reference is a real check on the port rather than a spot check.
 //
 // Differences from the CPU version, deliberately:
 //   * f32 everywhere (Metal has no f64 on Apple GPUs). The verification allows a
 //     2-level tolerance on the 8-bit result and reports the worst pixel.
-//   * `sqrt`, `exp`, `pow` are intrinsic here. core/math.zag implements them by
-//     hand because Zag has no float intrinsics; on the GPU they are free.
+//   * `sqrt`, `exp`, `pow` are intrinsic here. core/math.syl implements them by
+//     hand because Sylor has no float intrinsics; on the GPU they are free.
 //   * The backdrop is a buffer of f32 RGB, sampled bilinearly by hand. There is
 //     no texture/sampler path on this toolchain's audited surface, and f32
 //     rather than 8-bit keeps the CPU/GPU comparison about the *shader* instead
@@ -17,7 +17,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Field order is mirrored by `params_fill` in render/gpu_glass.zag. Changing one
+// Field order is mirrored by `params_fill` in render/gpu_glass.syl. Changing one
 // without the other produces silent garbage, so both carry this comment.
 struct P {
     float w;          // backdrop width
@@ -120,7 +120,7 @@ static inline float squircle_d(float cx, float cy, float hw, float hh, float n,
     return max((f - 1.0f) / g, -inr);
 }
 
-// Exact rounded-box distance and its unit gradient, matching render/sdf.zag's
+// Exact rounded-box distance and its unit gradient, matching render/sdf.syl's
 // `round_box`. Corners become absolute with this: a superellipse's roundness
 // scales with the box, so a 508x348 panel with exponent 4.5 has a 90-pixel corner
 // and reads as a blob rather than as a window.
@@ -230,7 +230,7 @@ static inline float srgb(float x) {
 // The outline: smooth union of A and capsule B, a rounded box (with the
 // gradient direction taken from a box rounded by at least the bevel, so a tight
 // corner does not crease the lens), or the superellipse. Mirrors `outline` in
-// render/glass.zag.
+// render/glass.syl.
 static inline float outline(constant P &p, float px, float py, thread float2 &grad) {
     if (p.uk > 0.0f) {
         float2 ga, gb;
@@ -242,7 +242,7 @@ static inline float outline(constant P &p, float px, float py, thread float2 &gr
         float k = p.uk;
         float hm = sat(0.5f + 0.5f * (db - da) / k);
         float d = mix(db, da, hm) - k * hm * (1.0f - hm);
-        // Exact gradient of the smooth union, NOT normalised (see glass.zag).
+        // Exact gradient of the smooth union, NOT normalised (see glass.syl).
         grad = mix(gb, ga, hm);
         return d;
     }
@@ -310,7 +310,7 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
     // ── refraction (Snell) ──
     float index_n = max(p.ior, 1.0f);
     float eta = 1.0f / index_n;
-    // Same bounded, index-sensitive 45 degree lens as render/glass.zag.
+    // Same bounded, index-sensitive 45 degree lens as render/glass.syl.
     float sn = sqrt(2.0f * index_n * index_n - 1.0f);
     float strength = 1.384598441f * (sn - 1.0f) / (sn + 1.0f);
     float lens_raw = thick * p.refr * strength;
@@ -339,8 +339,8 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
     float lband = exp(-depth / (bev * 0.45f));
     float lt = (depth - p.rimw * 1.6f) / (p.rimw * 1.1f);
     float lline = exp(-lt * lt);
-    // The ring only over genuinely bright backdrops (see glass.zag).
-    // Fades on the edges turned away from the key light (see glass.zag).
+    // The ring only over genuinely bright backdrops (see glass.syl).
+    // Fades on the edges turned away from the key light (see glass.syl).
     float rl2 = sqrt(p.lx * p.lx + p.ly * p.ly);
     float rface = rl2 > 1e-6f ? (grad.x * p.lx + grad.y * p.ly) / rl2 : 0.0f;
     float rfar = smoothstep(0.15f, 0.80f, sat(-rface));
@@ -371,7 +371,7 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
         sb = max(lum3 + (sb * sl - lum3) * ch, 0.0f);
     }
 
-    // ── milk: the light-appearance frost (see glass.zag) ──
+    // ── milk: the light-appearance frost (see glass.syl) ──
     if (p.milk > 0.0f) {
         float mk = sat(p.milk);
         float lm = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb;
@@ -421,7 +421,7 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
     // Capped, the broad lobes stopped peaking mid-bevel (the milky band), but
     // each still dimmed its own far side (fill -> top, key -> bottom): a rim ->
     // groove -> face "tray lip". They are the face's gloss everywhere (see
-    // glass.zag); the rim and the lens draw the edge.
+    // glass.syl); the rim and the lens draw the edge.
     float rr = max(p.rough, 0.02f);
     int expo = int(2.0f / (rr * rr) - 2.0f);
     if (expo < 2) expo = 2;

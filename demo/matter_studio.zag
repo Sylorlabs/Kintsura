@@ -1,6 +1,0 @@
-@import("studio_finishes.zag") as finishes
-@import("../zk/matter_viewer.zag") as viewer
-
-fn main() i32 {
-    return viewer.show(finishes.emerald_gel(), finishes.coral_enamel(), finishes.graphite_metal());
-}

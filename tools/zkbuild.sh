@@ -1,15 +1,15 @@
 #!/bin/sh
 # tools/zkbuild.sh — development build helper for zk apps and tests.
 #
-#   ./tools/zkbuild.sh demo/zk_display.zag             # -> out/zk_display
-#   ./tools/zkbuild.sh demo/zk_display.zag tests/w7_zk.zag   # several, one at a time
-#   ./tools/zkbuild.sh --force demo/zk_display.zag     # ignore the staleness check
-#   ./tools/zkbuild.sh demo/zk_display.zag -- --no-analyze   # extra znc flags after --
+#   ./tools/zkbuild.sh demo/zk_display.syl             # -> out/zk_display
+#   ./tools/zkbuild.sh demo/zk_display.syl tests/w7_zk.syl   # several, one at a time
+#   ./tools/zkbuild.sh --force demo/zk_display.syl     # ignore the staleness check
+#   ./tools/zkbuild.sh demo/zk_display.syl -- --no-analyze   # extra znc flags after --
 #
 # What it does (and does not) do, from the build-time study in
 # docs/w7/PROGRESS.md: znc spends almost all of a build in its front end
 # (typed declaration check + capability proofs), about 1 s per ~200 lines of
-# reachable Zag, so a zk demo is ~100 s on either compiler and NO znc flag
+# reachable Sylor, so a zk demo is ~100 s on either compiler and NO znc flag
 # shortens it (--no-analyze, --no-zagd, --no-zagd-profile, --no-foreground-cache,
 # --vectorize=off, --cpu=generic all measured within +-5 %; --debug fails).
 # So this helper saves time the only safe ways:
@@ -37,18 +37,18 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ -n "$SRCS" ] || { echo "usage: tools/zkbuild.sh [--force] <src.zag>... [-- znc flags]"; exit 2; }
+[ -n "$SRCS" ] || { echo "usage: tools/zkbuild.sh [--force] <src.syl>... [-- znc flags]"; exit 2; }
 
 # Is any toolkit or app source newer than the binary $1?
 stale() {
     [ "$FORCE" = 1 ] && return 0
     [ -x "$1" ] || return 0
-    [ -n "$(find zk.zag zk core render ui gfx host kit demo tests -name '*.zag' -newer "$1" 2> /dev/null | head -1)" ]
+    [ -n "$(find zk.syl zk core render ui gfx host kit demo tests -name '*.syl' -newer "$1" 2> /dev/null | head -1)" ]
 }
 
 build_one() {
     src="$1"
-    name="$(basename "$src" .zag)"
+    name="$(basename "$src" .syl)"
     bin="$OUT/$name"
     if ! stale "$bin"; then echo "$name: up to date (no source newer than $bin)"; return 0; fi
     start=$(date +%s)

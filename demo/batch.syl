@@ -1,0 +1,49 @@
+@import("std:rt")
+@import("../zk/gpu.syl") as gpu
+@import("../zk/batch.syl") as batch
+@import("../core/math.syl") as m
+
+@import("timing.syl") as timing
+
+fn run(g:@borrows *gpu.Context,b:@borrows_mut *batch.Batch,samples:@borrows_mut *i64,radius:f64) bool {
+    let f:i32=0;
+
+    while (f<95) {
+        let start:i64=timing.us();
+        let time:f64=(f as f64)/60.0;
+        gpu.begin(g);
+        if (!batch.begin(b,g.*.w,g.*.h)) { return false; }
+        let i:i32=0;
+        while (i<1000) {
+            let phase:f64=(((i*23)%61) as f64)*0.1;
+            let x:f64=24.0+48.0*((i%40) as f64)+4.0*m.cos_d(time*3.0+phase);
+            let y:f64=21.6+43.2*((i/40) as f64)+3.0*m.sin_d(time*2.0+phase);
+            let e:batch.Effect=batch.ring(x,y,radius);
+            e.phase=phase; e.speed=1.0+phase;
+            e.red=0.14+0.13*phase; e.green=0.96-0.12*phase;
+            if (!batch.push(b,e)) { return false; }
+            i=i+1;
+        }
+        if (b.*.count!=1000 || !batch.draw(b,time) || !gpu.finish()) { return false; }
+        if (f>=5) { samples[f-5]=timing.us()-start; }
+        f=f+1;
+    }
+    _zag_print("1000 visible moving effects, diameter ");
+    timing.number((radius*2.0) as i64);
+    timing.report(" at 1920x1080",samples,90);
+    return true;
+}
+
+fn main() i32 {
+    let g:gpu.Context=gpu.open(1920,1080,"render/batch.vert","render/batch.frag");
+    if (g.program==0) { return 1; }
+    gpu.renderer();
+    let b:batch.Batch=batch.create(g.program,g.frame,1000);
+    let samples:*i64=_zag_malloc(90*8) as *i64;
+    let ok:bool=run(&g,&b,samples,18.0) && run(&g,&b,samples,48.0);
+    _zag_free(samples as *i8);
+    batch.release(&b);
+    gpu.close(&g);
+    if (!ok) { return 2; }
+    return 0;
+}

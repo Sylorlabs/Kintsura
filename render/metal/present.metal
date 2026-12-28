@@ -7,7 +7,7 @@
 // GPU.
 //
 // It is NOT a standalone library. The host compiles it appended to compose.metal
-// (render/present.zag does the concatenation), so `tonemap`, `srgb` and `EG` are
+// (render/present.syl does the concatenation), so `tonemap`, `srgb` and `EG` are
 // the very same definitions the buffer encode uses, and anything the encode
 // gains — the dither, `enc_q` — has one home.
 

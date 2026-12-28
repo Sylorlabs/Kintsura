@@ -1,4 +1,4 @@
-# PrismStudio × Zagkit — interactive prototypes
+# PrismStudio × Kintsura — interactive prototypes
 
 Two self-contained prototypes served over a local port. Nothing to install.
 
@@ -38,5 +38,5 @@ Glass appears only on floating chrome. Measurements are documented in `../shell-
 
 ## Provenance
 
-HTML/CSS/JS is the *decision surface*, not the renderer. Zagkit will re-implement the same
+HTML/CSS/JS is the *decision surface*, not the renderer. Kintsura will re-implement the same
 layout and shaders on its own render IR; the tokens in `shared/tokens.css` are the values that port.

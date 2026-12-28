@@ -30,7 +30,7 @@ jobs:
 
           workflow = Path(
               "control/.github/workflows/"
-              "zagkit-v2-analytic-shadow-launcher.yml"
+              "kintsura-v2-analytic-shadow-launcher.yml"
           ).read_text()
           marker = "          python3 <<'PY'\n"
           start = workflow.index(marker) + len(marker)
@@ -39,7 +39,7 @@ jobs:
           Path("/tmp/apply-analytic-shadow.py").write_text(patch)
           PY
 
-      - name: Check out current ZagKit master
+      - name: Check out current Kintsura master
         uses: actions/checkout@v6
         with:
           ref: master
@@ -53,9 +53,9 @@ jobs:
           set -euo pipefail
           python3 /tmp/apply-analytic-shadow.py
           git diff --check
-          git config user.name "zagkit-visual-bot"
-          git config user.email "zagkit-visual-bot@users.noreply.github.com"
-          git add src tests tools docs .github/workflows/zagkit-v2-validate.yml
+          git config user.name "kintsura-visual-bot"
+          git config user.email "kintsura-visual-bot@users.noreply.github.com"
+          git add src tests tools docs .github/workflows/kintsura-v2-validate.yml
           if git diff --cached --quiet; then
             echo "Analytic shadow implementation is already staged"
           else

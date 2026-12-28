@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed render/metal/*.metal into a Zag string-literal module.
+"""Embed render/metal/*.metal into a Sylor string-literal module.
 
 The toolkit keeps its Metal shaders as real .metal files (readable, and
 compilable by `xcrun metal` where the full Xcode toolchain is installed) and
@@ -42,4 +42,4 @@ if __name__ == "__main__":
                 ("render/metal/present.metal", "present_msl"),
                 ("render/metal/image.metal", "image_msl"),
                 ("render/metal/hist.metal", "hist_msl")],
-               "render/metal/shader_src.zag")
+               "render/metal/shader_src.syl")

@@ -3,10 +3,10 @@
 // GENERATED from render/metal/glass.metal by a mechanical transliteration
 // (float2/3 -> vec2/3, thread refs -> out params, `p` a storage block): same
 // terms, same order, same constants, same 55-float parameter block written by
-// `params_fill` in render/gpu_glass.zag. Regenerate it whenever glass.metal
+// `params_fill` in render/gpu_glass.syl. Regenerate it whenever glass.metal
 // changes; glslc validates it in tools/build_gpu.sh.
 //
-// NOTE: the Vulkan backend is probed only (host/vulkan.zag); nothing dispatches
+// NOTE: the Vulkan backend is probed only (host/vulkan.syl); nothing dispatches
 // this kernel yet, so it is compile-checked, not pixel-checked.
 //
 //   glslc -O -fshader-stage=compute glass.comp -o glass.spv
@@ -121,7 +121,7 @@ float squircle_d(float cx, float cy, float hw, float hh, float n,
     return max((f - 1.0) / g, -inr);
 }
 
-// Exact rounded-box distance and its unit gradient, matching render/sdf.zag's
+// Exact rounded-box distance and its unit gradient, matching render/sdf.syl's
 // `round_box`. Corners become absolute with this: a superellipse's roundness
 // scales with the box, so a 508x348 panel with exponent 4.5 has a 90-pixel corner
 // and reads as a blob rather than as a window.
@@ -231,7 +231,7 @@ float srgb(float x) {
 // The outline: smooth union of A and capsule B, a rounded box (with the
 // gradient direction taken from a box rounded by at least the bevel, so a tight
 // corner does not crease the lens), or the superellipse. Mirrors `outline` in
-// render/glass.zag.
+// render/glass.syl.
 float outline(float px, float py, out vec2 grad) {
     if (p.uk > 0.0) {
         vec2 ga, gb;
@@ -243,7 +243,7 @@ float outline(float px, float py, out vec2 grad) {
         float k = p.uk;
         float hm = sat(0.5 + 0.5 * (db - da) / k);
         float d = mix(db, da, hm) - k * hm * (1.0 - hm);
-        // Exact gradient of the smooth union, NOT normalised (see glass.zag).
+        // Exact gradient of the smooth union, NOT normalised (see glass.syl).
         grad = mix(gb, ga, hm);
         return d;
     }
@@ -309,7 +309,7 @@ void main() {
     // ── refraction (Snell) ──
     float index_n = max(p.ior, 1.0);
     float eta = 1.0 / index_n;
-    // Same bounded, index-sensitive 45 degree lens as render/glass.zag.
+    // Same bounded, index-sensitive 45 degree lens as render/glass.syl.
     float sn = sqrt(2.0 * index_n * index_n - 1.0);
     float strength = 1.384598441 * (sn - 1.0) / (sn + 1.0);
     float lens_raw = thick * p.refr * strength;
@@ -338,8 +338,8 @@ void main() {
     float lband = exp(-depth / (bev * 0.45));
     float lt = (depth - p.rimw * 1.6) / (p.rimw * 1.1);
     float lline = exp(-lt * lt);
-    // The ring only over genuinely bright backdrops (see glass.zag).
-    // Fades on the edges turned away from the key light (see glass.zag).
+    // The ring only over genuinely bright backdrops (see glass.syl).
+    // Fades on the edges turned away from the key light (see glass.syl).
     float rl2 = sqrt(p.lx * p.lx + p.ly * p.ly);
     float rface = rl2 > 1e-6 ? (grad.x * p.lx + grad.y * p.ly) / rl2 : 0.0;
     float rfar = smoothstep(0.15, 0.80, sat(-rface));
@@ -370,7 +370,7 @@ void main() {
         sb = max(lum3 + (sb * sl - lum3) * ch, 0.0);
     }
 
-    // ── milk: the light-appearance frost (see glass.zag) ──
+    // ── milk: the light-appearance frost (see glass.syl) ──
     if (p.milk > 0.0) {
         float mk = sat(p.milk);
         float lm = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
@@ -420,7 +420,7 @@ void main() {
     // Capped, the broad lobes stopped peaking mid-bevel (the milky band), but
     // each still dimmed its own far side (fill -> top, key -> bottom): a rim ->
     // groove -> face "tray lip". They are the face's gloss everywhere (see
-    // glass.zag); the rim and the lens draw the edge.
+    // glass.syl); the rim and the lens draw the edge.
     float rr = max(p.rough, 0.02);
     int expo = int(2.0 / (rr * rr) - 2.0);
     if (expo < 2) expo = 2;

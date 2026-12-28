@@ -1,0 +1,51 @@
+// Opaque violet paste: compare mound retention after the same settling time.
+@import("../core/math.syl") as m
+@import("../zk/flow.syl") as flow
+@import("../zk/matter.syl") as matter
+@import("../zk/studio.syl") as studio
+
+fn scene(high: @borrows_mut *flow.Field) i32 {
+    let low: flow.Field = flow.init(48,32);
+    let result: i32 = 0;
+    if (low.w == 0) { result = 1; }
+
+    let paste: matter.Recipe = matter.enamel();
+    paste.surface.base = m.v3(0.36,0.025,0.82);
+    paste.surface.roughness = 0.16;
+    paste.medium.transmission = 0.0;
+    paste.motion.viscosity = 8.0;
+    paste.motion.tension = 0.12;
+    paste.motion.yield_stress = 0.0;
+
+    let runny: matter.Recipe = paste;
+    runny.motion.viscosity = 0.08;
+
+    if (low.w > 0) {
+    flow.add(high,24.0,16.0,4.0,30.0);
+    flow.add(&low,24.0,16.0,4.0,30.0);
+    let initial_high: f64 = flow.volume(high);
+    let initial_low: f64 = flow.volume(&low);
+    let i: i32 = 0;
+    while (i < 120) {
+        flow.step(high,paste.motion,1.0/60.0);
+        flow.step(&low,runny.motion,1.0/60.0);
+        i = i + 1;
+    }
+    let high_peak: f64 = flow.sample(high,24.0,16.0);
+    let low_peak: f64 = flow.sample(&low,24.0,16.0);
+    let high_volume: f64 = flow.volume(high);
+    let low_volume: f64 = flow.volume(&low);
+    if (high_peak <= low_peak + 0.01) { result = 2; }
+    if (m.abs_d(high_volume-initial_high)>0.000001 || m.abs_d(low_volume-initial_low)>0.000001) { result = 3; }
+
+    let color: m.V3 = studio.sample(paste,high,24.0,16.0,m.v3(0.0,0.0,0.0));
+    // The lit opaque shader result must retain a clear violet bias.
+    if (color.z <= color.x || color.z <= color.y || color.z <= 0.05) { result = 4; }
+    }
+    flow.destroy(&low);
+    return result;
+}
+
+fn main() i32 {
+    return matter.run(48,32,scene);
+}

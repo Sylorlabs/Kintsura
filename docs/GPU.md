@@ -1,6 +1,6 @@
 # Retained meshes on Linux
 
-[zk/gpu.zag](../zk/gpu.zag) draws packed study meshes through EGL and OpenGL ES 3. The [turntable](../demo/gpu.zag) and [cutaway](../demo/stage.zag) run headlessly. They need Linux x86-64, libEGL.so.1, libGLESv2.so.2 and an ES 3 driver. The build script defaults to Mesa's surfaceless platform. Set `ZNC` to override the sibling Zag compiler. No C build tools or graphics headers are required.
+[zk/gpu.syl](../zk/gpu.syl) draws packed study meshes through EGL and OpenGL ES 3. The [turntable](../demo/gpu.syl) and [cutaway](../demo/stage.syl) run headlessly. They need Linux x86-64, libEGL.so.1, libGLESv2.so.2 and an ES 3 driver. The build script defaults to Mesa's surfaceless platform. Set `ZNC` to override the sibling Sylor compiler. No C build tools or graphics headers are required.
 
 Run these commands from the repository root. The test builds its own triangle. The demos take a directory containing [study mesh files](MESH.md#study-mesh-bytes). Supply an absolute path if running from a different directory.
 
@@ -22,7 +22,7 @@ The renderer name identifies the active driver. On machines where Mesa prints ll
 
 ## Live SDL2 window
 
-Install the SDL2 runtime and use the same four full-detail meshes as the cutaway. The [live demo](../demo/live_gpu.zag) keeps the meshes on the device. It resolves a 4× MSAA render target into the window on the GPU before swapping. If setup fails it tries direct rendering with 4× window MSAA, then direct rendering without MSAA. It sleeps on the SDL event queue once motion settles.
+Install the SDL2 runtime and use the same four full-detail meshes as the cutaway. The [live demo](../demo/live_gpu.syl) keeps the meshes on the device. It resolves a 4× MSAA render target into the window on the GPU before swapping. If setup fails it tries direct rendering with 4× window MSAA, then direct rendering without MSAA. It sleeps on the SDL event queue once motion settles.
 
 ```sh
 demo/build_gpu.sh --live "$ASSETS"
@@ -45,7 +45,7 @@ Preparation runs the vertex shader once per vertex with identity pose and deform
 
 ## Fixed-camera cutaway
 
-The [cutaway renderer](../zk/cutaway.zag) saves the three rigid layers before drawing the soft surface. It copies both RGBA8 and 24-bit depth, including all MSAA samples. On a hit it restores that region and redraws the whole soft mesh with the original shaders. The wave can displace vertices anywhere on that mesh. The rectangle therefore covers its full projected bounding sphere plus a deformation and sampling margin. Upload measures radii around the origin and the center of the vertex bounding box. The renderer rotates the center of the smaller sphere with the camera. The rest of the image stays in the offscreen framebuffer across swaps. The extra pair of renderbuffers is allocated on first use, sized to the patch rounded up to blocks of 32 pixels and bounded by the viewport capacity. At 1080p the supplied study used a 640×640 patch in the benchmark pose, about 12.5 MiB for four samples with four bytes per depth sample. Call `cutaway.unload(&cache)` to free storage while preserving support for lazy reallocation. The SDL demo does this when hidden or minimized. A resting viewer also skips drawing and presenting on plain mouse movement. Window exposure, active gestures and material changes wake it. It requests display synchronization and adds no fixed frame delay.
+The [cutaway renderer](../zk/cutaway.syl) saves the three rigid layers before drawing the soft surface. It copies both RGBA8 and 24-bit depth, including all MSAA samples. On a hit it restores that region and redraws the whole soft mesh with the original shaders. The wave can displace vertices anywhere on that mesh. The rectangle therefore covers its full projected bounding sphere plus a deformation and sampling margin. Upload measures radii around the origin and the center of the vertex bounding box. The renderer rotates the center of the smaller sphere with the camera. The rest of the image stays in the offscreen framebuffer across swaps. The extra pair of renderbuffers is allocated on first use, sized to the patch rounded up to blocks of 32 pixels and bounded by the viewport capacity. At 1080p the supplied study used a 640×640 patch in the benchmark pose, about 12.5 MiB for four samples with four bytes per depth sample. Call `cutaway.unload(&cache)` to free storage while preserving support for lazy reallocation. The SDL demo does this when hidden or minimized. A resting viewer also skips drawing and presenting on plain mouse movement. Window exposure, active gestures and material changes wake it. It requests display synchronization and adds no fixed frame delay.
 
 Use the stock surface shaders and one immutable set of four models per cache. Call `cutaway.init(&g)` after `gpu.open_aa` or `gpu.attach_aa`. For a window, use a single-sample RGBA8 back buffer. Pass the soft layer's view to `cutaway.draw(&cache,&g,&base,&left,&right,&brain,v,moving)`. It draws the rigid layers at full viewport width and applies the view's horizontal clip to the soft layer. Set `moving` during orbit to avoid saving a background that will change immediately. Call `gpu.present(&g)` before swapping. Set `cache.ready=false` if other draws overwrite the framebuffer. Release with `cutaway.release(&cache)` before closing the context or changing models.
 
@@ -67,7 +67,7 @@ Use one current context on one thread. Keep each context and model in a single o
 
 For a polished copper finish, set the linear red, green and blue reflectance and the roughness before drawing.
 
-```zag
+```syl
 let v: gpu.View = gpu.view(g.w,g.h);
 gpu.metal(&v,0.95,0.64,0.54,0.24);
 gpu.begin(&g);
@@ -80,7 +80,7 @@ Use `gpu.material(&v,0.065,0.25,0.58,0.44,0.0)` for a satin blue dielectric. The
 
 The [shader reference](SURFACE.md) documents units and lighting. Angles are in radians. The view center is measured in pixels from the top left, scale in pixels per model unit. The horizontal interval runs from `left` inclusive to `right` exclusive.
 
-```zag
+```syl
 let v: gpu.View = gpu.view(g.w,g.h);
 v.kind = 1;
 v.yaw = 0.35;

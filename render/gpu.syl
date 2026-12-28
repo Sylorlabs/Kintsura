@@ -1,0 +1,1888 @@
+// render/gpu.syl — the GPU layer: one interface, several backends.
+//
+// W5. The toolkit's expensive work is the glass material, and it is a pure
+// per-pixel function. This module puts that on whatever GPU the machine has,
+// with a CPU fallback that is bit-compatible in shape so callers do not care
+// which path ran.
+//
+// BACKENDS
+// --------
+//   metal  — compute via host/metal.syl. Works on any Mac; requires GPU access
+//            (the app's command sandbox blocks it — see docs/w4/README.md).
+//   vulkan — compute via host/vulkan.syl. Needs an ICD; on macOS that means
+//            MoltenVK, which is not installed here, so it enumerates zero
+//            devices and the layer falls back honestly.
+//   cpu    — render/glass.syl. Always available, slow.
+//
+// SELECTION is explicit-with-fallback: ask for a backend, get it or the next
+// best, and `backend()` always reports which one actually ran. Nothing silently
+// claims to be accelerated.
+//
+// WHAT CROSSES TO THE GPU
+// -----------------------
+// The material needs a blurred backdrop. Blurring is separable and cheap; the
+// per-pixel material (pow/exp/sqrt/Fresnel, ~40 ops) is the expensive part, so
+// the blur stays on the CPU and only the material moves. That keeps the upload
+// to the panel's sample region rather than the whole framebuffer.
+
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("../render/glass.syl") as glass
+@import("../render/draw.syl") as draw
+@import("../render/hdr.syl") as hdr
+@import("../render/cmds.syl") as cmds
+@import("../render/gpu_glass.syl") as gg
+@import("../render/image_gpu.syl") as ig
+@import("../host/metal.syl") as mtl
+@import("../host/vulkan.syl") as vk
+@import("../core/alloc.syl") as al
+
+pub fn backend_none() i32 { return 0; }
+pub fn backend_metal() i32 { return 1; }
+pub fn backend_vulkan() i32 { return 2; }
+pub fn backend_cpu() i32 { return 3; }
+
+pub fn backend_name(b: i32) []u8 {
+    if (b == backend_metal()) { return "metal"; }
+    if (b == backend_vulkan()) { return "vulkan"; }
+    if (b == backend_cpu()) { return "cpu"; }
+    return "none";
+}
+
+// ── the object ─────────────────────────────────────────────────────────────
+
+// Owned staging buffers are `@owned`, so the struct is a `@resource`: it is
+// built once and moved out, freed exactly once by `close`. That is the same
+// shape `render/text.syl`'s Atlas uses.
+@resource
+pub struct Gpu {
+    backend: i32,
+    dev: mtl.Device,
+    pipe: mtl.Pipeline,
+    blur_pipe: mtl.Pipeline,
+    shadow_pipe: mtl.Pipeline,
+    encode_pipe: mtl.Pipeline,
+    bg: mtl.Buffer,
+    out: mtl.Buffer,
+    par: mtl.Buffer,
+    raw: mtl.Buffer,
+    tmp: mtl.Buffer,
+    bpar: mtl.Buffer,
+    shad: mtl.Buffer,
+    spar: mtl.Buffer,
+    enc_src: mtl.Buffer,
+    enc_dst: mtl.Buffer,
+    // RGB8 is what the PNG encoder wants; RGBA8 is what a bitmap context wants,
+    // and encoding straight to it keeps the window's present path off the pixels.
+    enc_dst4: mtl.Buffer,
+    enc_par: mtl.Buffer,
+    enc_px: i32,
+    // ── the GPU-resident frame ──
+    // `frame_w`/`frame_h` are the frame being drawn; `fbg` is its linear f32
+    // framebuffer and `bg_g` the baked background it starts from each frame.
+    // Sized once from `frame_px`, so a frame never allocates.
+    frame_px: i32,
+    frame_w: i32,
+    frame_h: i32,
+    fbg: mtl.Buffer,
+    bg_g: mtl.Buffer,
+    atlas_blob: mtl.Buffer,
+    glist: mtl.Buffer,
+    // One parameter slot per dispatch in a recorded frame (see par_slot_bytes). A session
+    // encodes every dispatch before anything runs, so sharing one parameter
+    // buffer would have all of them read the last write.
+    par_arena: mtl.Buffer,
+    par_cursor: i32,
+    copy_pipe: mtl.Pipeline,
+    snap_pipe: mtl.Pipeline,
+    comp_pipe: mtl.Pipeline,
+    alpha_pipe: mtl.Pipeline,
+    clear_pipe: mtl.Pipeline,
+    fill_pipe: mtl.Pipeline,
+    glyph_pipe: mtl.Pipeline,
+    enc_fbg_pipe: mtl.Pipeline,
+    enc_rgba_pipe: mtl.Pipeline,
+    st_frame: @owned(_zag_free) *u8,
+    st_shad: @owned(_zag_free) *u8,
+    st_bg: @owned(_zag_free) *u8,
+    st_out: @owned(_zag_free) *u8,
+    st_par: @owned(_zag_free) *u8,
+    bg_px: i32,
+    out_px: i32,
+    // Capacity for the shadow's box, in pixels. A shadow reaches past the panel
+    // it belongs to, so its box is bigger than `out_px` and needs its own size:
+    // sizing it from the panel made every real shadow fall back to the CPU.
+    shad_px: i32,
+    panels: i32,
+    // Panels whose backdrop blur actually ran on the GPU. The CPU blur is a
+    // silent fallback, so without this a failed dispatch reads as "passed" —
+    // which is how the blur stayed broken while the material looked right.
+    blur_passes: i32,
+    // Shadows the GPU actually drew, for the same reason: the CPU shadow is a
+    // silent fallback.
+    shadow_runs: i32,
+    dbg_skip: i32,       // benchmarks: command classes the recorder skips (1 glass, 2 shadow, 4 glyph, 8 fill)
+    // Fills, glyph runs and encodes executed by the GPU frame path. Counted so a
+    // fixture can prove the work went to the GPU rather than falling back.
+    fills: i32,
+    glyph_runs: i32,
+    encoded: i32,
+    // Backgrounds baked by the GPU frame path rather than rasterized on the host.
+    bakes: i32,
+    // The clip of the command being executed (device px; x1 <= x0 = none):
+    // the glass composite and the shadow blend skip pixels outside it.
+    clip_x0: f64,
+    clip_y0: f64,
+    clip_x1: f64,
+    clip_y1: f64,
+    // Images (render/image.syl): the kernel and the texture blob. Optional:
+    // without them an image command fails the frame and the CPU draws it.
+    hist_pipe: mtl.Pipeline,   // text-box luminance histograms (optional)
+    img_pipe: mtl.Pipeline,
+    img_blob: mtl.Buffer,
+    images: i32,
+}
+
+fn nil_buf() mtl.Buffer {
+    return mtl.Buffer{ .obj = null as *u8, .data = null as *u8, .len = 0, .ok = 0 };
+}
+
+fn nil_pipe() mtl.Pipeline {
+    return mtl.Pipeline{ .obj = null as *u8, .ok = 0, .err = 0, .stage = 0 };
+}
+
+fn nil_dev() mtl.Device {
+    return mtl.Device{ .dev = null as *u8, .queue = null as *u8, .ok = 0 };
+}
+
+fn size_of_f32() i32 { return 4; }
+
+fn nil_lib_obj(l: mtl.Lib) *u8 { return l.obj; }
+
+// Copy `src` into `dst` and NUL-terminate it; returns the length including the
+// NUL, which is what `newFunctionWithName:` needs.
+fn cstr_buf(dst: @borrows_mut *u8, src: @borrows []u8) i32 {
+    let i: i32 = 0;
+    while (i < src.len) {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    dst[i] = 0;
+    return i + 1;
+}
+
+// Open the best backend at or above `prefer`. `bg_px`, `out_px` and `shad_px`
+// are the largest regions the caller will ever render (backdrop, panel, shadow
+// box), and `frame_px` is the largest whole frame (the encode pass covers all of
+// it), so staging is allocated once and a frame never allocates.
+//
+// The structure is deliberately flat: one `@resource` literal, one exit. Holding
+// an owned buffer in a local across a branch and then moving it out trips the
+// edition-2027 provenance checker, and a flat builder is both clearer and legal.
+pub fn open(prefer: i32, bg_px: i32, out_px: i32, frame_px: i32, shad_px: i32) Gpu {
+    let sh: *u8 = _zag_malloc(65536) as *u8;
+    let slen: i32 = gg.load_shader(sh, 65536);
+    // The kernel name needs its own terminator, like every other C string here.
+    let kern: *u8 = _zag_malloc(16) as *u8;
+    kern[0] = 103; kern[1] = 108; kern[2] = 97; kern[3] = 115; kern[4] = 115;
+    kern[5] = 0;
+
+    let d: mtl.Device = mtl.device_open();
+    let have_dev: bool = mtl.dev_ok(d.dev, d.queue);
+    let p: mtl.Pipeline = nil_pipe();
+    if (have_dev && slen > 200) {
+        p = mtl.pipeline_new_h(d.dev, sh[0..slen], kern[0..6]);
+    }
+    let have_pipe: bool = mtl.pipeline_ok(&p);
+
+    let sp: mtl.Pipeline = nil_pipe();
+    let bp: mtl.Pipeline = nil_pipe();
+    let bl: *u8 = _zag_malloc(16384) as *u8;
+    let kn: *u8 = _zag_malloc(16) as *u8;
+    kn[0] = 98; kn[1] = 108; kn[2] = 117; kn[3] = 114;  // "blur"
+    kn[4] = 0;
+    if (have_pipe) {
+        // The blur kernel: same device, different source.
+        let blen: i32 = gg.load_blur_shader(bl, 16384);
+        if (blen > 200) {
+            bp = mtl.pipeline_new_h(d.dev, bl[0..blen], kn[0..5]);
+        }
+    }
+    _zag_free(kn as *i8);
+    _zag_free(bl as *i8);
+    let have_blur: bool = mtl.pipeline_ok(&bp);
+    let ssrc: *u8 = _zag_malloc(16384) as *u8;
+    let skn: *u8 = _zag_malloc(16) as *u8;
+    skn[0] = 115; skn[1] = 104; skn[2] = 97; skn[3] = 100; skn[4] = 111; skn[5] = 119;
+    skn[6] = 0;
+    if (have_blur) {
+        let sblen: i32 = gg.load_shadow_shader(ssrc, 16384);
+        if (sblen > 200) {
+            sp = mtl.pipeline_new_h(d.dev, ssrc[0..sblen], skn[0..7]);
+        }
+    }
+    _zag_free(skn as *i8);
+    _zag_free(ssrc as *i8);
+    let have_shadow: bool = mtl.pipeline_ok(&sp);
+
+    let ep: mtl.Pipeline = nil_pipe();
+    let esrc: *u8 = _zag_malloc(16384) as *u8;
+    let ekn: *u8 = _zag_malloc(16) as *u8;
+    ekn[0] = 101; ekn[1] = 110; ekn[2] = 99; ekn[3] = 111; ekn[4] = 100; ekn[5] = 101;
+    ekn[6] = 0;
+    if (have_shadow) {
+        let elen: i32 = gg.load_encode_shader(esrc, 16384);
+        if (elen > 200) {
+            ep = mtl.pipeline_new_h(d.dev, esrc[0..elen], ekn[0..7]);
+        }
+    }
+    _zag_free(ekn as *i8);
+    _zag_free(esrc as *i8);
+    let have_encode: bool = mtl.pipeline_ok(&ep);
+
+    // The compose library: seven kernels from one source, compiled once.
+    let cp0: mtl.Pipeline = nil_pipe();
+    let cp1: mtl.Pipeline = nil_pipe();
+    let cp2: mtl.Pipeline = nil_pipe();
+    let cp3: mtl.Pipeline = nil_pipe();
+    let cp4: mtl.Pipeline = nil_pipe();
+    let cp5: mtl.Pipeline = nil_pipe();
+    let cp6: mtl.Pipeline = nil_pipe();
+    let cp7: mtl.Pipeline = nil_pipe();
+    let cp8: mtl.Pipeline = nil_pipe();
+    let csrc: *u8 = _zag_malloc(65536) as *u8;
+    let clen: i32 = gg.load_compose_shader(csrc, 65536);
+    let lib: mtl.Lib = mtl.nil_lib();
+    if (have_encode && clen > 200) {
+        lib = mtl.lib_new_h(d.dev, csrc[0..clen]);
+    }
+    _zag_free(csrc as *i8);
+    let have_compose: bool = mtl.lib_ok(&lib);
+    let libobj: *u8 = nil_lib_obj(lib);
+    let nb: *u8 = _zag_malloc(32) as *u8;
+    if (have_compose) {
+        let l0: i32 = cstr_buf(nb, "copy_px");
+        cp0 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l0]);
+        let l1: i32 = cstr_buf(nb, "snap_region");
+        cp1 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l1]);
+        let l2: i32 = cstr_buf(nb, "compose");
+        cp2 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l2]);
+        let l3: i32 = cstr_buf(nb, "alpha_blend");
+        cp3 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l3]);
+        let l4: i32 = cstr_buf(nb, "fill");
+        cp4 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l4]);
+        let l5: i32 = cstr_buf(nb, "glyph");
+        cp5 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l5]);
+        let l6: i32 = cstr_buf(nb, "encode_fbg");
+        cp6 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l6]);
+        let l7: i32 = cstr_buf(nb, "clear_px");
+        cp7 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l7]);
+        let l8: i32 = cstr_buf(nb, "encode_fbg_rgba");
+        cp8 = mtl.pipe_from_obj(d.dev, libobj, nb[0..l8]);
+    }
+    _zag_free(nb as *i8);
+    mtl.lib_free(&lib);
+    let have_compose_all: bool = mtl.pipeline_ok(&cp0) && mtl.pipeline_ok(&cp1) &&
+                                 mtl.pipeline_ok(&cp2) && mtl.pipeline_ok(&cp3) &&
+                                 mtl.pipeline_ok(&cp4) && mtl.pipeline_ok(&cp5) &&
+                                 mtl.pipeline_ok(&cp6) && mtl.pipeline_ok(&cp7) &&
+                                 mtl.pipeline_ok(&cp8);
+
+    // The image kernel and its texture blob (render/image_gpu.syl).
+    let ipipe: mtl.Pipeline = nil_pipe();
+    let pimg: mtl.Buffer = nil_buf();
+    let isrc: *u8 = _zag_malloc(16384) as *u8;
+    let ikn: *u8 = _zag_malloc(16) as *u8;
+    let ilen: i32 = gg.load_image_shader(isrc, 16384);
+    let kl: i32 = cstr_buf(ikn, "image");
+    if (have_compose_all && ilen > 200) {
+        ipipe = mtl.pipeline_new_h(d.dev, isrc[0..ilen], ikn[0..kl]);
+    }
+    _zag_free(isrc as *i8);
+    _zag_free(ikn as *i8);
+    if (mtl.pipeline_ok(&ipipe)) { pimg = mtl.buffer_new_h(d.dev, ig.blob_bytes()); }
+    let have_img: bool = mtl.pipeline_ok(&ipipe) && mtl.buffer_ok(&pimg);
+    if (!have_img) {
+        if (mtl.pipeline_ok(&ipipe)) { mtl.pipeline_free(&ipipe); }
+        if (mtl.buffer_ok(&pimg)) { mtl.buffer_free(&pimg); }
+        ipipe = nil_pipe();
+        pimg = nil_buf();
+    }
+    if (have_img) { ig.blob_reset(pimg.data); }
+
+    // The histogram kernel (render/metal/hist.metal): optional, the host scans
+    // the readback when it is missing.
+    let hpipe: mtl.Pipeline = nil_pipe();
+    let hsrc: *u8 = _zag_malloc(16384) as *u8;
+    let hkn: *u8 = _zag_malloc(16) as *u8;
+    let hlen: i32 = gg.load_hist_shader(hsrc, 16384);
+    let hkl: i32 = cstr_buf(hkn, "text_hist");
+    if (have_compose_all && hlen > 200) {
+        hpipe = mtl.pipeline_new_h(d.dev, hsrc[0..hlen], hkn[0..hkl]);
+    }
+    _zag_free(hsrc as *i8);
+    _zag_free(hkn as *i8);
+
+    let pb: mtl.Buffer = nil_buf();
+    let po: mtl.Buffer = nil_buf();
+    let pp: mtl.Buffer = nil_buf();
+    let praw: mtl.Buffer = nil_buf();
+    let ptmp: mtl.Buffer = nil_buf();
+    let pbp: mtl.Buffer = nil_buf();
+    let psh: mtl.Buffer = nil_buf();
+    let psp: mtl.Buffer = nil_buf();
+    let penc: mtl.Buffer = nil_buf();
+    let pdst: mtl.Buffer = nil_buf();
+    let pdst4: mtl.Buffer = nil_buf();
+    let ppar: mtl.Buffer = nil_buf();
+    let pfbg: mtl.Buffer = nil_buf();
+    let pbg: mtl.Buffer = nil_buf();
+    let patl: mtl.Buffer = nil_buf();
+    let plist: mtl.Buffer = nil_buf();
+    let parena: mtl.Buffer = nil_buf();
+    if (have_pipe && have_blur && have_shadow && have_encode) {
+        pb = mtl.buffer_new_h(d.dev, bg_px * 12);
+        po = mtl.buffer_new_h(d.dev, out_px * 16);
+        pp = mtl.buffer_new_h(d.dev, gg.params_lanes() * 4);
+        praw = mtl.buffer_new_h(d.dev, bg_px * 12);
+        ptmp = mtl.buffer_new_h(d.dev, bg_px * 12);
+        pbp = mtl.buffer_new_h(d.dev, 8 * 4);
+        psh = mtl.buffer_new_h(d.dev, shad_px * 4);
+        psp = mtl.buffer_new_h(d.dev, 32 * 4);
+        penc = mtl.buffer_new_h(d.dev, frame_px * 24);
+        pdst = mtl.buffer_new_h(d.dev, frame_px * 3);
+        pdst4 = mtl.buffer_new_h(d.dev, frame_px * 4);
+        ppar = mtl.buffer_new_h(d.dev, 8);
+        // The frame itself, the baked background, the atlas blob (sixteen text
+        // sizes) and the glyph list.
+        pfbg = mtl.buffer_new_h(d.dev, frame_px * 12);
+        pbg = mtl.buffer_new_h(d.dev, frame_px * 12);
+        patl = mtl.buffer_new_h(d.dev, 16 * 1024 * 640);
+        plist = mtl.buffer_new_h(d.dev, cmds.max_glyphs() * 8 * size_of_f32());
+        parena = mtl.buffer_new_h(d.dev, (cmds.max_cmds() + 64) * par_slot_bytes());
+    }
+    let have_bufs: bool = mtl.buffer_ok(&pb) && mtl.buffer_ok(&po) &&
+                          mtl.buffer_ok(&pp) && mtl.buffer_ok(&praw) &&
+                          mtl.buffer_ok(&ptmp) && mtl.buffer_ok(&pbp) &&
+                          mtl.buffer_ok(&psh) && mtl.buffer_ok(&psp) &&
+                          mtl.buffer_ok(&penc) && mtl.buffer_ok(&pdst) &&
+                          mtl.buffer_ok(&pdst4) && mtl.buffer_ok(&ppar) &&
+                          mtl.buffer_ok(&pfbg) && mtl.buffer_ok(&pbg) &&
+                          mtl.buffer_ok(&patl) && mtl.buffer_ok(&plist) &&
+                          mtl.buffer_ok(&parena);
+    let use_gpu: bool = have_dev && have_pipe && have_blur && have_shadow && have_encode &&
+                        have_compose_all && have_bufs && prefer <= backend_metal();
+
+    // Whatever happened, hand back a complete object. Unused GPU objects are
+    // released here so the returned value owns exactly what it claims to.
+    if (!use_gpu) {
+        if (have_img) { mtl.pipeline_free(&ipipe); mtl.buffer_free(&pimg); }
+        if (have_pipe) { mtl.pipeline_free(&p); }
+        if (have_blur) { mtl.pipeline_free(&bp); }
+        if (have_shadow) { mtl.pipeline_free(&sp); }
+        if (have_encode) { mtl.pipeline_free(&ep); }
+        if (mtl.buffer_ok(&penc)) { mtl.buffer_free(&penc); }
+        if (mtl.buffer_ok(&pdst)) { mtl.buffer_free(&pdst); }
+        if (mtl.buffer_ok(&pdst4)) { mtl.buffer_free(&pdst4); }
+        if (mtl.buffer_ok(&ppar)) { mtl.buffer_free(&ppar); }
+        if (mtl.buffer_ok(&psh)) { mtl.buffer_free(&psh); }
+        if (mtl.buffer_ok(&psp)) { mtl.buffer_free(&psp); }
+        if (mtl.buffer_ok(&praw)) { mtl.buffer_free(&praw); }
+        if (mtl.buffer_ok(&ptmp)) { mtl.buffer_free(&ptmp); }
+        if (mtl.buffer_ok(&pbp)) { mtl.buffer_free(&pbp); }
+        if (mtl.buffer_ok(&pb)) { mtl.buffer_free(&pb); }
+        if (mtl.buffer_ok(&po)) { mtl.buffer_free(&po); }
+        if (mtl.buffer_ok(&pp)) { mtl.buffer_free(&pp); }
+        if (mtl.buffer_ok(&pfbg)) { mtl.buffer_free(&pfbg); }
+        if (mtl.buffer_ok(&pbg)) { mtl.buffer_free(&pbg); }
+        if (mtl.buffer_ok(&patl)) { mtl.buffer_free(&patl); }
+        if (mtl.buffer_ok(&plist)) { mtl.buffer_free(&plist); }
+        if (mtl.buffer_ok(&parena)) { mtl.buffer_free(&parena); }
+        if (mtl.pipeline_ok(&cp0)) { mtl.pipeline_free(&cp0); }
+        if (mtl.pipeline_ok(&cp1)) { mtl.pipeline_free(&cp1); }
+        if (mtl.pipeline_ok(&cp2)) { mtl.pipeline_free(&cp2); }
+        if (mtl.pipeline_ok(&cp3)) { mtl.pipeline_free(&cp3); }
+        if (mtl.pipeline_ok(&cp4)) { mtl.pipeline_free(&cp4); }
+        if (mtl.pipeline_ok(&cp5)) { mtl.pipeline_free(&cp5); }
+        if (mtl.pipeline_ok(&cp6)) { mtl.pipeline_free(&cp6); }
+        if (mtl.pipeline_ok(&cp7)) { mtl.pipeline_free(&cp7); }
+        if (mtl.pipeline_ok(&cp8)) { mtl.pipeline_free(&cp8); }
+    }
+    _zag_free(kern as *i8);
+    _zag_free(sh as *i8);
+
+    let st_bg: *u8 = _zag_malloc(al.round8(bg_px * 12)) as *u8;
+    let st_out: *u8 = _zag_malloc(out_px * 16) as *u8;
+    let st_par: *u8 = _zag_malloc(al.round8(gg.params_lanes() * 4)) as *u8;
+
+    if (use_gpu) {
+        return Gpu{
+            .backend = backend_metal(),
+            .dev = mtl.Device{ .dev = d.dev, .queue = d.queue, .ok = d.ok },
+            .pipe = mtl.Pipeline{ .obj = p.obj, .ok = p.ok, .err = p.err, .stage = p.stage },
+            .blur_pipe = mtl.Pipeline{ .obj = bp.obj, .ok = bp.ok, .err = bp.err, .stage = bp.stage },
+            .shadow_pipe = mtl.Pipeline{ .obj = sp.obj, .ok = sp.ok, .err = sp.err, .stage = sp.stage },
+            .encode_pipe = mtl.Pipeline{ .obj = ep.obj, .ok = ep.ok, .err = ep.err, .stage = ep.stage },
+            .bg = mtl.Buffer{ .obj = pb.obj, .data = pb.data, .len = pb.len, .ok = pb.ok },
+            .out = mtl.Buffer{ .obj = po.obj, .data = po.data, .len = po.len, .ok = po.ok },
+            .par = mtl.Buffer{ .obj = pp.obj, .data = pp.data, .len = pp.len, .ok = pp.ok },
+            .raw = mtl.Buffer{ .obj = praw.obj, .data = praw.data, .len = praw.len, .ok = praw.ok },
+            .tmp = mtl.Buffer{ .obj = ptmp.obj, .data = ptmp.data, .len = ptmp.len, .ok = ptmp.ok },
+            .bpar = mtl.Buffer{ .obj = pbp.obj, .data = pbp.data, .len = pbp.len, .ok = pbp.ok },
+            .shad = mtl.Buffer{ .obj = psh.obj, .data = psh.data, .len = psh.len, .ok = psh.ok },
+            .spar = mtl.Buffer{ .obj = psp.obj, .data = psp.data, .len = psp.len, .ok = psp.ok },
+            .enc_src = mtl.Buffer{ .obj = penc.obj, .data = penc.data, .len = penc.len, .ok = penc.ok },
+            .enc_dst = mtl.Buffer{ .obj = pdst.obj, .data = pdst.data, .len = pdst.len, .ok = pdst.ok },
+            .enc_dst4 = mtl.Buffer{ .obj = pdst4.obj, .data = pdst4.data, .len = pdst4.len, .ok = pdst4.ok },
+            .enc_par = mtl.Buffer{ .obj = ppar.obj, .data = ppar.data, .len = ppar.len, .ok = ppar.ok },
+            .frame_px = frame_px, .frame_w = 0, .frame_h = 0,
+            .fbg = mtl.Buffer{ .obj = pfbg.obj, .data = pfbg.data, .len = pfbg.len, .ok = pfbg.ok },
+            .bg_g = mtl.Buffer{ .obj = pbg.obj, .data = pbg.data, .len = pbg.len, .ok = pbg.ok },
+            .atlas_blob = mtl.Buffer{ .obj = patl.obj, .data = patl.data, .len = patl.len, .ok = patl.ok },
+            .glist = mtl.Buffer{ .obj = plist.obj, .data = plist.data, .len = plist.len, .ok = plist.ok },
+            .par_arena = mtl.Buffer{ .obj = parena.obj, .data = parena.data, .len = parena.len, .ok = parena.ok },
+            .par_cursor = 0,
+            .copy_pipe = mtl.Pipeline{ .obj = cp0.obj, .ok = cp0.ok, .err = cp0.err, .stage = cp0.stage },
+            .clear_pipe = mtl.Pipeline{ .obj = cp7.obj, .ok = cp7.ok, .err = cp7.err, .stage = cp7.stage },
+            .snap_pipe = mtl.Pipeline{ .obj = cp1.obj, .ok = cp1.ok, .err = cp1.err, .stage = cp1.stage },
+            .comp_pipe = mtl.Pipeline{ .obj = cp2.obj, .ok = cp2.ok, .err = cp2.err, .stage = cp2.stage },
+            .alpha_pipe = mtl.Pipeline{ .obj = cp3.obj, .ok = cp3.ok, .err = cp3.err, .stage = cp3.stage },
+            .fill_pipe = mtl.Pipeline{ .obj = cp4.obj, .ok = cp4.ok, .err = cp4.err, .stage = cp4.stage },
+            .glyph_pipe = mtl.Pipeline{ .obj = cp5.obj, .ok = cp5.ok, .err = cp5.err, .stage = cp5.stage },
+            .enc_fbg_pipe = mtl.Pipeline{ .obj = cp6.obj, .ok = cp6.ok, .err = cp6.err, .stage = cp6.stage },
+            .enc_rgba_pipe = mtl.Pipeline{ .obj = cp8.obj, .ok = cp8.ok, .err = cp8.err, .stage = cp8.stage },
+            .st_frame = _zag_malloc(al.round8(frame_px * 12)) as *u8,
+            .st_shad = _zag_malloc(al.round8(shad_px * 4)) as *u8,
+            .enc_px = frame_px,
+            .st_bg = st_bg, .st_out = st_out, .st_par = st_par,
+            .bg_px = bg_px, .out_px = out_px, .shad_px = shad_px, .panels = 0, .blur_passes = 0, .shadow_runs = 0, .dbg_skip = 0,
+            .fills = 0, .glyph_runs = 0, .encoded = 0, .bakes = 0,
+            .clip_x0 = 0.0, .clip_y0 = 0.0, .clip_x1 = 0.0, .clip_y1 = 0.0,
+            .hist_pipe = mtl.Pipeline{ .obj = hpipe.obj, .ok = hpipe.ok, .err = hpipe.err, .stage = hpipe.stage },
+            .img_pipe = mtl.Pipeline{ .obj = ipipe.obj, .ok = ipipe.ok, .err = ipipe.err, .stage = ipipe.stage },
+            .img_blob = mtl.Buffer{ .obj = pimg.obj, .data = pimg.data, .len = pimg.len, .ok = pimg.ok },
+            .images = 0,
+        };
+    }
+    return Gpu{
+        .backend = backend_cpu(), .dev = nil_dev(), .pipe = nil_pipe(),
+        .blur_pipe = nil_pipe(), .shadow_pipe = nil_pipe(), .encode_pipe = nil_pipe(),
+        .bg = nil_buf(), .out = nil_buf(), .par = nil_buf(),
+        .raw = nil_buf(), .tmp = nil_buf(), .bpar = nil_buf(),
+        .shad = nil_buf(), .spar = nil_buf(),
+        .enc_src = nil_buf(), .enc_dst = nil_buf(), .enc_dst4 = nil_buf(),
+        .enc_par = nil_buf(),
+        .frame_px = frame_px, .frame_w = 0, .frame_h = 0,
+        .fbg = nil_buf(), .bg_g = nil_buf(), .atlas_blob = nil_buf(), .glist = nil_buf(),
+        .par_arena = nil_buf(), .par_cursor = 0,
+        .copy_pipe = nil_pipe(), .clear_pipe = nil_pipe(),
+        .snap_pipe = nil_pipe(), .comp_pipe = nil_pipe(),
+        .alpha_pipe = nil_pipe(), .fill_pipe = nil_pipe(), .glyph_pipe = nil_pipe(),
+        .enc_fbg_pipe = nil_pipe(), .enc_rgba_pipe = nil_pipe(),
+        .st_frame = _zag_malloc(al.round8(frame_px * 12)) as *u8,
+        .st_shad = _zag_malloc(al.round8(shad_px * 4)) as *u8,
+        .enc_px = frame_px,
+        .st_bg = st_bg, .st_out = st_out, .st_par = st_par,
+        .bg_px = bg_px, .out_px = out_px, .shad_px = shad_px, .panels = 0, .blur_passes = 0, .shadow_runs = 0, .dbg_skip = 0,
+            .fills = 0, .glyph_runs = 0, .encoded = 0, .bakes = 0,
+        .clip_x0 = 0.0, .clip_y0 = 0.0, .clip_x1 = 0.0, .clip_y1 = 0.0,
+        .hist_pipe = nil_pipe(), .img_pipe = nil_pipe(), .img_blob = nil_buf(), .images = 0,
+    };
+}
+
+pub fn backend(g: @borrows *Gpu) i32 { return g.*.backend; }
+
+// A one-line capability report for the caller to print at startup: which
+// backend was selected, and what the other one would say if asked. Vulkan's
+// answer is produced by its own probe, so this cannot drift from reality.
+pub fn report(g: @borrows *Gpu, out: @borrows_mut *u8, cap: i32) i32 {
+    let pre: []u8 = "backend=";
+    let i: i32 = 0;
+    while (i < pre.len && i < cap - 1) { out[i] = pre[i]; i = i + 1; }
+    let nm: []u8 = backend_name(g.*.backend);
+    let j: i32 = 0;
+    while (j < nm.len && i < cap - 1) { out[i] = nm[j]; i = i + 1; j = j + 1; }
+    if (i < cap - 1) { out[i] = 32; i = i + 1; }
+    let vs: vk.Support = vk.probe();
+    let n: i32 = vk.describe_at(&vs, out, i, cap);
+    return n;
+}
+pub fn is_gpu(g: @borrows *Gpu) bool { return g.*.backend == backend_metal(); }
+pub fn panels(g: @borrows *Gpu) i32 { return g.*.panels; }
+pub fn blur_passes(g: @borrows *Gpu) i32 { return g.*.blur_passes; }
+pub fn fills(g: @borrows *Gpu) i32 { return g.*.fills; }
+pub fn glyph_runs(g: @borrows *Gpu) i32 { return g.*.glyph_runs; }
+// Image commands the GPU executed (render/image.syl).
+pub fn images(g: @borrows *Gpu) i32 { return g.*.images; }
+pub fn encoded(g: @borrows *Gpu) i32 { return g.*.encoded; }
+pub fn bakes(g: @borrows *Gpu) i32 { return g.*.bakes; }
+
+// Opt-in for the GPU backdrop blur. It is on: the kernel, the ping-pong and the
+// upload are all the same shape as the material's, which is verified, and the
+// integrated version is checked by `tests/w5_ab.syl` against the CPU blur.
+// Set to 0 to put the blur back on the CPU for a comparison.
+fn gpu_blur_enabled() i32 { return 1; }
+
+pub fn close(g: @consumes *Gpu) void {
+    if (g.*.backend == backend_metal()) {
+        mtl.buffer_free(&g.*.bg);
+        mtl.buffer_free(&g.*.out);
+        mtl.buffer_free(&g.*.par);
+        mtl.buffer_free(&g.*.raw);
+        mtl.buffer_free(&g.*.tmp);
+        mtl.buffer_free(&g.*.bpar);
+        mtl.pipeline_free(&g.*.pipe);
+        mtl.pipeline_free(&g.*.blur_pipe);
+        mtl.pipeline_free(&g.*.shadow_pipe);
+        mtl.pipeline_free(&g.*.encode_pipe);
+        mtl.pipeline_free(&g.*.copy_pipe);
+        mtl.pipeline_free(&g.*.clear_pipe);
+        mtl.pipeline_free(&g.*.snap_pipe);
+        mtl.pipeline_free(&g.*.comp_pipe);
+        mtl.pipeline_free(&g.*.alpha_pipe);
+        mtl.pipeline_free(&g.*.fill_pipe);
+        mtl.pipeline_free(&g.*.glyph_pipe);
+        mtl.pipeline_free(&g.*.enc_fbg_pipe);
+        mtl.pipeline_free(&g.*.enc_rgba_pipe);
+        mtl.buffer_free(&g.*.fbg);
+        mtl.buffer_free(&g.*.bg_g);
+        mtl.buffer_free(&g.*.atlas_blob);
+        mtl.buffer_free(&g.*.glist);
+        mtl.buffer_free(&g.*.par_arena);
+        mtl.buffer_free(&g.*.shad);
+        mtl.buffer_free(&g.*.spar);
+        mtl.buffer_free(&g.*.enc_src);
+        mtl.buffer_free(&g.*.enc_dst);
+        mtl.buffer_free(&g.*.enc_dst4);
+        mtl.buffer_free(&g.*.enc_par);
+        if (mtl.pipeline_ok(&g.*.img_pipe)) { mtl.pipeline_free(&g.*.img_pipe); }
+        if (mtl.pipeline_ok(&g.*.hist_pipe)) { mtl.pipeline_free(&g.*.hist_pipe); }
+        if (mtl.buffer_ok(&g.*.img_blob)) { mtl.buffer_free(&g.*.img_blob); }
+        mtl.device_free_h(g.*.dev.dev, g.*.dev.queue);
+    }
+    _zag_free(g.*.st_frame as *i8);
+    _zag_free(g.*.st_bg as *i8);
+    _zag_free(g.*.st_shad as *i8);
+    _zag_free(g.*.st_out as *i8);
+    _zag_free(g.*.st_par as *i8);
+}
+
+// ── drawing a panel ────────────────────────────────────────────────────────
+//
+// `panel` draws one glass panel with shading and shadow, on the GPU when one is
+// available. The CPU and GPU paths produce the same picture from the same
+// parameters; only the per-pixel evaluation moves.
+
+// Render the panel. Returns 1 if the GPU did the work, 0 if the CPU fallback
+// ran. Either way the framebuffer ends up with the finished panel in it.
+// The call site the UI uses: it passes layout numbers, not a Glass, so the
+// material parameters live in one place (here) instead of drifting between the
+// demo and the toolkit.
+pub fn panel(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+             x: f64, y: f64, w: f64, h: f64,
+             bevel: f64, thickness: f64, blur: f64, warm: f64, radius: f64) i32 {
+    let gl: glass.Glass = glass.glass_default(x, y, w, h);
+    // The outline is a parameter now: a rounded rectangle of `radius` pixels,
+    // or the superellipse when it is 0. A superellipse's corner is relative to
+    // the box, which is why a 508x348 panel used to come out as a blob.
+    gl.radius = radius;
+    gl.expn = 4.5;
+    gl.bevel = bevel;
+    gl.thickness = thickness;
+    gl.blur = blur;
+    gl.tint = m.v3(0.86 + warm * 0.10, 0.94, 1.0 - warm * 0.06);
+    // A UI surface is *polished*: the broad face gloss that sells a thick liquid
+    // slab reads as a grey wash over dark content, and a bright rim reads as a
+    // bezel. Both are a third of the default here, and the lens terms carry the
+    // material instead — which is the difference between glass and a grey sheet
+    // with a lit border.
+    // (W6: the old rim/sheen overrides are gone — the W6 rim is a thin
+    // two-sided specular line, and 0.10 of it was no edge at all.)
+    let used: i32 = panel_fx(g, fb, gl, 0.0, 20.0, 40.0, 0.30, 10.0, 0.22);
+    if (used == 0) {
+        // CPU fallback already painted; nothing else to do.
+        return 0;
+    }
+    return used;
+}
+
+// Draw one glass panel with its shadow, on the GPU when one is available.
+// `amb_a == 0` skips the shadow entirely.
+// Force the GPU material regardless of the size policy. Used by the A/B
+// fixture; the app goes through `panel`, which respects the policy.
+pub fn panel_force_gpu(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                       gl: glass.Glass) i32 {
+    return panel_fx_limit(g, fb, gl, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e12);
+}
+
+pub fn panel_fx(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb, gl: glass.Glass,
+                sdx: f64, sdy: f64, amb_r: f64, amb_a: f64,
+                con_r: f64, con_a: f64) i32 {
+    return panel_fx_limit(g, fb, gl, sdx, sdy, amb_r, amb_a, con_r, con_a, 4000000.0);
+}
+
+// The geometry of a panel render, shared by the CPU path and the GPU executor.
+// Writes bx, by, bgw, bgh, px0, py0, pw, ph into `out`.
+//
+// Eight i32 lanes, stored as four little-endian bytes each (see `lane` below):
+// typed `*i32` element stores use an 8-byte stride on this backend, so writing
+// them as `out[i] = v` wrote past the 32-byte block and corrupted the heap. That
+// was the "corrupt allocator free list" that closed the live window.
+fn panel_layout(gl: glass.Glass, out: @borrows_mut *u8) void {
+    let reach: f64 = glass.snap_reach(gl);
+    let bx: i32 = m.floor_d(gl.x - reach) as i32;
+    let by: i32 = m.floor_d(gl.y - reach) as i32;
+    let bx1: i32 = m.ceil_d(gl.x + gl.w + reach) as i32;
+    let by1: i32 = m.ceil_d(gl.y + gl.h + reach) as i32;
+    let px0: i32 = m.floor_d(gl.x) as i32;
+    let py0: i32 = m.floor_d(gl.y) as i32;
+    lay_put(out, 0, bx);
+    lay_put(out, 1, by);
+    lay_put(out, 2, bx1 - bx);
+    lay_put(out, 3, by1 - by);
+    lay_put(out, 4, px0);
+    lay_put(out, 5, py0);
+    lay_put(out, 6, m.ceil_d(gl.x + gl.w) as i32 - px0);
+    lay_put(out, 7, m.ceil_d(gl.y + gl.h) as i32 - py0);
+}
+
+fn lay_put(b: @borrows_mut *u8, index: i32, v: i32) void {
+    let o: i32 = index * 4;
+    b[o] = (v & 255) as u8;
+    b[o + 1] = ((v >> 8) & 255) as u8;
+    b[o + 2] = ((v >> 16) & 255) as u8;
+    b[o + 3] = ((v >> 24) & 255) as u8;
+}
+
+fn lay_get(b: @borrows *u8, index: i32) i32 {
+    let o: i32 = index * 4;
+    let b0: i32 = b[o] as i32;
+    let b1: i32 = b[o + 1] as i32;
+    let b2: i32 = b[o + 2] as i32;
+    let b3: i32 = b[o + 3] as i32;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+// Upload the backdrop region as three f32 lanes per pixel. Written bytewise
+// because typed element stores use an 8-byte stride on this backend.
+//
+// `blurred` selects which snapshot is copied: 0 for the raw one (the GPU blur
+// will do the blurring), 1 for the buffer `fb_blur` already filled, which is
+// what the CPU material samples.
+fn upload_backdrop(g: @borrows_mut *Gpu, fb: @borrows *hdr.Fb,
+                   bgw: i32, bgh: i32, bx: i32, by: i32, blurred: i32) void {
+    let sb: *u8 = g.*.st_bg;
+    let uy: i32 = 0;
+    while (uy < bgh) {
+        let ux: i32 = 0;
+        while (ux < bgw) {
+            let c: m.V3 = hdr.snap_raw_value(fb, bx + ux, by + uy);
+            if (blurred == 1) { c = hdr.snap_value(fb, bx + ux, by + uy); }
+            let o: i32 = (uy * bgw + ux) * 12;
+            let rx: i32 = gg.f32_bits(c.x);
+            let ry: i32 = gg.f32_bits(c.y);
+            let rz: i32 = gg.f32_bits(c.z);
+            sb[o] = (rx & 255) as u8;
+            sb[o + 1] = ((rx >> 8) & 255) as u8;
+            sb[o + 2] = ((rx >> 16) & 255) as u8;
+            sb[o + 3] = ((rx >> 24) & 255) as u8;
+            sb[o + 4] = (ry & 255) as u8;
+            sb[o + 5] = ((ry >> 8) & 255) as u8;
+            sb[o + 6] = ((ry >> 16) & 255) as u8;
+            sb[o + 7] = ((ry >> 24) & 255) as u8;
+            sb[o + 8] = (rz & 255) as u8;
+            sb[o + 9] = ((rz >> 8) & 255) as u8;
+            sb[o + 10] = ((rz >> 16) & 255) as u8;
+            sb[o + 11] = ((rz >> 24) & 255) as u8;
+            ux = ux + 1;
+        }
+        uy = uy + 1;
+    }
+    mtl.buffer_write_i32(&g.*.raw, sb, bgw * bgh * 3);
+}
+
+// The separable backdrop blur, on the GPU: one horizontal and one vertical
+// Gaussian dispatch (sigma = blur / 2, taps ceil(3 sigma)), with the same edge
+// clamping and the same weight recurrence as render/hdr.syl's `fb_blur`, so the
+// two are interchangeable rather than merely similar.
+//
+// raw -> tmp (horizontal) -> bg (vertical): the finished region is left in
+// `bg`. Returns 1 when it ran; 0 when a dispatch failed and the caller should
+// run the CPU blur instead.
+fn blur_region_on_gpu(g: @borrows_mut *Gpu, bgw: i32, bgh: i32, blur: f64) i32 {
+    if (bgw <= 0 || bgh <= 0) { return 0; }
+    let f: i32 = hdr.blur_factor(blur);
+    if (f > 1) {
+        // Reduced resolution (hdr.syl `fb_blur`): raw -> tmp (box down) ->
+        // bg (H) -> tmp (V) -> bg (bilinear up).
+        let lw: i32 = hdr.blur_low_dim(bgw, f);
+        let lh: i32 = hdr.blur_low_dim(bgh, f);
+        let ls: f64 = hdr.blur_low_sigma(blur, f);
+        let lr: i32 = hdr.blur_low_taps(blur, f);
+        if (blur_disp(g, mtl.buffer_object(&g.*.raw), mtl.buffer_object(&g.*.tmp), lw, lh, 0.0, 2, 0, bgw, bgh, f) == 0) { return 0; }
+        if (blur_disp(g, mtl.buffer_object(&g.*.tmp), mtl.buffer_object(&g.*.bg), lw, lh, ls, 0, lr, 0, 0, 1) == 0) { return 0; }
+        if (blur_disp(g, mtl.buffer_object(&g.*.bg), mtl.buffer_object(&g.*.tmp), lw, lh, ls, 1, lr, 0, 0, 1) == 0) { return 0; }
+        if (blur_disp(g, mtl.buffer_object(&g.*.tmp), mtl.buffer_object(&g.*.bg), bgw, bgh, 0.0, 3, 0, lw, lh, f) == 0) { return 0; }
+        g.*.blur_passes = g.*.blur_passes + 1;
+        return 1;
+    }
+    let sigma: f64 = hdr.blur_sigma(blur);
+    let rad: i32 = hdr.blur_taps(blur);
+    if (blur_disp(g, mtl.buffer_object(&g.*.raw), mtl.buffer_object(&g.*.tmp), bgw, bgh, sigma, 0, rad, 0, 0, 1) == 0) { return 0; }
+    if (blur_disp(g, mtl.buffer_object(&g.*.tmp), mtl.buffer_object(&g.*.bg), bgw, bgh, sigma, 1, rad, 0, 0, 1) == 0) { return 0; }
+    g.*.blur_passes = g.*.blur_passes + 1;
+    return 1;
+}
+
+// One synchronous blur-kernel dispatch over a (w x h) output grid.
+fn blur_disp(g: @borrows_mut *Gpu, src: i64, dst: i64, w: i32, h: i32,
+             sigma: f64, dir: i32, rad: i32, sw: i32, sh: i32, f: i32) i32 {
+    let bpar: *u8 = g.*.st_shad;
+    gg.blur_params_full(bpar, w, h, sigma, dir, rad, sw, sh, f);
+    mtl.buffer_write_i32(&g.*.bpar, bpar, 8);
+    let rc: i32 = mtl.dispatch_tiled(g.*.dev.queue, g.*.blur_pipe.obj,
+                                     src, dst,
+                                     mtl.buffer_object(&g.*.bpar), 0, 3,
+                                     (w + 7) / 8, (h + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    return 1;
+}
+
+// Whether the GPU blur should be attempted: the opt-in switch, a radius worth
+// blurring, and a region the allocated buffers can hold.
+fn want_gpu_blur(g: @borrows *Gpu, bgw: i32, bgh: i32, gl: glass.Glass) bool {
+    if (gpu_blur_enabled() == 0) { return false; }
+    if (gl.blur <= 0.01) { return false; }
+    return bgw * bgh <= g.*.bg_px;
+}
+
+// Blur one frame region on the GPU, straight from the framebuffer, with no panel
+// drawn. Uploads the raw snapshot of [x0,y0)-[x1,y1), runs the same two-axis
+// passes the panel path runs, and leaves the result in `bg`.
+//
+// This exists so the blur can be checked on its own: through a panel the CPU
+// blur is a silent fallback, so a broken GPU dispatch still looks like a pass.
+// Returns the region width and height as two little-endian 32-bit words at
+// `dims` (offset 0 and 4), and 1 when the blur ran.
+pub fn blur_probe(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                  x0: i32, y0: i32, x1: i32, y1: i32, sigma: f64,
+                  dims: @borrows_mut *u8) i32 {
+    // Dimensions go out as little-endian bytes: a typed store uses an 8-byte
+    // stride on this backend, so an *i32 write here corrupts the caller's buffer.
+    put32(dims, 0, 0);
+    put32(dims, 4, 0);
+    if (g.*.backend != backend_metal()) { return 0; }
+    let reach: i32 = 2;
+    hdr.fb_snap(fb, x0 - reach, y0 - reach, x1 + reach, y1 + reach);
+    let bx: i32 = x0 - reach;
+    let by: i32 = y0 - reach;
+    let bw: i32 = (x1 - x0) + reach * 2;
+    let bh: i32 = (y1 - y0) + reach * 2;
+    if (bw <= 0 || bh <= 0) { return 0; }
+    if (bw * bh > g.*.bg_px) { return 0; }
+    put32(dims, 0, bw);
+    put32(dims, 4, bh);
+    upload_backdrop(g, fb, bw, bh, bx, by, 0);
+    return blur_region_on_gpu(g, bw, bh, sigma);
+}
+
+fn put32(dst: @borrows_mut *u8, off: i32, v: i32) void {
+    dst[off] = (v & 255) as u8;
+    dst[off + 1] = ((v >> 8) & 255) as u8;
+    dst[off + 2] = ((v >> 16) & 255) as u8;
+    dst[off + 3] = ((v >> 24) & 255) as u8;
+}
+
+// Run the GPU shadow for one shape into `fb`, with no panel and no backdrop, so
+// a fixture can compare it against `glass.shadow` pixel for pixel. Returns 1
+// when the GPU did it, 0 when it fell back.
+pub fn shadow_probe(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb, gl: glass.Glass,
+                    dx: f64, dy: f64, amb_r: f64, amb_a: f64,
+                    con_r: f64, con_a: f64) i32 {
+    if (g.*.backend != backend_metal()) { return 0; }
+    let before: i32 = g.*.shadow_runs;
+    let _s: i32 = shadow_pass(g, fb, gl, dx, dy, amb_r, amb_a, con_r, con_a);
+    if (g.*.shadow_runs == before) { return 0; }
+    return 1;
+}
+
+// Run the GPU content scrim (the shadow kernel with its mask off) for one box
+// into `fb`, to compare against `glass.legible_scrim`. Points in (fb scale).
+// Returns 1 when the GPU did it, 0 when it fell back.
+pub fn scrim_probe(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb, x: f64, y: f64, w: f64, h: f64,
+                   r: f64, feather: f64, strength: f64) i32 {
+    if (g.*.backend != backend_metal()) { return 0; }
+    let s: f64 = hdr.fb_scale(fb);
+    let gl: glass.Glass = glass.glass_scale(glass.scrim_glass(x, y, w, h, r), s);
+    let before: i32 = g.*.shadow_runs;
+    let _s: i32 = shadow_pass_k(g, fb, gl, 0.0, 0.0, feather * s, strength, s, 0.0, 1);
+    if (g.*.shadow_runs == before) { return 0; }
+    return 1;
+}
+
+// Copy the region `blur_probe` left in `bg` out to `dst`, three f32 lanes per
+// pixel, so a fixture can compare it against the CPU blur.
+pub fn blur_read(g: @borrows *Gpu, dst: @borrows_mut *u8, px: i32) void {
+    mtl.buffer_read_i32(&g.*.bg, dst, px * 3);
+}
+
+pub fn panel_fx_limit(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb, glp: glass.Glass,
+                sdxp: f64, sdyp: f64, amb_rp: f64, amb_a: f64,
+                con_rp: f64, con_a: f64, gpu_area_limit: f64) i32 {
+    // Recording target: the whole panel — snapshot, shadow, blur, material,
+    // composite — becomes one command the GPU executor runs. The output is the
+    // same picture; only the site of the per-pixel work moves.
+    if (hdr.fb_recording(fb)) {
+        cmds.glass_cmd(fb, glp, 1, sdxp, sdyp, amb_rp, amb_a, con_rp, con_a);
+        return 1;
+    }
+    let area: f64 = glp.w * glp.h;
+    if (area > gpu_area_limit) {
+        if (amb_a > 0.0) { glass.shadow(glp, fb, sdxp, sdyp, amb_rp, amb_a, con_rp, con_a); }
+        glass.paint(glp, fb);
+        return 0;
+    }
+    if (g.*.backend != backend_metal()) {
+        if (amb_a > 0.0) { glass.shadow(glp, fb, sdxp, sdyp, amb_rp, amb_a, con_rp, con_a); }
+        glass.paint(glp, fb);
+        return 0;
+    }
+    // The caller's Glass and shadow numbers are in points (as for glass_cmd);
+    // from here on the GPU works in device pixels (hdr.fb_scale).
+    let fsc: f64 = hdr.fb_scale(fb);
+    let gl: glass.Glass = glass.glass_scale(glp, fsc);
+    let sdx: f64 = sdxp * fsc;
+    let sdy: f64 = sdyp * fsc;
+    let amb_r: f64 = amb_rp * fsc;
+    let con_r: f64 = con_rp * fsc;
+    // NOTE: the shadow is drawn *after* the backdrop snapshot below, never
+    // before. A shadow painted under the glass would land in the backdrop the
+    // material samples, and the panel would refract its own shadow — a smoked
+    // centre, exactly as it looks if these two steps are swapped.
+    let shadow_pending: i32 = 1;
+
+    // Snapshot the panel plus its refraction reach, blur it, and upload only that
+    // region. The material re-bases samples with `bx`/`by`, and the buffer bound
+    // to `backdrop` is the one the upload wrote (`raw`).
+    // One layout function for both paths: the GPU copy of a panel has to be
+    // geometrically identical to the CPU one or the two pictures drift.
+    let lay: *u8 = _zag_malloc(32) as *u8;
+    panel_layout(gl, lay);
+    let bx: i32 = lay_get(lay, 0);
+    let by: i32 = lay_get(lay, 1);
+    let bgw: i32 = lay_get(lay, 2);
+    let bgh: i32 = lay_get(lay, 3);
+    let px0: i32 = lay_get(lay, 4);
+    let py0: i32 = lay_get(lay, 5);
+    let pw: i32 = lay_get(lay, 6);
+    let ph: i32 = lay_get(lay, 7);
+    _zag_free(lay as *i8);
+    if (pw <= 0 || ph <= 0) { return 0; }
+    if (bgw <= 0 || bgh <= 0) { return 0; }
+    let bx1: i32 = bx + bgw;
+    let by1: i32 = by + bgh;
+    if (bgw * bgh > g.*.bg_px) {
+        // Bigger than the configured capacity: the CPU path still works.
+        glass.paint_px(gl, fb);
+        return 0;
+    }
+
+    hdr.fb_snap(fb, bx, by, bx1, by1);
+    if (shadow_pending == 1) {
+        let _s: i32 = shadow_pass(g, fb, gl, sdx, sdy, amb_r, amb_a, con_r, con_a);
+    }
+    // Blur. Two paths, and which one ran decides what gets uploaded:
+    //   GPU blur — upload the *unblurred* snapshot and let the kernel blur it.
+    //   CPU blur — upload the *blurred* buffer, which is what the CPU material
+    //              samples, so the two materials see identical input.
+    // The GPU path falls back to the CPU one if a dispatch fails, which is why
+    // the upload happens after the decision rather than before it.
+    let have_gpu_blur: bool = want_gpu_blur(g, bgw, bgh, gl);
+    let gpu_blur_ok: i32 = 0;
+    if (have_gpu_blur) {
+        upload_backdrop(g, fb, bgw, bgh, bx, by, 0);
+        gpu_blur_ok = blur_region_on_gpu(g, bgw, bgh, gl.blur);
+    }
+    if (gpu_blur_ok == 0) {
+        // Always run the CPU pass, even with a zero radius: `snap_get` reads the
+        // blur buffer, so a no-blur panel still has to have it filled.
+        hdr.fb_blur(fb, gl.blur);
+        upload_backdrop(g, fb, bgw, bgh, bx, by, 1);
+    }
+
+    // GPU blur wrote `bg`; the CPU blur left the backdrop in the upload in `raw`.
+    let sample_buf: mtl.Buffer = g.*.raw;
+    if (gpu_blur_ok != 0) { sample_buf = g.*.bg; }
+
+    gg.params_fill(g.*.st_par, bgw, bgh, px0, py0, pw, ph, bx, by,
+                   gl.x + gl.w * 0.5, gl.y + gl.h * 0.5, gl.w * 0.5, gl.h * 0.5, gl);
+    mtl.buffer_write_i32(&g.*.par, g.*.st_par, gg.params_lanes());
+    // One thread per group, over the panel's pixel grid.
+    //
+    // An 8x8 tiled dispatch was blamed for an earlier all-columns-alike panel
+    // and re-tested when the blur moved here: it is correct now (the defect was
+    // the grid index, not the tiling) but it measured the same wall-clock time,
+    // because the cost of this panel is the upload, the readback and the
+    // composite, not the dispatch. The simpler mapping stays.
+    let tg: i32 = 1;
+    let gx2: i32 = pw;
+    let gy2: i32 = ph;
+    let rc: i32 = mtl.dispatch_tiled(g.*.dev.queue, g.*.pipe.obj,
+                                     mtl.buffer_object(&sample_buf), mtl.buffer_object(&g.*.out),
+                                     mtl.buffer_object(&g.*.par), 0, 3, gx2, gy2, tg, tg);
+    if (rc != 0) {
+        glass.paint_px(gl, fb);
+        return 0;
+    }
+    mtl.buffer_read_i32(&g.*.out, g.*.st_out, pw * ph * 4);
+
+    // Composite the result into the framebuffer. The kernel returns LINEAR
+    // light (it deliberately does not tone map), and the framebuffer is linear
+    // light by contract, so the values go straight in.
+    let so: *u8 = g.*.st_out;
+    let yy: i32 = 0;
+    while (yy < ph) {
+        let xx: i32 = 0;
+        while (xx < pw) {
+            let i: i32 = yy * pw + xx;
+            let b3: i32 = i * 16;
+            let a0: i32 = (so[b3] as i32) | ((so[b3 + 1] as i32) << 8) |
+                          ((so[b3 + 2] as i32) << 16) | ((so[b3 + 3] as i32) << 24);
+            let a1: i32 = (so[b3 + 4] as i32) | ((so[b3 + 5] as i32) << 8) |
+                          ((so[b3 + 6] as i32) << 16) | ((so[b3 + 7] as i32) << 24);
+            let a2: i32 = (so[b3 + 8] as i32) | ((so[b3 + 9] as i32) << 8) |
+                          ((so[b3 + 10] as i32) << 16) | ((so[b3 + 11] as i32) << 24);
+            let a3: i32 = (so[b3 + 12] as i32) | ((so[b3 + 13] as i32) << 8) |
+                          ((so[b3 + 14] as i32) << 16) | ((so[b3 + 15] as i32) << 24);
+            let cov: f64 = gg.from_f32_bits(a3);
+            if (cov > 0.002) {
+                let r: f64 = gg.from_f32_bits(a0);
+                let gg2: f64 = gg.from_f32_bits(a1);
+                let b: f64 = gg.from_f32_bits(a2);
+                // Already linear, so no decode here and no tone map to undo.
+                hdr.fb_blend(fb, px0 + xx, py0 + yy, m.v3(r, gg2, b), cov);
+            }
+            xx = xx + 1;
+        }
+        yy = yy + 1;
+    }
+    g.*.panels = g.*.panels + 1;
+    return 1;
+}
+
+// ── content scrim (legibility without tint) ───────────────────────────────
+//
+// The one call the component layer makes before drawing text on clear glass:
+// a feathered, low-alpha shade under the run's box (render/glass.syl
+// `legible_scrim`). Recording, it becomes a shadow command with the scrim
+// flag (the GPU shadow kernel without its mask); otherwise it draws on the CPU.
+// Points in, like every other draw call.
+pub fn legible_scrim(fb: @borrows_mut *hdr.Fb, x: f64, y: f64, w: f64, h: f64,
+                     r: f64, feather: f64, strength: f64) void {
+    if (strength <= 0.0) { return; }
+    if (hdr.fb_recording(fb)) {
+        cmds.scrim_cmd(fb, x, y, w, h, r, feather, strength);
+        return;
+    }
+    glass.legible_scrim(fb, x, y, w, h, r, feather, strength);
+}
+
+// ── shadow pass ────────────────────────────────────────────────────────────
+//
+// One dispatch, one f32 alpha per pixel of the shadow's box, blended on the way
+// back. Falls back to the CPU shadow if anything is unavailable, so a panel
+// always has its shadow.
+fn shadow_pass(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb, gl: glass.Glass,
+               sdx: f64, sdy: f64, amb_r: f64, amb_a: f64,
+               con_r: f64, con_a: f64) i32 {
+    return shadow_pass_k(g, fb, gl, sdx, sdy, amb_r, amb_a, con_r, con_a, 0);
+}
+
+fn shadow_pass_k(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb, gl: glass.Glass,
+               sdx: f64, sdy: f64, amb_r: f64, amb_a: f64,
+               con_r: f64, con_a: f64, scrim: i32) i32 {
+    if (amb_a <= 0.0) { return 1; }
+    let bx: i32 = glass.shadow_x0(gl, sdx, amb_r, con_r);
+    let by: i32 = glass.shadow_y0(gl, sdy, amb_r, con_r);
+    let bw: i32 = glass.shadow_x1(gl, sdx, amb_r, con_r) - bx;
+    let bh: i32 = glass.shadow_y1(gl, sdy, amb_r, con_r) - by;
+    if (bw <= 0 || bh <= 0) { return 1; }
+    if (bw * bh > g.*.shad_px) {
+        glass.shadow_px_k(gl, fb, sdx, sdy, amb_r, amb_a, con_r, con_a, scrim);
+        return 1;
+    }
+    let sp: *u8 = _zag_malloc(al.round8(32 * 4)) as *u8;
+    gg.shadow_params_fill(sp, bx, by, bw, bh, gl, sdx, sdy, amb_r, amb_a, con_r, con_a, scrim);
+    mtl.buffer_write_i32(&g.*.spar, sp, gg.shadow_lanes());
+    _zag_free(sp as *i8);
+    // One thread per group: the shadow's grid is its pixel grid, the same mapping
+    // the material uses. Both bind their parameter block explicitly; this one
+    // used to bind only buffer 0, so the kernel read whatever was in buffer 1.
+    let rc: i32 = mtl.dispatch_tiled(g.*.dev.queue, g.*.shadow_pipe.obj,
+                                     mtl.buffer_object(&g.*.shad),
+                                     mtl.buffer_object(&g.*.spar), 0, 0,
+                                     2, bw, bh, 1, 1);
+    if (rc == 0) { g.*.shadow_runs = g.*.shadow_runs + 1; }
+    if (rc != 0) {
+        glass.shadow_px_k(gl, fb, sdx, sdy, amb_r, amb_a, con_r, con_a, scrim);
+        return 1;
+    }
+    mtl.buffer_read_i32(&g.*.shad, g.*.st_shad, bw * bh);
+    let sa: *u8 = g.*.st_shad;
+    let y: i32 = 0;
+    while (y < bh) {
+        let x: i32 = 0;
+        while (x < bw) {
+            let i: i32 = (y * bw + x) * 4;
+            let bits: i32 = (sa[i] as i32) | ((sa[i + 1] as i32) << 8) |
+                            ((sa[i + 2] as i32) << 16) | ((sa[i + 3] as i32) << 24);
+            let a: f64 = gg.from_f32_bits(bits);
+            if (a > 0.002) {
+                hdr.fb_blend(fb, bx + x, by + y, m.v3(0.0, 0.0, 0.0), a);
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return 1;
+}
+
+// ── frame encode ───────────────────────────────────────────────────────────
+//
+// Tone map and sRGB-encode the whole framebuffer on the GPU. The host side is a
+// straight word copy of the f64 pixel region up and an RGB8 download back, so the
+// only CPU cost left is the copy itself.
+//
+// Returns 1 when the GPU did it, 0 when the caller must fall back to
+// `hdr.fb_to_rgb8_lut`.
+pub fn encode_frame(g: @borrows_mut *Gpu, fb: @borrows *hdr.Fb,
+                    rgb_out: @borrows_mut *u8) i32 {
+    if (g.*.backend != backend_metal() || g.*.encode_pipe.obj == null as *u8) { return 0; }
+    let n: i32 = fb.*.w * fb.*.h;
+    if (n > g.*.enc_px) { return 0; }
+    // Three f64 lanes per pixel. The framebuffer's pixel region starts at
+    // off_px (always 0), so the block is contiguous.
+    let src_bytes: i32 = n * 24;
+    if (src_bytes > g.*.enc_src.len) { return 0; }
+    let src: *u8 = fb.*.mem as *u8;
+    // Straight into the shared buffer: `enc_src` is sized for a whole frame, so
+    // there is no staging copy between the framebuffer and the GPU.
+    let dst_src: *u8 = g.*.enc_src.data;
+    _copy_bytes(dst_src, src, src_bytes);
+
+    let ep: *u8 = g.*.st_shad;
+    gg.encode_params_fill(ep, fb.*.w, fb.*.h);
+    mtl.buffer_write_i32(&g.*.enc_par, ep, 2);
+
+    // One thread per group, for the reason in `panel_fx_limit`. The buffer
+    // count stays at 3: the kernel takes the parameter block at index 2.
+    let r: i32 = mtl.dispatch_tiled(g.*.dev.queue, g.*.encode_pipe.obj,
+                                    mtl.buffer_object(&g.*.enc_src),
+                                    mtl.buffer_object(&g.*.enc_dst),
+                                    mtl.buffer_object(&g.*.enc_par), 0, 3,
+                                    fb.*.w, fb.*.h, 1, 1);
+    if (r != 0) { return 0; }
+    // The kernel writes RGB8 straight into the shared buffer, so the download is
+    // one copy into the caller's triples — no per-pixel unpack.
+    let out: *u8 = g.*.enc_dst.data;
+    _copy_bytes(rgb_out, out, n * 3);
+    return 1;
+}
+
+fn _copy_bytes(dst: @borrows_mut *u8, src: @borrows *u8, n: i32) void {
+    let words: i32 = n / 8;
+    let d8: *f64 = dst as *f64;
+    let s8: *f64 = src as *f64;
+    let i: i32 = 0;
+    while (i < words) { d8[i] = s8[i]; i = i + 1; }
+    let j: i32 = words * 8;
+    while (j < n) { dst[j] = src[j]; j = j + 1; }
+}
+
+// ── the GPU-resident frame ─────────────────────────────────────────────────
+//
+// Everything above draws into the host framebuffer. Everything below draws into
+// a linear f32 framebuffer that lives in a Metal buffer and never comes back:
+// the host records commands (render/cmds.syl), this executes them, and only the
+// encoded RGB8 leaves. That removes the per-panel upload/readback/composite, the
+// whole-frame upload before encoding, and every per-pixel loop for fills and
+// text.
+//
+// Paint order is command order, and the material still snapshots the framebuffer
+// before it draws, so a panel refracts what was behind it — including earlier
+// panels — exactly as on the CPU.
+//
+// A frame is one dispatch *session*: every dispatch is encoded into a single
+// command buffer and the host waits once. That is what makes a couple of hundred
+// dispatches affordable, and it is also why each dispatch needs its own
+// parameter slot — nothing runs until the end, so a shared block would hold only
+// the last write.
+
+pub fn fbg_ready(g: @borrows *Gpu) bool { return g.*.frame_w > 0 && g.*.frame_h > 0; }
+pub fn fbg_width(g: @borrows *Gpu) i32 { return g.*.frame_w; }
+pub fn fbg_height(g: @borrows *Gpu) i32 { return g.*.frame_h; }
+
+// Set the frame size. Must be called before anything is recorded against it.
+pub fn fbg_begin(g: @borrows_mut *Gpu, w: i32, h: i32) i32 {
+    if (!is_gpu(g)) { return 0; }
+    if (w <= 0 || h <= 0) { return 0; }
+    if (w * h > g.*.frame_px) { return 0; }
+    g.*.frame_w = w;
+    g.*.frame_h = h;
+    return 1;
+}
+
+// Bake the background: the host framebuffer becomes the GPU's frame-zero image.
+// Conversion is the exact bit path (see gpu_glass.f32_bits) and the copy is one
+// word loop, so this costs a handful of milliseconds once at startup.
+pub fn fbg_upload(g: @borrows_mut *Gpu, fb: @borrows *hdr.Fb) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    if (fb.*.w != g.*.frame_w || fb.*.h != g.*.frame_h) { return 0; }
+    let n: i32 = g.*.frame_w * g.*.frame_h;
+    let st: *u8 = g.*.st_frame;
+    let d64: *f64 = fb.*.mem as *f64;
+    let i: i32 = 0;
+    while (i < n) {
+        let o: i32 = fb.*.off_px + i * 3;
+        let b: i32 = i * 12;
+        let rx: i32 = gg.f32_bits(d64[o]);
+        let ry: i32 = gg.f32_bits(d64[o + 1]);
+        let rz: i32 = gg.f32_bits(d64[o + 2]);
+        st[b] = (rx & 255) as u8;
+        st[b + 1] = ((rx >> 8) & 255) as u8;
+        st[b + 2] = ((rx >> 16) & 255) as u8;
+        st[b + 3] = ((rx >> 24) & 255) as u8;
+        st[b + 4] = (ry & 255) as u8;
+        st[b + 5] = ((ry >> 8) & 255) as u8;
+        st[b + 6] = ((ry >> 16) & 255) as u8;
+        st[b + 7] = ((ry >> 24) & 255) as u8;
+        st[b + 8] = (rz & 255) as u8;
+        st[b + 9] = ((rz >> 8) & 255) as u8;
+        st[b + 10] = ((rz >> 16) & 255) as u8;
+        st[b + 11] = ((rz >> 24) & 255) as u8;
+        i = i + 1;
+    }
+    mtl.buffer_write_bytes(&g.*.bg_g, st, n * 12);
+    return 1;
+}
+
+// Zero the GPU framebuffer. Metal does not promise a new buffer is zeroed, and a
+// bake has to start from the same empty image the CPU reference starts from.
+pub fn fbg_clear(g: @borrows_mut *Gpu) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    // A single dispatch binds its parameter block at offset 0 — the arena offset
+    // only exists inside a session — so the slot is reset rather than appended.
+    par_reset(g);
+    let gp: *u8 = g.*.st_par;
+    gg.geo_params(gp, g.*.frame_w, g.*.frame_h);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, gp, 8);
+    let rc: i32 = mtl.dispatch_tiled(g.*.dev.queue, g.*.clear_pipe.obj,
+                                     mtl.buffer_object(&g.*.fbg), 0,
+                                     mtl.buffer_object(&g.*.par_arena), 0, 2,
+                                     (g.*.frame_w + 7) / 8, (g.*.frame_h + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    return 1;
+}
+
+// Bake the background on the GPU: resolve the recorded list into the framebuffer
+// and make that image the one every frame starts from. This is the last thing
+// that used to rasterize on the host — the wallpaper's rings, bands and grain
+// and the window chrome, drawn once at startup and uploaded.
+//
+// Returns 1 when the GPU did it; 0 means the caller should bake on the CPU and
+// use `fbg_upload` instead.
+pub fn fbg_bake(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    if (cmds.count(fb) <= 0) { return 0; }
+    if (fbg_clear(g) == 0) { return 0; }
+    if (fbg_resolve(g, fb) <= 0) { return 0; }
+    // The frame's starting image is a straight copy of the finished bake. Offset
+    // 0 for the reason in `fbg_clear`: outside a session there is no offset.
+    par_reset(g);
+    let gp: *u8 = g.*.st_par;
+    gg.geo_params(gp, g.*.frame_w, g.*.frame_h);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, gp, 8);
+    let rc: i32 = mtl.dispatch_tiled(g.*.dev.queue, g.*.copy_pipe.obj,
+                                     mtl.buffer_object(&g.*.fbg),
+                                     mtl.buffer_object(&g.*.bg_g),
+                                     mtl.buffer_object(&g.*.par_arena), 0, 3,
+                                     (g.*.frame_w + 7) / 8, (g.*.frame_h + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    g.*.bakes = g.*.bakes + 1;
+    return 1;
+}
+
+// Upload one text atlas into its slot of the shared blob.
+pub fn atlas_upload(g: @borrows_mut *Gpu, slot: i32, data: *u8) i32 {
+    if (!is_gpu(g) || slot < 0 || slot > 15 || data == null as *u8) { return 0; }
+    let bytes: i32 = 1024 * 640;
+    let dst: *u8 = g.*.atlas_blob.data;
+    let base: *u8 = dst + slot * bytes;
+    let i: i32 = 0;
+    while (i < bytes) {
+        base[i] = data[i];
+        i = i + 1;
+    }
+    return 1;
+}
+
+// ── parameter slots ────────────────────────────────────────────────────────
+
+// A slot must hold the largest parameter block: the material's is 35 f32 lanes
+// (140 bytes), so 128 was too small and a material block bled into the next
+// command's slot.
+fn par_slot_bytes() i32 { return 256; }
+
+fn par_reset(g: @borrows_mut *Gpu) void {
+    g.*.par_cursor = 0;
+}
+
+fn par_slot(g: @borrows_mut *Gpu) i32 {
+    let off: i32 = g.*.par_cursor;
+    g.*.par_cursor = off + par_slot_bytes();
+    return off;
+}
+
+fn par_put(g: @borrows_mut *Gpu, off: i32, src: @borrows *u8, n: i32) void {
+    mtl.buffer_write_bytes_at(&g.*.par_arena, off, src, n);
+}
+
+// Pack the used part of the glyph list (f64 host → f32 GPU) and upload it.
+fn upload_glyphs(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb) void {
+    let n: i32 = cmds.glyph_count(fb);
+    if (n <= 0) { return; }
+    if (n > cmds.max_glyphs()) { n = cmds.max_glyphs(); }
+    let st: *u8 = g.*.st_frame;
+    let i: i32 = 0;
+    while (i < n) {
+        let k: i32 = 0;
+        while (k < 8) {
+            let v: i32 = gg.f32_bits(cmds.glyph_lane(fb, i, k));
+            let o: i32 = (i * 8 + k) * 4;
+            st[o] = (v & 255) as u8;
+            st[o + 1] = ((v >> 8) & 255) as u8;
+            st[o + 2] = ((v >> 16) & 255) as u8;
+            st[o + 3] = ((v >> 24) & 255) as u8;
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    mtl.buffer_write_bytes(&g.*.glist, st, n * 32);
+}
+
+// ── frame-path passes ──────────────────────────────────────────────────────
+
+// The backdrop Gaussian: raw -> tmp (horizontal) -> bg (vertical). A large
+// blur runs at reduced resolution (render/hdr.syl `fb_blur`): raw -> tmp (box
+// down) -> bg (H) -> tmp (V) -> bg (bilinear up). Either way the finished,
+// full-resolution backdrop is in `bg`.
+fn sess_blur(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+             bgw: i32, bgh: i32, blur: f64) i32 {
+    if (bgw <= 0 || bgh <= 0) { return 1; }
+    let f: i32 = hdr.blur_factor(blur);
+    if (f > 1) {
+        let lw: i32 = hdr.blur_low_dim(bgw, f);
+        let lh: i32 = hdr.blur_low_dim(bgh, f);
+        let ls: f64 = hdr.blur_low_sigma(blur, f);
+        let lr: i32 = hdr.blur_low_taps(blur, f);
+        if (sess_blur_disp(sess, g, mtl.buffer_object(&g.*.raw), mtl.buffer_object(&g.*.tmp), lw, lh, 0.0, 2, 0, bgw, bgh, f) == 0) { return 0; }
+        if (sess_blur_disp(sess, g, mtl.buffer_object(&g.*.tmp), mtl.buffer_object(&g.*.bg), lw, lh, ls, 0, lr, 0, 0, 1) == 0) { return 0; }
+        if (sess_blur_disp(sess, g, mtl.buffer_object(&g.*.bg), mtl.buffer_object(&g.*.tmp), lw, lh, ls, 1, lr, 0, 0, 1) == 0) { return 0; }
+        if (sess_blur_disp(sess, g, mtl.buffer_object(&g.*.tmp), mtl.buffer_object(&g.*.bg), bgw, bgh, 0.0, 3, 0, lw, lh, f) == 0) { return 0; }
+        return 1;
+    }
+    let sigma: f64 = hdr.blur_sigma(blur);
+    let rad: i32 = hdr.blur_taps(blur);
+    if (sess_blur_disp(sess, g, mtl.buffer_object(&g.*.raw), mtl.buffer_object(&g.*.tmp), bgw, bgh, sigma, 0, rad, 0, 0, 1) == 0) { return 0; }
+    if (sess_blur_disp(sess, g, mtl.buffer_object(&g.*.tmp), mtl.buffer_object(&g.*.bg), bgw, bgh, sigma, 1, rad, 0, 0, 1) == 0) { return 0; }
+    return 1;
+}
+
+fn sess_blur_disp(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+                  src: i64, dst: i64, w: i32, h: i32,
+                  sigma: f64, dir: i32, rad: i32, sw: i32, sh: i32, f: i32) i32 {
+    let bpar: *u8 = g.*.st_shad;
+    gg.blur_params_full(bpar, w, h, sigma, dir, rad, sw, sh, f);
+    let o: i32 = par_slot(g);
+    par_put(g, o, bpar, gg.blur_params_bytes());
+    let rc: i32 = mtl.session_dispatch_off(sess, g.*.blur_pipe.obj,
+                                           src, 0, dst, 0,
+                                           mtl.buffer_object(&g.*.par_arena), o,
+                                           0, 0, 3,
+                                           (w + 7) / 8, (h + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    return 1;
+}
+
+// The shadow kernel for one shape, then its alpha blended into the framebuffer.
+fn sess_shadow(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+               gl: glass.Glass, dx: f64, dy: f64, amb_r: f64, amb_a: f64,
+               con_r: f64, con_a: f64, scrim: i32) i32 {
+    if (amb_a <= 0.0) { return 1; }
+    let fx0: i32 = glass.shadow_x0(gl, dx, amb_r, con_r);
+    let fy0: i32 = glass.shadow_y0(gl, dy, amb_r, con_r);
+    let fx1: i32 = glass.shadow_x1(gl, dx, amb_r, con_r);
+    let fy1: i32 = glass.shadow_y1(gl, dy, amb_r, con_r);
+    // Clamp the box to the frame. The CPU shadow blends through a bounds check,
+    // so pixels outside the framebuffer are discarded there and here alike — and
+    // a clamped box is what bounds the alpha buffer: the card's shadow is wider
+    // than the window it sits in, and an unclamped box made the bake fall back.
+    let bx: i32 = if_clamp(fx0, 0, g.*.frame_w);
+    let by: i32 = if_clamp(fy0, 0, g.*.frame_h);
+    let bw: i32 = if_clamp(fx1, 0, g.*.frame_w) - bx;
+    let bh: i32 = if_clamp(fy1, 0, g.*.frame_h) - by;
+    if (bw <= 0 || bh <= 0) { return 1; }
+    if (bw * bh > g.*.shad_px) { return 0; }
+    let sp: *u8 = g.*.st_shad;
+    gg.shadow_params_fill(sp, bx, by, bw, bh, gl, dx, dy, amb_r, amb_a, con_r, con_a, scrim);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, sp, gg.shadow_lanes() * 4);
+    let rc: i32 = mtl.session_dispatch_off(sess, g.*.shadow_pipe.obj,
+                                           mtl.buffer_object(&g.*.shad), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o1,
+                                           0, 0, 0, 0, 2,
+                                           (bw + 7) / 8, (bh + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    gg.alpha_blend_params(sp, bx, by, bw, bh, g.*.frame_w, g.*.frame_h,
+                          g.*.clip_x0, g.*.clip_y0, g.*.clip_x1, g.*.clip_y1);
+    let o2: i32 = par_slot(g);
+    par_put(g, o2, sp, 40);
+    let rc2: i32 = mtl.session_dispatch_off(sess, g.*.alpha_pipe.obj,
+                                            mtl.buffer_object(&g.*.shad), 0,
+                                            mtl.buffer_object(&g.*.fbg), 0,
+                                            mtl.buffer_object(&g.*.par_arena), o2,
+                                            0, 0, 3,
+                                            (bw + 7) / 8, (bh + 7) / 8, 8, 8);
+    if (rc2 != 0) { return 0; }
+    g.*.shadow_runs = g.*.shadow_runs + 1;
+    return 1;
+}
+
+// A glass panel: snapshot, shadow, blur, material, composite.
+fn sess_glass(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+              gl: glass.Glass, shadow_on: i32,
+              dx: f64, dy: f64, amb_r: f64, amb_a: f64,
+              con_r: f64, con_a: f64) i32 {
+    let lay: *u8 = _zag_malloc(32) as *u8;
+    panel_layout(gl, lay);
+    let bx: i32 = lay_get(lay, 0);
+    let by: i32 = lay_get(lay, 1);
+    let bgw: i32 = lay_get(lay, 2);
+    let bgh: i32 = lay_get(lay, 3);
+    let px0: i32 = lay_get(lay, 4);
+    let py0: i32 = lay_get(lay, 5);
+    let pw: i32 = lay_get(lay, 6);
+    let ph: i32 = lay_get(lay, 7);
+    _zag_free(lay as *i8);
+    if (pw <= 0 || ph <= 0) { return 1; }
+    if (bgw <= 0 || bgh <= 0) { return 1; }
+    if (bgw * bgh > g.*.bg_px) { return 0; }
+    if (pw * ph > g.*.out_px) { return 0; }
+
+    // 1. The backdrop, before the shadow lands in the framebuffer.
+    let sp: *u8 = g.*.st_frame;
+    gg.snap_params(sp, bx, by, bgw, bgh, g.*.frame_w);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, sp, 20);
+    let rs: i32 = mtl.session_dispatch_off(sess, g.*.snap_pipe.obj,
+                                           mtl.buffer_object(&g.*.fbg), 0,
+                                           mtl.buffer_object(&g.*.raw), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o1,
+                                           0, 0, 3,
+                                           (bgw + 7) / 8, (bgh + 7) / 8, 8, 8);
+    if (rs != 0) { return 0; }
+
+    // 2. The shadow, into the framebuffer.
+    if (shadow_on != 0) {
+        if (sess_shadow(sess, g, gl, dx, dy, amb_r, amb_a, con_r, con_a, 0) == 0) { return 0; }
+    }
+
+    // 3. The blur, on the backdrop.
+    if (gl.blur > 0.01 && (g.*.dbg_skip & 16) == 0) {
+        if (sess_blur(sess, g, bgw, bgh, gl.blur) == 0) { return 0; }
+    }
+    let backdrop: mtl.Buffer = g.*.raw;
+    if (gl.blur > 0.01 && (g.*.dbg_skip & 16) == 0) { backdrop = g.*.bg; }
+
+    // 4. The material.
+    let pp: *u8 = g.*.st_par;
+    gg.params_fill(pp, bgw, bgh, px0, py0, pw, ph, bx, by,
+                   gl.x + gl.w * 0.5, gl.y + gl.h * 0.5,
+                   gl.w * 0.5, gl.h * 0.5, gl);
+    let o2: i32 = par_slot(g);
+    par_put(g, o2, pp, gg.params_lanes() * 4);
+    if ((g.*.dbg_skip & 32) != 0) { g.*.panels = g.*.panels + 1; return 1; }
+    let rm: i32 = mtl.session_dispatch_off(sess, g.*.pipe.obj,
+                                           mtl.buffer_object(&backdrop), 0,
+                                           mtl.buffer_object(&g.*.out), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o2,
+                                           0, 0, 3,
+                                           (pw + 7) / 8, (ph + 7) / 8, 8, 8);
+    if (rm != 0) { return 0; }
+
+    // 5. Composite into the framebuffer.
+    let cpr: *u8 = g.*.st_frame;
+    gg.comp_params(cpr, px0, py0, pw, ph, g.*.frame_w, g.*.frame_h,
+                   g.*.clip_x0, g.*.clip_y0, g.*.clip_x1, g.*.clip_y1);
+    let o3: i32 = par_slot(g);
+    par_put(g, o3, cpr, 40);
+    let rc: i32 = mtl.session_dispatch_off(sess, g.*.comp_pipe.obj,
+                                           mtl.buffer_object(&g.*.out), 0,
+                                           mtl.buffer_object(&g.*.fbg), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o3,
+                                           0, 0, 3,
+                                           (pw + 7) / 8, (ph + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    g.*.panels = g.*.panels + 1;
+    return 1;
+}
+
+// Bounding box of one fill command, clamped to the frame. Returns 0 if empty.
+fn fill_box_of(fb: @borrows_mut *hdr.Fb, i: i32, fw: i32, fh: i32,
+               ox: *i32, oy: *i32, obw: *i32, obh: *i32) i32 {
+    let kind: i32 = cmds.kind_at(fb, i);
+    let a1: f64 = cmds.lane_at(fb, i, 1);
+    let a2: f64 = cmds.lane_at(fb, i, 2);
+    let a3: f64 = cmds.lane_at(fb, i, 3);
+    let a4: f64 = cmds.lane_at(fb, i, 4);
+    let a5: f64 = cmds.lane_at(fb, i, 5);
+    let x0: f64 = a1;
+    let y0: f64 = a2;
+    let x1: f64 = a1 + a3;
+    let y1: f64 = a2 + a4;
+    if (kind == cmds.k_circle() || kind == cmds.k_rings() || kind == cmds.k_glow()) {
+        x0 = a1 - a5; x1 = a1 + a5;
+        y0 = a2 - a5; y1 = a2 + a5;
+    } else if (kind == cmds.k_glow_box()) {
+        let reach: f64 = cmds.lane_at(fb, i, 13);
+        x0 = a1 - reach; x1 = a1 + a3 + reach;
+        y0 = a2 - reach; y1 = a2 + a4 + reach;
+    } else if (kind == cmds.k_capsule()) {
+        x0 = m.min_d(a1, a3) - a5; x1 = m.max_d(a1, a3) + a5;
+        y0 = m.min_d(a2, a4) - a5; y1 = m.max_d(a2, a4) + a5;
+    } else if (kind == cmds.k_bands() || kind == cmds.k_grain()) {
+        x0 = 0.0; y0 = 0.0;
+        x1 = fw as f64; y1 = fh as f64;
+    }
+    if (kind == cmds.k_stroke()) {
+        let hw: f64 = cmds.lane_at(fb, i, 13) * 0.5 + 1.0;
+        x0 = x0 - hw; y0 = y0 - hw; x1 = x1 + hw; y1 = y1 + hw;
+    }
+    // A clipped command (zk scroll viewport): narrow the dispatch to the clip.
+    // Clip edges are whole device pixels, so this is exact.
+    if (cmds.lane_at(fb, i, 46) > cmds.lane_at(fb, i, 44)) {
+        x0 = m.max_d(x0, cmds.lane_at(fb, i, 44));
+        y0 = m.max_d(y0, cmds.lane_at(fb, i, 45));
+        x1 = m.min_d(x1, cmds.lane_at(fb, i, 46));
+        y1 = m.min_d(y1, cmds.lane_at(fb, i, 47));
+    }
+    let cx0: i32 = if_clamp(m.floor_d(x0) as i32, 0, fw);
+    let cy0: i32 = if_clamp(m.floor_d(y0) as i32, 0, fh);
+    let cx1: i32 = if_clamp(m.ceil_d(x1) as i32, 0, fw);
+    let cy1: i32 = if_clamp(m.ceil_d(y1) as i32, 0, fh);
+    if (cx1 <= cx0 || cy1 <= cy0) { return 0; }
+    ox.* = cx0;
+    oy.* = cy0;
+    obw.* = cx1 - cx0;
+    obh.* = cy1 - cy0;
+    return 1;
+}
+
+fn if_clamp(v: i32, lo: i32, hi: i32) i32 {
+    let r: i32 = v;
+    if (r < lo) { r = lo; }
+    if (r > hi) { r = hi; }
+    return r;
+}
+
+// One fill command. The recorder and the kernel share one lane layout, so the
+// command's own lanes are the kernel's struct — no re-packing.
+fn sess_fill(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+             fb: @borrows_mut *hdr.Fb, i: i32) i32 {
+    let ox: i32 = 0;
+    let oy: i32 = 0;
+    let bw: i32 = 0;
+    let bh: i32 = 0;
+    let okb: i32 = fill_box_of(fb, i, g.*.frame_w, g.*.frame_h,
+                               &ox, &oy, &bw, &bh);
+    if (okb == 0) { return 1; }
+    let kind: i32 = cmds.kind_at(fb, i);
+    let fp: *u8 = g.*.st_par;
+    gg.fill_params(fp, kind, ox, oy, g.*.frame_w, g.*.frame_h,
+                   cmds.lane_at(fb, i, 1), cmds.lane_at(fb, i, 2),
+                   cmds.lane_at(fb, i, 3), cmds.lane_at(fb, i, 4),
+                   cmds.lane_at(fb, i, 5),
+                   m.v3(cmds.lane_at(fb, i, 6), cmds.lane_at(fb, i, 7),
+                        cmds.lane_at(fb, i, 8)),
+                   m.v3(cmds.lane_at(fb, i, 9), cmds.lane_at(fb, i, 10),
+                        cmds.lane_at(fb, i, 11)),
+                   cmds.lane_at(fb, i, 12), cmds.lane_at(fb, i, 13),
+                   cmds.lane_at(fb, i, 14));
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, fp, 19 * 4);
+    let rc: i32 = mtl.session_dispatch_off(sess, g.*.fill_pipe.obj,
+                                           mtl.buffer_object(&g.*.fbg), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o1,
+                                           0, 0, 0, 0, 2,
+                                           (bw + 7) / 8, (bh + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    g.*.fills = g.*.fills + 1;
+    return 1;
+}
+
+// One glyph run.
+fn sess_glyph(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+              fb: @borrows_mut *hdr.Fb, i: i32) i32 {
+    let first: i32 = cmds.lane_at(fb, i, 1) as i32;
+    let n: i32 = cmds.lane_at(fb, i, 2) as i32;
+    if (n <= 0) { return 1; }
+    let ox: i32 = cmds.lane_at(fb, i, 3) as i32;
+    let oy: i32 = cmds.lane_at(fb, i, 4) as i32;
+    let c: m.V3 = m.v3(cmds.lane_at(fb, i, 5), cmds.lane_at(fb, i, 6),
+                       cmds.lane_at(fb, i, 7));
+    let a: f64 = cmds.lane_at(fb, i, 8);
+    let cx0: f64 = cmds.lane_at(fb, i, 9);
+    let cy0: f64 = cmds.lane_at(fb, i, 10);
+    let cx1: f64 = cmds.lane_at(fb, i, 11);
+    let cy1: f64 = cmds.lane_at(fb, i, 12);
+    // The run's extent: the glyph destinations are in frame coordinates, so the
+    // furthest right/bottom edge gives the grid.
+    let bw: i32 = 0;
+    let bh: i32 = 0;
+    let k: i32 = 0;
+    while (k < n) {
+        let dx: i32 = cmds.glyph_lane(fb, first + k, 0) as i32;
+        let dy: i32 = cmds.glyph_lane(fb, first + k, 1) as i32;
+        let gw: i32 = cmds.glyph_lane(fb, first + k, 2) as i32;
+        let gh: i32 = cmds.glyph_lane(fb, first + k, 3) as i32;
+        if (dx + gw - ox > bw) { bw = dx + gw - ox; }
+        if (dy + gh - oy > bh) { bh = dy + gh - oy; }
+        k = k + 1;
+    }
+    if (bw <= 0 || bh <= 0) { return 1; }
+    let gp: *u8 = g.*.st_par;
+    gg.glyph_params(gp, ox, oy, g.*.frame_w, g.*.frame_h, a, c, first, n,
+                    1024, 640, cx0, cy0, cx1, cy1);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, gp, 16 * 4);
+    let rc: i32 = mtl.session_dispatch_off(sess, g.*.glyph_pipe.obj,
+                                           mtl.buffer_object(&g.*.fbg), 0,
+                                           mtl.buffer_object(&g.*.glist), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o1,
+                                           mtl.buffer_object(&g.*.atlas_blob), 0,
+                                           4,
+                                           (bw + 7) / 8, (bh + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    g.*.glyph_runs = g.*.glyph_runs + 1;
+    return 1;
+}
+
+// One image command: make sure its texture is resident, then one dispatch over
+// the box (render/image_gpu.syl, render/metal/image.metal).
+fn sess_image(sess: @borrows_mut *mtl.Session, g: @borrows_mut *Gpu,
+              fb: @borrows_mut *hdr.Fb, i: i32) i32 {
+    if (!mtl.pipeline_ok(&g.*.img_pipe) || !mtl.buffer_ok(&g.*.img_blob)) { return 0; }
+    let tw: i32 = cmds.lane_at(fb, i, 15) as i32;
+    let th: i32 = cmds.lane_at(fb, i, 16) as i32;
+    if (tw < 1 || th < 1) { return 1; }
+    let x: f64 = cmds.lane_at(fb, i, 1);
+    let y: f64 = cmds.lane_at(fb, i, 2);
+    let ox: i32 = 0;
+    let oy: i32 = 0;
+    let bw: i32 = 0;
+    let bh: i32 = 0;
+    let okb: i32 = ig.box_of(x, y, tw as f64, th as f64,
+                             cmds.lane_at(fb, i, 44), cmds.lane_at(fb, i, 45),
+                             cmds.lane_at(fb, i, 46), cmds.lane_at(fb, i, 47),
+                             g.*.frame_w, g.*.frame_h, &ox, &oy, &bw, &bh);
+    if (okb == 0) { return 1; }
+    let pxp: i64 = cmds.lane_at(fb, i, 14) as i64;
+    let off: i32 = ig.blob_put(g.*.img_blob.data, cmds.lane_at(fb, i, 13) as i64,
+                               pxp as *u8, tw * th);
+    if (off < 0) { return 0; }
+    let ip: *u8 = g.*.st_par;
+    ig.image_params(ip, ox, oy, bw, bh, g.*.frame_w, g.*.frame_h, x, y,
+                    tw as f64, th as f64, cmds.lane_at(fb, i, 5),
+                    m.v3(cmds.lane_at(fb, i, 6), cmds.lane_at(fb, i, 7), cmds.lane_at(fb, i, 8)),
+                    cmds.lane_at(fb, i, 9), cmds.lane_at(fb, i, 12), off, tw, th);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, ip, ig.image_lanes() * 4);
+    let rc: i32 = mtl.session_dispatch_off(sess, g.*.img_pipe.obj,
+                                           mtl.buffer_object(&g.*.fbg), 0,
+                                           mtl.buffer_object(&g.*.par_arena), o1,
+                                           mtl.buffer_object(&g.*.img_blob), 0,
+                                           0, 0, 3,
+                                           (bw + 7) / 8, (bh + 7) / 8, 8, 8);
+    if (rc != 0) { return 0; }
+    g.*.images = g.*.images + 1;
+    return 1;
+}
+
+// Execute a recorded command list into the GPU framebuffer, then optionally
+// encode it to RGB8 in the same session.
+//
+// Returns the number of commands executed, or 0 if the GPU cannot do it — in
+// which case the caller must render the same list on the CPU.
+pub fn fbg_resolve(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb) i32 {
+    return fbg_resolve_x(g, fb, null as *u8, 0);
+}
+
+// As `fbg_resolve`, and if `rgb_out` is non-null the encode runs in the same
+// command buffer, so a frame costs one round trip to the GPU instead of two.
+pub fn fbg_resolve_encode(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                          rgb_out: @borrows_mut *u8) i32 {
+    return fbg_resolve_x(g, fb, rgb_out, 0);
+}
+
+// As `fbg_resolve_encode`, but the encode writes RGBA8 (opaque). That is what a
+// bitmap context holds, so a window presents the bytes as they arrive instead of
+// expanding them one pixel at a time on the host.
+pub fn fbg_resolve_encode_rgba(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                               rgba_out: @borrows_mut *u8) i32 {
+    return fbg_resolve_x(g, fb, rgba_out, 1);
+}
+
+// Record a frame's command list into an open session: upload the glyphs, reset the
+// parameter arena, then one dispatch per command. Does not encode, commit or end
+// the session, so a caller can add its own final pass (the window's present
+// kernel) in the same command buffer. Returns the command count, 0 on failure
+// (the caller ends the session).
+pub fn fbg_record(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                  sess: @borrows_mut *mtl.Session) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    let n: i32 = cmds.count(fb);
+    if (n <= 0) { return 0; }
+    upload_glyphs(g, fb);
+    par_reset(g);
+    if (mtl.buffer_ok(&g.*.img_blob)) { ig.blob_begin(g.*.img_blob.data); }
+    let i: i32 = 0;
+    while (i < n) {
+        let kind: i32 = cmds.kind_at(fb, i);
+        let ok: i32 = 1;
+        if (g.*.dbg_skip != 0) {
+            let cls: i32 = 8;
+            if (kind == cmds.k_glass()) { cls = 1; }
+            if (kind == cmds.k_shadow()) { cls = 2; }
+            if (kind == cmds.k_glyph()) { cls = 4; }
+            if (kind == cmds.k_copy_bg()) { cls = 0; }
+            if ((g.*.dbg_skip & cls) != 0) { i = i + 1; continue; }
+        }
+        // The command's clip (lanes 44-47), for the glass and shadow passes.
+        g.*.clip_x0 = cmds.lane_at(fb, i, 44);
+        g.*.clip_y0 = cmds.lane_at(fb, i, 45);
+        g.*.clip_x1 = cmds.lane_at(fb, i, 46);
+        g.*.clip_y1 = cmds.lane_at(fb, i, 47);
+        if (kind == cmds.k_copy_bg()) {
+            let gp: *u8 = g.*.st_par;
+            gg.geo_params(gp, g.*.frame_w, g.*.frame_h);
+            let o1: i32 = par_slot(g);
+            par_put(g, o1, gp, 8);
+            let rc: i32 = mtl.session_dispatch_off(sess, g.*.copy_pipe.obj,
+                                                  mtl.buffer_object(&g.*.bg_g), 0,
+                                                  mtl.buffer_object(&g.*.fbg), 0,
+                                                  mtl.buffer_object(&g.*.par_arena), o1,
+                                                  0, 0, 3,
+                                                  (g.*.frame_w + 7) / 8,
+                                                  (g.*.frame_h + 7) / 8, 8, 8);
+            if (rc != 0) { ok = 0; }
+        } else if (kind == cmds.k_glass()) {
+            let gs: glass.Glass = cmds.glass_from(fb, i);
+            let son: i32 = cmds.lane_at(fb, i, 33) as i32;
+            ok = sess_glass(sess, g, gs, son,
+                            cmds.lane_at(fb, i, 34), cmds.lane_at(fb, i, 35),
+                            cmds.lane_at(fb, i, 36), cmds.lane_at(fb, i, 37),
+                            cmds.lane_at(fb, i, 38), cmds.lane_at(fb, i, 39));
+        } else if (kind == cmds.k_shadow()) {
+            let gs: glass.Glass = cmds.shadow_glass_from(fb, i);
+            ok = sess_shadow(sess, g, gs,
+                             cmds.lane_at(fb, i, 6), cmds.lane_at(fb, i, 7),
+                             cmds.lane_at(fb, i, 8), cmds.lane_at(fb, i, 9),
+                             cmds.lane_at(fb, i, 10), cmds.lane_at(fb, i, 11),
+                             cmds.lane_at(fb, i, 18) as i32);
+        } else if (kind == cmds.k_glyph()) {
+            ok = sess_glyph(sess, g, fb, i);
+        } else if (kind == cmds.k_image()) {
+            ok = sess_image(sess, g, fb, i);
+        } else {
+            ok = sess_fill(sess, g, fb, i);
+        }
+        if (ok == 0) { return 0; }
+        i = i + 1;
+    }
+    return n;
+}
+
+// Is the histogram kernel available?
+pub fn hist_ready(g: @borrows *Gpu) bool { return is_gpu(g) && mtl.pipeline_ok(&g.*.hist_pipe); }
+
+pub fn hist_boxes_max() i32 { return 512; }
+
+// Resolve the recorded frame and, in the same command buffer, count the encoded
+// pixels of `nb` boxes into 512 luminance bins each (render/metal/hist.metal):
+// `boxes` holds x0 y0 x1 y1 (device px, i64 words) per box, `out` receives 512
+// i64 counts per box. No frame is read back. Returns 1, or 0 when the GPU path
+// cannot do it (the caller scans a readback instead).
+pub fn fbg_hist(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                boxes: @borrows *i64, nb: i32, out: @borrows_mut *i64) i32 {
+    if (!hist_ready(g) || !fbg_ready(g)) { return 0; }
+    if (nb <= 0 || nb > hist_boxes_max()) { return 0; }
+    if (cmds.count(fb) <= 0) { return 0; }
+    if (((hist_off() + nb * 2048) as i64) > (g.*.enc_dst.len as i64)) { return 0; }
+    let sess: mtl.Session = mtl.session_begin(g.*.dev.queue);
+    if (!mtl.session_ok(&sess)) { return 0; }
+    if (fbg_record(g, fb, &sess) == 0) {
+        let _e: i32 = mtl.session_end(&sess);
+        return 0;
+    }
+    if (hist_enqueue(g, &sess, boxes, nb) != 0) {
+        let _e2: i32 = mtl.session_end(&sess);
+        return 0;
+    }
+    if (mtl.session_end(&sess) != 0) { return 0; }
+    hist_read(g, nb, out);
+    return 1;
+}
+
+// Stage `nb` boxes (x0 y0 x1 y1, device px, i64 words) and queue the kernel that
+// counts their pixels into 512 luminance bins each, in the session that is
+// resolving the frame. 0 = queued. The counts are read with `hist_read` once the
+// session's command buffer has completed. The boxes go into the encode buffer's
+// first bytes (little-endian ints), the counts come after them.
+pub fn hist_enqueue(g: @borrows_mut *Gpu, sess: @borrows_mut *mtl.Session,
+                    boxes: @borrows *i64, nb: i32) i32 {
+    if (!hist_ready(g) || nb <= 0 || nb > hist_boxes_max()) { return 1; }
+    if (((hist_off() + nb * 2048) as i64) > (g.*.enc_dst.len as i64)) { return 1; }
+    let base: *u8 = g.*.enc_dst.data;
+    let k: i32 = 0;
+    while (k < nb * 4) {
+        let v: i64 = boxes[k];
+        let o: i32 = k * 4;
+        base[o] = (v & 255) as u8;
+        base[o + 1] = ((v >> 8) & 255) as u8;
+        base[o + 2] = ((v >> 16) & 255) as u8;
+        base[o + 3] = ((v >> 24) & 255) as u8;
+        k = k + 1;
+    }
+    let gpb: *u8 = g.*.st_par;
+    gg.geo_params(gpb, g.*.frame_w, g.*.frame_h);
+    let o1: i32 = par_slot(g);
+    par_put(g, o1, gpb, 8);
+    return mtl.session_dispatch_off(sess, g.*.hist_pipe.obj,
+                                    mtl.buffer_object(&g.*.fbg), 0,
+                                    mtl.buffer_object(&g.*.enc_dst), hist_off(),
+                                    mtl.buffer_object(&g.*.par_arena), o1,
+                                    mtl.buffer_object(&g.*.enc_dst), 0,
+                                    4, nb, 1, 256, 1);
+}
+
+// The counts of the last `hist_enqueue` (512 i64 per box), once it has completed.
+pub fn hist_read(g: @borrows *Gpu, nb: i32, out: @borrows_mut *i64) void {
+    let hp: *u8 = g.*.enc_dst.data + hist_off();
+    let n: i32 = nb * 512;
+    let j: i32 = 0;
+    while (j < n) {
+        let q: i32 = j * 4;
+        out[j] = ((hp[q] as i64) | ((hp[q + 1] as i64) << 8) | ((hp[q + 2] as i64) << 16) | ((hp[q + 3] as i64) << 24));
+        j = j + 1;
+    }
+}
+
+fn hist_off() i32 { return 16384; }
+
+// Benchmarks: skip the commands of these classes (1 glass, 2 shadow, 4 glyph,
+// 8 fill) when recording. 0 = draw everything.
+pub fn set_skip(g: @borrows_mut *Gpu, mask: i32) void { g.*.dbg_skip = mask; }
+
+// Encode a recorded frame into a session and abort it: the CPU cost of
+// resolving (benchmarks), without the GPU running it.
+pub fn fbg_record_only(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    let sess: mtl.Session = mtl.session_begin(g.*.dev.queue);
+    if (!mtl.session_ok(&sess)) { return 0; }
+    let n: i32 = fbg_record(g, fb, &sess);
+    mtl.session_abort(&sess);
+    return n;
+}
+
+fn fbg_resolve_x(g: @borrows_mut *Gpu, fb: @borrows_mut *hdr.Fb,
+                 rgb_out: @borrows_mut *u8, rgba: i32) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    if (rgba != 0 && !mtl.pipeline_ok(&g.*.enc_rgba_pipe)) { return 0; }
+    let n: i32 = cmds.count(fb);
+    if (n <= 0) { return 0; }
+    let sess: mtl.Session = mtl.session_begin(g.*.dev.queue);
+    if (!mtl.session_ok(&sess)) { return 0; }
+    if (fbg_record(g, fb, &sess) == 0) {
+        let _e: i32 = mtl.session_end(&sess);
+        return 0;
+    }
+    if (rgb_out != null as *u8) {
+        let gp: *u8 = g.*.st_par;
+        gg.geo_params(gp, g.*.frame_w, g.*.frame_h);
+        let o1: i32 = par_slot(g);
+        par_put(g, o1, gp, 8);
+        let epipe: mtl.Pipeline = g.*.enc_fbg_pipe;
+        let edst: mtl.Buffer = g.*.enc_dst;
+        if (rgba != 0) {
+            epipe = g.*.enc_rgba_pipe;
+            edst = g.*.enc_dst4;
+        }
+        let erc: i32 = mtl.session_dispatch_off(&sess, epipe.obj,
+                                                mtl.buffer_object(&g.*.fbg), 0,
+                                                mtl.buffer_object(&edst), 0,
+                                                mtl.buffer_object(&g.*.par_arena), o1,
+                                                0, 0, 3,
+                                                (g.*.frame_w + 7) / 8,
+                                                (g.*.frame_h + 7) / 8, 8, 8);
+        if (erc != 0) {
+            let _e: i32 = mtl.session_end(&sess);
+            return 0;
+        }
+    }
+    if (mtl.session_end(&sess) != 0) { return 0; }
+    if (rgb_out != null as *u8) {
+        let np: i32 = g.*.frame_w * g.*.frame_h;
+        let src: *u8 = g.*.enc_dst.data;
+        if (rgba != 0) {
+            src = g.*.enc_dst4.data;
+            _copy_bytes(rgb_out, src, np * 4);
+        } else {
+            _copy_bytes(rgb_out, src, np * 3);
+        }
+        g.*.encoded = g.*.encoded + 1;
+    }
+    return n;
+}
+
+// Encode the GPU framebuffer to RGB8 on its own (tone-mapped and sRGB-encoded
+// in the kernel).
+pub fn fbg_encode(g: @borrows_mut *Gpu, rgb_out: @borrows_mut *u8) i32 {
+    if (!is_gpu(g) || !fbg_ready(g)) { return 0; }
+    let n: i32 = g.*.frame_w * g.*.frame_h;
+    let gp: *u8 = g.*.st_par;
+    gg.geo_params(gp, g.*.frame_w, g.*.frame_h);
+    let _w: void = mtl.buffer_write_bytes(&g.*.enc_par, gp, 8);
+    let sess: mtl.Session = mtl.session_begin(g.*.dev.queue);
+    if (!mtl.session_ok(&sess)) { return 0; }
+    let rc: i32 = mtl.session_dispatch(&sess, g.*.enc_fbg_pipe.obj,
+                                      mtl.buffer_object(&g.*.fbg),
+                                      mtl.buffer_object(&g.*.enc_dst),
+                                      mtl.buffer_object(&g.*.enc_par), 0, 3,
+                                      (g.*.frame_w + 7) / 8, (g.*.frame_h + 7) / 8, 8, 8);
+    let re: i32 = mtl.session_end(&sess);
+    if (rc != 0 || re != 0) { return 0; }
+    let src: *u8 = g.*.enc_dst.data;
+    _copy_bytes(rgb_out, src, n * 3);
+    g.*.encoded = g.*.encoded + 1;
+    return 1;
+}
+
+// Read the GPU framebuffer back as f32 (three lanes per pixel), for the fixture
+// that compares it against the CPU render.
+pub fn fbg_read(g: @borrows *Gpu, dst: @borrows_mut *u8, px: i32) void {
+    if (!is_gpu(g)) { return; }
+    mtl.buffer_read_i32(&g.*.fbg, dst, px * 3);
+}

@@ -64,12 +64,12 @@ function renderer(gl, sources, meshes) {
       gl.shaderSource(shader, sources[i]);
       gl.compileShader(shader);
       if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS))
-        throw Error('ZagKit shader: ' + gl.getShaderInfoLog(shader));
+        throw Error('Kintsura shader: ' + gl.getShaderInfoLog(shader));
       gl.attachShader(program, shader);
     }
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
-      throw Error('ZagKit program: ' + gl.getProgramInfoLog(program));
+      throw Error('Kintsura program: ' + gl.getProgramInfoLog(program));
     gl.useProgram(program);
     const u = {};
     for (const name of ['spin', 'frame', 'part', 'wave', 'poke', 'albedo', 'finish']) {

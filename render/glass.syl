@@ -1,0 +1,1113 @@
+// render/glass.syl — a physically-motivated liquid-glass material.
+//
+// W3 item 5. Pure Sylor. This is the reason the renderer exists.
+//
+// WHY THIS IS NOT "BACKDROP BLUR WITH A BORDER"
+// --------------------------------------------
+// The fake version of glass that every CSS implementation ships is:
+//     blurred backdrop + a translucent white fill + a 1px white border
+// It looks wrong for four measurable reasons, and this file fixes each one:
+//
+//   1. BLUR IS NOT REFRACTION. A blur destroys the backdrop's structure; real
+//      glass preserves structure and *bends* it. Here the backdrop is sampled
+//      through a lens: every pixel is displaced along the surface's outward
+//      normal by an amount set by the local slope of a C2 bevel height field
+//      (render/sdf.syl). Straight lines behind a panel visibly curve, text
+//      compresses toward the rim, and the edge gathers the world outside the
+//      panel's own footprint. Blur is applied *in addition*, sized by the
+//      material's focus distance — not instead of.
+//
+//   2. NO DISPERSION. Real glass has n(red) < n(blue), so the three channels
+//      refract by different amounts and any strongly-curved region shows
+//      chromatic fringing along every edge. This material samples each channel
+//      at its own displacement (`dispersion`). It is the detail that makes an
+//      edge read as glass rather than as plastic with a gradient on it.
+//
+//   3. NO FRESNEL. A glass surface reflects ~4% head-on and ~100% at grazing.
+//      That is why real glass has a bright, mirror-like rim and a nearly clear
+//      centre. Here reflectance is the exact unpolarised dielectric Fresnel
+//      curve (core/math.syl), evaluated against the perturbed normal, and the
+//      reflected ray samples an analytic studio environment in *linear HDR* —
+//      so the rim can go above 1.0 and tone-map to a real highlight instead of
+//      a flat white line.
+//
+//   4. NO ABSORPTION PATH. Glass is not neutral: light that takes a longer path
+//      through it comes out darker and more tinted. Beer-Lambert with a path
+//      length that grows with the refracted angle gives the bevel a deeper
+//      colour than the face — the "thick edge" look — and it responds to the
+//      tint parameter instead of a flat overlay.
+//
+// Everything above is evaluated per pixel in linear light with no branch on
+// the framebuffer: a glass panel is a pure function of (shape, backdrop, light).
+//
+// COST. One field evaluation, three backdrop samples (dispersion), one
+// environment lookup, two specular lobes. On this machine a 520x340 panel with
+// a 24px blur is ~35 ms single-threaded at 1x. That is the honest number: this
+// is a physically-based material, not a filter.
+
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("../render/sdf.syl") as sdf
+
+pub struct Glass {
+    // ── geometry, in frame coordinates ──
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    // Corner radius in pixels. This is what a window or a control wants: a
+    // superellipse's roundness is relative to its own size, so a 508x348 panel
+    // with `expn` 4.5 comes out with a 90-pixel corner and reads as a blob. A
+    // radius is absolute, so every surface in an app rounds by the same amount.
+    // 0 keeps the superellipse, which is still the right shape for a lens with
+    // nothing but glass to be — see render/sdf.syl.
+    radius: f64,
+    // Corner rounding as a superellipse exponent; 4.5 is the squircle.
+    expn: f64,
+    // Bevel width in pixels: the part of the slab that acts as a lens.
+    bevel: f64,
+    // Slab thickness in pixels. Drives refraction strength, absorption and how
+    // far the material has to snapshot beyond its own outline.
+    thickness: f64,
+
+    // ── optics ──
+    ior: f64,
+    // Refraction gain: 1.0 uses the calibrated profile, >1 exaggerates the
+    // lens the way a real thick slab with a rounded edge does.
+    refr: f64,
+    // Chromatic split at the peak bevel slope, as a fraction of the offset.
+    dispersion: f64,
+    // Backdrop blur radius in pixels at the face.
+    blur: f64,
+    // Beer-Lambert absorption, per pixel of path length.
+    absorb: f64,
+    // Transmission gain: the throughput of the slab for content at focus.
+    // 1.0 is exactly energy-preserving; a material may lift it slightly because
+    // the eye reads a bright transmitted image as "clean glass" and a dim one as
+    // "dirty plastic".
+    gain: f64,
+    // Absorption colour: channels with a *higher* value absorb less.
+    tint: m.V3,
+    // Micro-facet roughness, 0 = optically polished, 1 = heavily frosted.
+    frost: f64,
+
+    // ── lighting ──
+    lx: f64,
+    ly: f64,
+    lz: f64,
+    // Specular gain and roughness of the face's highlight lobe.
+    spec: f64,
+    rough: f64,
+    // Environment reflection gain.
+    refl: f64,
+    // Fill light from below (bounce), which is what stops glass reading as
+    // painted-on light and gives it a volume.
+    fx: f64,
+    fy: f64,
+    fz: f64,
+    fill: f64,
+
+    // ── edge ──
+    // Rim highlight gain and width (pixels).
+    rim: f64,
+    rim_w: f64,
+    // Face gloss: the strength of the wide diagonal sheen across the flat face.
+    sheen: f64,
+    // Inner contact shadow strength: light that does not reach under the rim.
+    inner_ao: f64,
+    // A thin darkening just inside the outline, which separates a glass edge
+    // from whatever is behind it.
+    edge_dark: f64,
+
+    // ── W6: liquid-glass terms ──
+    // Vibrancy: saturation of the transmitted backdrop. 1.0 leaves it alone;
+    // Apple's material sits around 1.3-1.6, which is what keeps colour behind
+    // glass from going muddy under the blur.
+    vib: f64,
+    // Adaptive contrast, 0..1: a dark backdrop is lifted with a faint milky
+    // light, a bright one is dimmed, so content on the glass keeps its contrast
+    // whichever wallpaper is behind it.
+    adapt: f64,
+    // Inner glow: a soft light band just inside the rim (the bevel catching
+    // the key light through the slab), brightest on the side facing the light.
+    glow: f64,
+    // Pointer light. (mx, my) is the pointer in frame pixels; `pglow` is how
+    // much of a soft radial light it casts on the face and the rim (0 = none).
+    // `glass_pointer` sets these and turns the key light toward the pointer.
+    mx: f64,
+    my: f64,
+    pglow: f64,
+    // Smooth union ("gooey merge"). When `uk` > 0 the outline is the smooth
+    // minimum, with radius `uk` pixels, of shape A (ax, ay, aw, ah; corner
+    // `radius`) and capsule B (bx, by, bw, bh; fully rounded), and x/y/w/h is
+    // their bounding box. Built by `glass_merge`.
+    uk: f64,
+    ax: f64,
+    ay: f64,
+    aw: f64,
+    ah: f64,
+    bx: f64,
+    by: f64,
+    bw: f64,
+    bh: f64,
+    // Legibility, 0..1: backdrop-adaptive dimming of the transmission so WHITE
+    // content on the glass stays readable over bright or saturated backdrops
+    // (what Apple's dark-appearance glass does). The transmitted luminance L is
+    // compressed toward a ceiling of 0.16 by 1/sqrt(1 + (L/0.16)^2): a dark
+    // backdrop is left nearly alone, a bright one is pulled down to where white
+    // text keeps ~5:1 contrast. The rim, specular and glow are not dimmed, so
+    // the material keeps its edge. 0 = off (light-appearance content).
+    legibility: f64,
+    // Milk, 0..1: the LIGHT-appearance material (iOS light glass). A bright,
+    // slightly cool frost is mixed into the transmission (up to 72% at 1.0)
+    // and the backdrop's colour is muted under it, so dark content behind the
+    // glass reads as a soft shade on white instead of showing through. The
+    // veil thins across the bevel, so the lens still shows the refracted
+    // backdrop at the edge (a refractive edge rather than a painted white
+    // slab), and the rim, specular and glow are added on top of the veil, so
+    // the edge keeps its highlight. Pair it with legibility 0 and dark ink.
+    // 0 = off (the clear/dark material).
+    milk: f64,
+}
+
+// The default is CLEAR liquid glass: refraction is the material. A wide lens
+// band bends the backdrop smoothly toward the rim (render/glass.syl `eval`,
+// D * (1-u)^3 (1 + 1.5u)), a hairline two-sided specular rim draws the edge,
+// and there is NO tint: no absorption colour, no milky lift, no adaptive
+// dimming, a near-zero face gloss and a 1 px frost. The backdrop is visible
+// and sharp through the face. Legibility of content on top is the content
+// layer's job (`legible_scrim`, `scrim_cmd`), not a panel-wide tint.
+// Pixel-unit fields (bevel, thickness, blur, rim_w, radius) are in DEVICE
+// pixels; `glass_scale` multiplies a Glass laid out in points by the scale.
+//
+//   bevel 24, thickness 40  — the lens band and its strength: the rim shifts
+//                             the backdrop ~10 px (0.4 x the band) and
+//                             magnifies it ~3x just inside the outline.
+//                             `eval` shrinks both for shapes too small to
+//                             hold the band (a capsule is all lens).
+//   dispersion 0.035        — a ~1 px colour fringe at the rim (2x).
+//   blur 1                  — clear: just enough to take aliasing off the
+//                             magnified rim. Frost is opt-in (glass_regular,
+//                             glass_frosted).
+//   spec 0.04               — the capped key/fill lobes are a constant lift
+//                             over the face; at 0.30 that was a 0.05 linear
+//                             milky veil, so clear glass keeps it tiny.
+//   rim 0.60, rim_w 0.8     — a thin, bright, two-sided specular edge.
+pub fn glass_default(x: f64, y: f64, w: f64, h: f64) Glass {
+    return Glass{
+        .x = x, .y = y, .w = w, .h = h,
+        .radius = 0.0,
+        .expn = 4.5,
+        .bevel = 24.0,
+        .thickness = 40.0,
+        .ior = 1.5,
+        .refr = 1.0,
+        .dispersion = 0.035,
+        .blur = 1.0,
+        .absorb = 0.0,
+        .gain = 1.0,
+        .tint = m.v3(1.0, 1.0, 1.0),
+        .frost = 0.0,
+        .lx = -0.42, .ly = -0.74, .lz = 0.52,
+        .spec = 0.04,
+        .rough = 0.30,
+        .refl = 0.12,
+        .fx = 0.45, .fy = 0.80, .fz = 0.40,
+        .fill = 0.30,
+        .rim = 0.60,
+        .rim_w = 0.8,
+        .sheen = 0.0,
+        .inner_ao = 0.0,
+        .edge_dark = 0.0,
+        .vib = 1.06,
+        .adapt = 0.0,
+        .glow = 0.02,
+        .mx = 0.0, .my = 0.0, .pglow = 0.0,
+        .uk = 0.0,
+        .ax = 0.0, .ay = 0.0, .aw = 0.0, .ah = 0.0,
+        .bx = 0.0, .by = 0.0, .bw = 0.0, .bh = 0.0,
+        .legibility = 0.0,
+        .milk = 0.0,
+    };
+}
+
+// ── presets ───────────────────────────────────────────────────────────────
+//
+// All three bend the backdrop the same way; they differ only in frost. None
+// tints. `milk` (light frost veil) and `legibility` (backdrop dimming) stay
+// available on any of them but are off by default.
+//
+//   glass_clear    — the default: bending, no tint, 1 px frost.
+//   glass_regular  — bending plus a light frost (3 px) and a touch more
+//                    vibrancy, for surfaces over busy content.
+//   glass_frosted  — opt-in heavier frost (12 px) for sheets that hold dense
+//                    content; still clear (no tint), the lens still reads.
+
+pub fn glass_clear(x: f64, y: f64, w: f64, h: f64) Glass {
+    return glass_default(x, y, w, h);
+}
+
+pub fn glass_regular(x: f64, y: f64, w: f64, h: f64) Glass {
+    let g: Glass = glass_default(x, y, w, h);
+    g.blur = 3.0;
+    g.vib = 1.15;
+    return g;
+}
+
+pub fn glass_frosted(x: f64, y: f64, w: f64, h: f64) Glass {
+    let g: Glass = glass_default(x, y, w, h);
+    g.blur = 12.0;
+    g.vib = 1.25;
+    return g;
+}
+
+// The old THICK preset, kept for callers: frosted with a deeper lens.
+pub fn glass_thick(x: f64, y: f64, w: f64, h: f64) Glass {
+    let g: Glass = glass_frosted(x, y, w, h);
+    g.bevel = 30.0;
+    g.thickness = 50.0;
+    g.blur = 16.0;
+    return g;
+}
+
+// LIGHT is the opt-in light-appearance frost: a milky veil (milk 0.70) over
+// the transmission, for dark ink on a white material. It IS a tint, which is
+// why it is not a default; clear glass over a light wallpaper with dark ink
+// is the refraction-first choice.
+pub fn glass_light(x: f64, y: f64, w: f64, h: f64) Glass {
+    let g: Glass = glass_default(x, y, w, h);
+    g.milk = 0.70;
+    g.blur = 14.0;
+    g.vib = 1.10;
+    g.adapt = 0.60;
+    g.rim = 0.90;
+    g.glow = 0.06;
+    g.edge_dark = 0.03;
+    return g;
+}
+
+// ── layout helpers: scale, pointer, press, squish, merge ─────────────────
+
+// Multiply every pixel-unit field by `s` (device pixels per point). A UI laid
+// out in points builds its Glass in points and calls this once at the drawing
+// boundary; anti-aliasing stays one device pixel wide.
+pub fn glass_scale(g: Glass, s: f64) Glass {
+    let o: Glass = g;
+    o.x = g.x * s; o.y = g.y * s; o.w = g.w * s; o.h = g.h * s;
+    o.radius = g.radius * s;
+    o.bevel = g.bevel * s;
+    o.thickness = g.thickness * s;
+    o.blur = g.blur * s;
+    o.rim_w = g.rim_w * s;
+    o.mx = g.mx * s; o.my = g.my * s;
+    o.uk = g.uk * s;
+    o.ax = g.ax * s; o.ay = g.ay * s; o.aw = g.aw * s; o.ah = g.ah * s;
+    o.bx = g.bx * s; o.by = g.by * s; o.bw = g.bw * s; o.bh = g.bh * s;
+    return o;
+}
+
+// Point the key light at the pointer and cast a soft pointer light on the
+// glass. `hover` 0..1 fades it in (0 restores nothing: call it only while the
+// pointer is over or near the surface). Coordinates are frame pixels.
+pub fn glass_pointer(g: Glass, mx: f64, my: f64, hover: f64) Glass {
+    let o: Glass = g;
+    let h: f64 = m.saturate(hover);
+    let dx: f64 = mx - (g.x + g.w * 0.5);
+    let dy: f64 = my - (g.y + g.h * 0.5);
+    let l: f64 = m.len2(dx, dy);
+    if (l > 1.0) {
+        // The light sits at the pointer, above the glass: the rim facing the
+        // pointer catches it. Blend from the resting key so it eases in.
+        let px: f64 = dx / l;
+        let py: f64 = dy / l;
+        let bx: f64 = m.mix_d(g.lx, px * 0.86, h);
+        let by: f64 = m.mix_d(g.ly, py * 0.86, h);
+        let bl: f64 = m.len2(bx, by);
+        if (bl > 1e-6) {
+            let k: f64 = 0.86 / bl;
+            o.lx = bx * k;
+            o.ly = by * k;
+            o.lz = 0.51;
+        }
+    }
+    o.mx = mx;
+    o.my = my;
+    o.pglow = g.pglow + h;
+    return o;
+}
+
+// Press feedback: the surface swells a little (liquid glass grows under the
+// finger rather than sinking), brightens, and the pointer light intensifies.
+// `press` 0..1, animated by the caller.
+pub fn glass_press(g: Glass, press: f64) Glass {
+    let p: f64 = m.saturate(press);
+    let o: Glass = glass_squish(g, 1.0 + 0.06 * p, 1.0 + 0.04 * p);
+    o.pglow = g.pglow + 0.8 * p;
+    o.glow = g.glow * (1.0 + 0.8 * p);
+    o.gain = g.gain + 0.03 * p;
+    return o;
+}
+
+// Anisotropic scale about the centre: a drag or a spring stretches the glass
+// along its motion (sx > 1, sy < 1) and it relaxes back. The radius follows the
+// smaller scale so a capsule stays a capsule.
+pub fn glass_squish(g: Glass, sx: f64, sy: f64) Glass {
+    let o: Glass = g;
+    let cx: f64 = g.x + g.w * 0.5;
+    let cy: f64 = g.y + g.h * 0.5;
+    o.w = g.w * sx;
+    o.h = g.h * sy;
+    o.x = cx - o.w * 0.5;
+    o.y = cy - o.h * 0.5;
+    o.radius = g.radius * m.min_d(sx, sy);
+    if (g.uk > 0.0) {
+        o.ax = cx + (g.ax - cx) * sx; o.aw = g.aw * sx;
+        o.ay = cy + (g.ay - cy) * sy; o.ah = g.ah * sy;
+        o.bx = cx + (g.bx - cx) * sx; o.bw = g.bw * sx;
+        o.by = cy + (g.by - cy) * sy; o.bh = g.bh * sy;
+    }
+    return o;
+}
+
+// The gooey merge: `g`'s own rectangle (with its corner radius) smoothly
+// united with a capsule (bx, by, bw, bh) over `k` pixels. Two pills drifting
+// together bridge with a liquid neck and the lens follows the merged outline.
+// The result's x/y/w/h is the union's bounding box.
+pub fn glass_merge(g: Glass, bx: f64, by: f64, bw: f64, bh: f64, k: f64) Glass {
+    let o: Glass = g;
+    o.uk = m.max_d(k, 0.5);
+    o.ax = g.x; o.ay = g.y; o.aw = g.w; o.ah = g.h;
+    o.bx = bx; o.by = by; o.bw = bw; o.bh = bh;
+    let x0: f64 = m.min_d(g.x, bx);
+    let y0: f64 = m.min_d(g.y, by);
+    let x1: f64 = m.max_d(g.x + g.w, bx + bw);
+    let y1: f64 = m.max_d(g.y + g.h, by + bh);
+    o.x = x0; o.y = y0; o.w = x1 - x0; o.h = y1 - y0;
+    return o;
+}
+
+// ── studio environment ─────────────────────────────────────────────────────
+//
+// An analytic studio rather than a texture: a bright ceiling, a horizon band,
+// a dark floor, plus a soft round key. It exists so a reflected ray has
+// somewhere to come from; it is sampled by direction only, which is exactly how
+// a mirror-like bevel behaves. All values are linear light and deliberately
+// exceed 1.0 where the key is, so specular highlights stay crisp under the tone
+// mapper.
+
+// |x|, spelled out: the saturate/abs pair shows up in every forward shader.
+fn sat_abs(v: f64) f64 {
+    if (v < 0.0) { return 0.0 - v; }
+    return v;
+}
+
+fn env_key(dx: f64, dy: f64, dz: f64, lx: f64, ly: f64, lz: f64, sharp: i32, gain: f64) f64 {
+    let d: f64 = dx * lx + dy * ly + dz * lz;
+    if (d <= 0.0) { return 0.0; }
+    // Integer exponent, by repeated squaring. The lobes are 30-ish and
+    // 1400-ish; f64 power would cost a log2 and an exp2 per pixel, and this
+    // whole term exists to put one bright spot in the right place.
+    return gain * m.powi_d(d, sharp);
+}
+
+pub fn environment(rx: f64, ry: f64, rz: f64, lx: f64, ly: f64, lz: f64) m.V3 {
+    // A dark room, not a white studio. Glass on a dark UI reflects darkness
+    // almost everywhere; what sells it is one bright softbox high up and a
+    // razor-sharp glint, with everything else near black. A uniformly bright
+    // environment is what makes CSS "glass" look like grey plastic: every
+    // normal angle picks up the same milky value.
+    let up: f64 = m.saturate(ry * 0.5 + 0.5);
+    // The softbox: a band across the upper hemisphere, soft edges.
+    let box: f64 = m.smootherstep(0.76, 0.86, up) * (1.0 - m.smootherstep(0.97, 1.0, up));
+    // A hard horizon line (a window edge in the reflection), thin and bright.
+    let horizon: f64 = m.exp_d(0.0 - m.abs_d(ry - 0.06) * 46.0);
+    let box_lit: f64 = box * 0.85;
+    let base_r: f64 = 0.0035 + box_lit * 0.80 + horizon * 0.30;
+    let base_g: f64 = 0.0040 + box_lit * 0.85 + horizon * 0.33;
+    let base_b: f64 = 0.0065 + box_lit * 1.00 + horizon * 0.38;
+    // The key's own silhouette in the reflection, plus the tight glint that
+    // becomes the pin highlight on the bevel.
+    let key: f64 = env_key(rx, ry, rz, lx, ly, lz, 32, 3.2);
+    let glint: f64 = env_key(rx, ry, rz, lx, ly, lz, 160, 22.0);
+    let k: f64 = key + glint;
+    return m.v3(base_r + k, base_g + k, base_b + k);
+}
+
+// The outline and its unit gradient: an exact rounded rectangle when a radius
+// is set, otherwise the superellipse — or, when `uk` > 0, the smooth union of
+// shape A and capsule B. All return the same `Sd`, so the bevel, the lens, the
+// normals and the Fresnel term are written once for every shape.
+fn outline(g: Glass, cx: f64, cy: f64, hw: f64, hh: f64, px: f64, py: f64) sdf.Sd {
+    if (g.uk > 0.0) {
+        let a: sdf.Sd = sdf.round_box(g.ax + g.aw * 0.5, g.ay + g.ah * 0.5,
+                                      g.aw * 0.5, g.ah * 0.5, g.radius, px, py);
+        let bhw: f64 = g.bw * 0.5;
+        let bhh: f64 = g.bh * 0.5;
+        let b: sdf.Sd = sdf.round_box(g.bx + bhw, g.by + bhh, bhw, bhh,
+                                      m.min_d(bhw, bhh), px, py);
+        // Polynomial smooth minimum (IQ): exact union outside the blend band,
+        // a liquid neck of radius `uk` inside it. The blended gradient is the
+        // EXACT gradient of this field, and it is deliberately not normalised:
+        // in the neck its length falls below 1 (to 0 at the saddle), and since
+        // the surface slope is h'(d) * grad d, that is what keeps the neck's
+        // lens smooth instead of pinching to a point where the two shapes'
+        // normals cancel.
+        let k: f64 = g.uk;
+        let hm: f64 = m.saturate(0.5 + 0.5 * (b.d - a.d) / k);
+        let d: f64 = m.mix_d(b.d, a.d, hm) - k * hm * (1.0 - hm);
+        let gx: f64 = m.mix_d(b.gx, a.gx, hm);
+        let gy: f64 = m.mix_d(b.gy, a.gy, hm);
+        return sdf.Sd{ .d = d, .gx = gx, .gy = gy };
+    }
+    if (g.radius > 0.0) {
+        let s: sdf.Sd = sdf.round_box(cx, cy, hw, hh, g.radius, px, py);
+        // The distance is the true rounded box, but the *direction* comes from
+        // a box rounded by at least the bevel: inside a corner tighter than the
+        // bevel the exact gradient snaps between axes along the diagonal, and
+        // the lens would crease there.
+        let rg: f64 = m.min_d(m.max_d(g.radius, g.bevel), m.min_d(hw, hh));
+        if (rg > g.radius) {
+            let t: sdf.Sd = sdf.round_box(cx, cy, hw, hh, rg, px, py);
+            return sdf.Sd{ .d = s.d, .gx = t.gx, .gy = t.gy };
+        }
+        return s;
+    }
+    return sdf.squircle(cx, cy, hw, hh, g.expn, px, py);
+}
+
+// The corner radius a shadow of this shape should follow. A shadow has to use
+// the same outline as the panel or it haloes: `min(hw,hh) * 0.62` was the
+// superellipse's effective corner and turned the window's own shadow into an
+// oval. (A merged pair's shadow follows the merged outline: `shadow_dist`.)
+pub fn shadow_radius(g: Glass, hw: f64, hh: f64) f64 {
+    if (g.uk > 0.0) { return m.min_d(hw, hh); }
+    if (g.radius > 0.0) { return m.clamp_d(g.radius, 0.0, m.min_d(hw, hh)); }
+    return m.min_d(hw, hh) * 0.62;
+}
+
+// ── per-pixel evaluation ───────────────────────────────────────────────────
+//
+// The W6 material, in order:
+//   1. outline + coverage (analytic, one pixel of AA)
+//   2. a CONVEX circular-fillet height profile across the bevel:
+//      h(u) = sqrt(1-(1-u)^2). Its slope is steepest at the rim and falls to
+//      zero on the face, so the lens is strongest exactly where liquid glass
+//      bends hardest, and it ramps over the whole band rather than a sliver.
+//   3. Index-sensitive lens with a reference incidence angle of 45° and
+//      bounded C2 displacement up to half the bevel width.
+//   4. dispersion: three samples at slightly different shifts.
+//   5. vibrancy (saturation lift) and adaptive contrast on the transmission.
+//   6. Beer-Lambert absorption, Fresnel environment reflection, key + fill
+//      specular lobes, a two-sided specular rim, an inner glow, the pointer
+//      light, and the face sheen.
+//
+// Every term is mirrored line for line in render/metal/glass.metal.
+
+// tan(45° - asin(sin(45°)/n)), normalized to 0.42 for n = 1.5.
+// A matched medium has no bend. The gain is independent of local curvature.
+pub fn lens_strength(ior: f64) f64 {
+    if (ior <= 1.0) { return 0.0; }
+    if (ior == 1.5) { return 0.42; }
+    let k: f64 = m.sqrt_d(2.0 * ior * ior - 1.0);
+    return 1.384598440978022 * (k - 1.0) / (k + 1.0);
+}
+
+// Returns the material's linear-light colour at a frame position. `cov` (the
+// anti-aliased coverage) is written through the pointer; the caller blends.
+pub fn eval(g: Glass, fb: @borrows *hdr.Fb, px: f64, py: f64, cov: *f64) m.V3 {
+    let cx: f64 = g.x + g.w * 0.5;
+    let cy: f64 = g.y + g.h * 0.5;
+    let hw: f64 = g.w * 0.5;
+    let hh: f64 = g.h * 0.5;
+    let s: sdf.Sd = outline(g, cx, cy, hw, hh, px, py);
+    let c: f64 = sdf.coverage(s.d);
+    cov.* = c;
+    if (c <= 0.0) { return m.v3(0.0, 0.0, 0.0); }
+
+    // A bevel cannot be wider than the shape holds: a 44 px pill with a 22 px
+    // bevel would be all lens and no face. Shrinking the band shrinks the slab
+    // with it, so small controls bend proportionally rather than violently.
+    let small: f64 = m.min_d(hw, hh);
+    if (g.uk > 0.0) { small = m.min_d(m.min_d(g.aw, g.ah), m.min_d(g.bw, g.bh)) * 0.5; }
+    let bev: f64 = m.max_d(m.min_d(g.bevel, small * 0.85), 0.5);
+    let thick: f64 = g.thickness * bev / m.max_d(g.bevel, 0.5);
+
+    // Partial coverage shades the centroid of the covered interval. A
+    // negative depth used to amplify rim light outside the geometric edge.
+    let depth: f64 = m.min_d(m.max_d(0.0 - s.d, 0.5 * c), bev * 8.0);
+    let u: f64 = m.saturate(depth / bev);
+    // Convex circular fillet: h(u) = sqrt(1-(1-u)^2), dh/du = q / sqrt(1-q^2).
+    // (A squircle fillet, (1-q^4)^1/4, concentrates all its slope in the last
+    // few pixels: the lens band came out 3 px wide and nobody could see it.)
+    let q: f64 = 1.0 - u;
+    let base: f64 = m.max_d(1.0 - q * q, 0.0001);
+    let dh: f64 = q / m.sqrt_d(base);
+    let slope: f64 = thick * dh / bev;
+
+    // Micro-facets (CPU only): frost perturbs the normal with value noise.
+    let fgx: f64 = s.gx;
+    let fgy: f64 = s.gy;
+    let nsx: f64 = slope * fgx;
+    let nsy: f64 = slope * fgy;
+    if (g.frost > 0.0) {
+        let n1: f64 = m.value_noise2(px * 0.55, py * 0.55) - 0.5;
+        let n2: f64 = m.value_noise2(px * 0.55 + 37.0, py * 0.55 + 11.0) - 0.5;
+        let a: f64 = g.frost * g.thickness * 0.10;
+        nsx = nsx + n1 * a;
+        nsy = nsy + n2 * a;
+    }
+    let inv: f64 = 1.0 / m.len3(nsx, nsy, 1.0);
+    let nx: f64 = nsx * inv;
+    let ny: f64 = nsy * inv;
+    let nz: f64 = inv;
+
+    // Use the Snell displacement at a representative 45 degree incidence
+    // to scale the smooth lens. The bounded profile keeps the sampling
+    // map monotone at grazing angles, even on a narrow bevel.
+    let eta: f64 = 1.0 / m.max_d(g.ior, 1.0);
+    let lens_raw: f64 = thick * g.refr * lens_strength(g.ior);
+    let lens_cap: f64 = bev * 0.50;
+    let lr: f64 = lens_raw / lens_cap;
+    let lens_d: f64 = lens_raw / m.sqrt_d(1.0 + lr * lr);
+    let fu: f64 = q * q * q * (1.0 + 1.5 * u);
+    let disp: f64 = lens_d * fu;
+    let ox: f64 = 0.0 - fgx * disp;
+    let oy: f64 = 0.0 - fgy * disp;
+    // Dispersion: blue refracts more than red, as a fraction of the shift, so
+    // the fringe lives where the lens is strongest and fades with it.
+    let ds: f64 = g.dispersion;
+    let c_r: m.V3 = hdr.snap_sample(fb, px + ox * (1.0 - ds), py + oy * (1.0 - ds));
+    let c_g: m.V3 = hdr.snap_sample(fb, px + ox, py + oy);
+    let c_b: m.V3 = hdr.snap_sample(fb, px + ox * (1.0 + ds), py + oy * (1.0 + ds));
+    let sr: f64 = c_r.x;
+    let sg: f64 = c_g.y;
+    let sb: f64 = c_b.z;
+
+    // ── light-backdrop edge ──
+    // Over white, refraction bends white into white and a white rim adds
+    // white: the glass vanishes. Apple's answer is a darker refracted band and
+    // a crisp dark line just inside the outline, so the edge is defined by
+    // shade instead of light. `light` is how bright the backdrop behind this
+    // pixel is, scaled by adaptive contrast.
+    let lum0: f64 = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    let light: f64 = m.smoothstep(0.25, 0.80, lum0) * g.adapt;
+    let lband: f64 = m.exp_d(0.0 - depth / (bev * 0.45));
+    // The dark line is a ring just inside the specular rim (highlight, then
+    // shade), so the edge reads crisp rather than as one soft gradient. It is
+    // only for genuinely bright backdrops (its own, later ramp): over mid-grey
+    // a ring at the band's ramp read as a line drawn on, not as glass.
+    let lt: f64 = (depth - g.rim_w * 1.6) / (g.rim_w * 1.1);
+    let lline: f64 = m.exp_d(0.0 - lt * lt);
+    // The ring is shade on the inner wall below the key-lit rim, so it fades
+    // on the edges turned away from the light: under a bottom edge the drop
+    // shadow already draws the dark, and a ring there made shadow, rim, ring
+    // read as a grey double edge (the light panel's bottom).
+    let rl2: f64 = m.len2(g.lx, g.ly);
+    let rface: f64 = 0.0;
+    if (rl2 > 1e-6) { rface = (fgx * g.lx + fgy * g.ly) / rl2; }
+    let rfar: f64 = m.smoothstep(0.15, 0.80, m.saturate(0.0 - rface));
+    let lring: f64 = m.smoothstep(0.50, 0.92, lum0) * g.adapt * (1.0 - 0.85 * rfar);
+    let lshade: f64 = 1.0 - light * 0.25 * lband - lring * 0.50 * lline;
+
+    // ── vibrancy + adaptive contrast ──
+    // Saturation about the pixel's own luminance, then a lift on dark and a
+    // dim on bright backdrops. Both vanish at vib = 1, adapt = 0.
+    let lum: f64 = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    sr = m.max_d(lum + (sr - lum) * g.vib, 0.0);
+    sg = m.max_d(lum + (sg - lum) * g.vib, 0.0);
+    sb = m.max_d(lum + (sb - lum) * g.vib, 0.0);
+    let lift: f64 = g.adapt * 0.045 * (1.0 - m.smoothstep(0.0, 0.30, lum));
+    let dim: f64 = 1.0 - g.adapt * 0.14 * m.smoothstep(0.30, 1.0, lum);
+    sr = sr * dim + lift;
+    sg = sg * dim + lift;
+    sb = sb * dim + lift * 1.04;
+
+    // ── legibility: compress bright transmission toward a 0.16 ceiling ──
+    if (g.legibility > 0.0) {
+        let lum2: f64 = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+        let q2: f64 = lum2 / 0.16;
+        let kl: f64 = 1.0 / m.sqrt_d(1.0 + q2 * q2);
+        let sl: f64 = 1.0 - m.saturate(g.legibility) * (1.0 - kl);
+        // Dimming a saturated colour muddies it (yellow goes olive); lift
+        // its chroma in proportion, as Apple's vibrancy does under dark glass.
+        let lum3: f64 = lum2 * sl;
+        let ch: f64 = 1.0 + 0.7 * (1.0 - sl);
+        sr = m.max_d(lum3 + (sr * sl - lum3) * ch, 0.0);
+        sg = m.max_d(lum3 + (sg * sl - lum3) * ch, 0.0);
+        sb = m.max_d(lum3 + (sb * sl - lum3) * ch, 0.0);
+    }
+
+    // ── milk: the light-appearance frost ──
+    // Mute the backdrop's colour, then mix in a cool white veil that thins
+    // over the lens band (so the edge shows refraction, not paint).
+    if (g.milk > 0.0) {
+        let mk: f64 = m.saturate(g.milk);
+        let lm: f64 = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+        let keep: f64 = 1.0 - 0.45 * mk;
+        sr = lm + (sr - lm) * keep;
+        sg = lm + (sg - lm) * keep;
+        sb = lm + (sb - lm) * keep;
+        let thin: f64 = 1.0 - 0.40 * m.exp_d(0.0 - depth / (bev * 0.50));
+        let va: f64 = 0.72 * mk * thin;
+        sr = sr * (1.0 - va) + va * 0.86;
+        sg = sg * (1.0 - va) + va * 0.88;
+        sb = sb * (1.0 - va) + va * 0.92;
+    }
+
+    // ── Beer-Lambert absorption over the path through the slab ──
+    let sin_i: f64 = m.saturate(m.len2(nx, ny));
+    let sin_t: f64 = sin_i * eta;
+    let cos_t: f64 = m.sqrt_d(m.saturate(1.0 - sin_t * sin_t));
+    let path: f64 = thick / m.max_d(cos_t, 0.25);
+    let od: f64 = g.absorb * path;
+    let tr: f64 = m.exp_d(0.0 - od * (1.0 - g.tint.x * 0.92));
+    let tg: f64 = m.exp_d(0.0 - od * (1.0 - g.tint.y * 0.92));
+    let tb: f64 = m.exp_d(0.0 - od * (1.0 - g.tint.z * 0.92));
+
+    // ── face sheen: a wide, weak diagonal gloss across the flat face ──
+    let sxp: f64 = px - cx;
+    let syp: f64 = py - cy;
+    let along: f64 = sxp * 0.82 + syp * 0.57;
+    let span: f64 = g.w * 0.42 + g.h * 0.42;
+    let streak: f64 = 1.0 - m.saturate(sat_abs(along / span));
+    let sheen_face: f64 = g.sheen * streak * streak * streak;
+
+    // ── inner contact shadow + edge darkening ──
+    let ao: f64 = 1.0 - g.inner_ao * m.exp_d(0.0 - depth / (bev * 0.55));
+    let dark: f64 = 1.0 - g.edge_dark * m.exp_d(0.0 - depth / (bev * 0.30));
+
+    let gain: f64 = g.gain;
+    let trans_r: f64 = sr * tr * ao * dark * lshade * gain;
+    let trans_g: f64 = sg * tg * ao * dark * lshade * gain;
+    let trans_b: f64 = sb * tb * ao * dark * lshade * gain;
+
+    // ── Fresnel reflection of the studio environment ──
+    let fres_raw: f64 = m.fresnel_dielectric(nz, g.ior);
+    let fres: f64 = fres_raw * fres_raw;
+    let rx: f64 = 2.0 * nx * nz;
+    let ry: f64 = 2.0 * ny * nz;
+    let rz: f64 = 2.0 * nz * nz - 1.0;
+    let env: m.V3 = environment(rx, ry, rz, g.lx, g.ly, g.lz);
+    let refl_r: f64 = env.x * fres * g.refl * 0.88;
+    let refl_g: f64 = env.y * fres * g.refl * 0.96;
+    let refl_b: f64 = env.z * fres * g.refl * 1.06;
+
+    // ── specular: key lobe + fill lobe, held at their flat-face value ──
+    // Glass is not plastic. On the bevel normal these broad Blinn-Phong lobes
+    // (exponent ~20 at rough 0.3) first peaked half-way across the bevel, a
+    // 0.16 grey band over dark glass (the "milky bevel"), so they were capped
+    // at their face value. Capped only, each lobe still fell away on its OWN
+    // far side (the fill, lit from below, dimmed the top bevel; the key the
+    // bottom), and every edge read rim -> darker groove 4-7 px in -> face: a
+    // tray lip. So the lobes are the face's gloss everywhere; the edge is
+    // drawn by the rim (a thin specular line) and the lens alone.
+    let rr: f64 = m.max_d(g.rough, 0.02);
+    let expo: i32 = (2.0 / (rr * rr) - 2.0) as i32;
+    if (expo < 2) { expo = 2; }
+    let hz: f64 = g.lz + 1.0;
+    let hl: f64 = 1.0 / m.len3(g.lx, g.ly, hz);
+    let hfz: f64 = g.fz + 1.0;
+    let hfl: f64 = 1.0 / m.len3(g.fx, g.fy, hfz);
+    let spec_key2: f64 = g.spec * m.powi_d(hz * hl, expo) * m.smoothstep(0.0, 0.35, m.saturate(g.lz));
+    let spec_fill: f64 = g.spec * g.fill * m.powi_d(hfz * hfl, expo / 3);
+
+    // ── pointer light ──
+    // A soft radial light on the face around the pointer, sized to the shape.
+    let pg: f64 = 0.0;
+    if (g.pglow > 0.0) {
+        let pr: f64 = small * 1.6 + 24.0;
+        let pdx: f64 = px - g.mx;
+        let pdy: f64 = py - g.my;
+        pg = g.pglow * m.exp_d(0.0 - (pdx * pdx + pdy * pdy) / (pr * pr));
+    }
+
+    // ── the specular rim ──
+    // A thin bright line just inside the outline. The edge facing the key light
+    // is brightest; the OPPOSITE edge lights up too (light that entered at the
+    // lit side and reflects off the far wall inside the slab) — the two-sided
+    // highlight is the signature of a liquid-glass edge. The sides square to
+    // the light keep a faint base line so the outline never disappears.
+    let l2: f64 = m.len2(g.lx, g.ly);
+    let lxn: f64 = 0.0;
+    let lyn: f64 = 0.0;
+    if (l2 > 1e-6) { lxn = g.lx / l2; lyn = g.ly / l2; }
+    let facing: f64 = fgx * lxn + fgy * lyn;
+    let fpos: f64 = m.saturate(facing);
+    let fneg: f64 = m.saturate(0.0 - facing);
+    let key_side: f64 = fpos * fpos * fpos;
+    let far_side: f64 = fneg * fneg * fneg * 0.55;
+    let rim_fall: f64 = m.exp_d(0.0 - depth / m.max_d(g.rim_w, 0.01));
+    let rim_term: f64 = g.rim * rim_fall * (0.16 + key_side + far_side) * (1.0 + 2.0 * pg)
+                        * (1.0 - 0.35 * light);
+    // Inner glow: the same light spread over the bevel, brighter toward the key.
+    let glow_fall: f64 = m.exp_d(0.0 - depth / (bev * 0.42));
+    let glow_term: f64 = g.glow * glow_fall * (0.30 + 0.70 * fpos + 0.35 * fneg) * (1.0 + pg)
+                         * (1.0 - 0.50 * light);
+    // On legible (dark) glass the pointer's face light is held to a third:
+    // it lifted the smoky face under nearby text by ~0.03 linear, which took
+    // secondary text on the panel from 5.2:1 to 4.3:1. The rim keeps it all.
+    let face_pg: f64 = pg * 0.10 * (1.0 - 0.65 * m.saturate(g.legibility));
+
+    let lit: f64 = spec_key2 + spec_fill;
+    let add: f64 = rim_term + glow_term + face_pg;
+    let out_r: f64 = trans_r + refl_r + lit * 0.94 + add + sheen_face;
+    let out_g: f64 = trans_g + refl_g + lit * 0.98 + add + sheen_face * 1.02;
+    let out_b: f64 = trans_b + refl_b + lit * 1.04 + add * 1.03 + sheen_face * 1.06;
+    return m.v3(out_r, out_g, out_b);
+}
+
+// ── the drop shadow that makes the panel sit above the surface ─────────────
+//
+// Two lobes: a wide ambient occlusion-like one and a tight contact one. Both
+// are evaluated analytically from the shape's distance field, so the shadow
+// follows a squircle outline exactly (no texture, no blur pass) and stays
+// correct at any corner radius or bevel.
+
+// The public entry points (`shadow`, `paint`, `paint_shadowed`) take a Glass
+// and shadow numbers in POINTS and convert them to device pixels with the
+// framebuffer's scale (hdr.fb_scale), exactly as cmds.glass_cmd does for the
+// GPU path, so both paths draw the same picture at 2x. `eval` works in device
+// pixels and is only called by them.
+pub fn shadow(g: Glass, fb: @borrows_mut *hdr.Fb, dx: f64, dy: f64,
+              ambient_r: f64, ambient_a: f64,
+              contact_r: f64, contact_a: f64) void {
+    let s: f64 = hdr.fb_scale(fb);
+    shadow_px(glass_scale(g, s), fb, dx * s, dy * s, ambient_r * s, ambient_a,
+              contact_r * s, contact_a);
+}
+
+// The shadow's box, in device pixels: the shape's box grown by the offset (on
+// its side only) and the lobes' reach. render/gpu.syl uses the same numbers so
+// both paths cover the same pixels.
+pub fn shadow_reach(amb_r: f64, con_r: f64) f64 {
+    return m.max_d(amb_r * 2.0, con_r * 1.2) + 3.0;
+}
+pub fn shadow_x0(g: Glass, dx: f64, amb_r: f64, con_r: f64) i32 {
+    return m.floor_d(g.x + m.min_d(dx, 0.0) - shadow_reach(amb_r, con_r)) as i32;
+}
+pub fn shadow_x1(g: Glass, dx: f64, amb_r: f64, con_r: f64) i32 {
+    return m.ceil_d(g.x + g.w + m.max_d(dx, 0.0) + shadow_reach(amb_r, con_r)) as i32;
+}
+pub fn shadow_y0(g: Glass, dy: f64, amb_r: f64, con_r: f64) i32 {
+    return m.floor_d(g.y + m.min_d(dy, 0.0) - shadow_reach(amb_r, con_r)) as i32;
+}
+pub fn shadow_y1(g: Glass, dy: f64, amb_r: f64, con_r: f64) i32 {
+    return m.ceil_d(g.y + g.h + m.max_d(dy, 0.0) + shadow_reach(amb_r, con_r)) as i32;
+}
+
+// The distance a shadow lobe falls off from: the shape moved by (ox, oy). A
+// merged pair uses the merged outline itself (the smooth union), so the bridge
+// casts a bridge-shaped shadow instead of a bounding capsule's; a single shape
+// uses an exact rounded box (the squircle's field saturates far outside it).
+fn shadow_dist(g: Glass, px: f64, py: f64, ox: f64, oy: f64) f64 {
+    let hw: f64 = g.w * 0.5;
+    let hh: f64 = g.h * 0.5;
+    let cx: f64 = g.x + hw;
+    let cy: f64 = g.y + hh;
+    if (g.uk > 0.0) {
+        let s: sdf.Sd = outline(g, cx, cy, hw, hh, px - ox, py - oy);
+        return s.d;
+    }
+    let r: sdf.Sd = sdf.round_box(cx + ox, cy + oy, hw, hh, shadow_radius(g, hw, hh), px, py);
+    return r.d;
+}
+
+// max(d, 0), rounded over [-w, w] so the falloff has no crease where it meets
+// the plateau under an offset shape (C1: value and slope continuous).
+pub fn soft_pos(d: f64, w: f64) f64 {
+    if (d >= w) { return d; }
+    if (d <= 0.0 - w) { return 0.0; }
+    let t: f64 = d + w;
+    return t * t / (4.0 * w);
+}
+
+// Shadow opacity at one pixel.
+//
+// The lobes are measured from the OFFSET shape, and they are full strength
+// everywhere inside it (the plateau): a shadow dropped 8 pt is dark directly
+// under the panel's lower edge, not only past the offset outline. The old
+// shadow painted only outside the offset outline, so any vertical offset left
+// an unshadowed slab between the panel and its shadow.
+//
+// What is masked is the CASTING shape (no offset), with the complement of the
+// panel's own anti-aliased coverage, so the shadow meets the glass edge with
+// no gap and no double darkening, and a shadow drawn before a separate
+// snapshot (shadow_cmd, then glass) never lands under the glass.
+//
+// The contact lobe sits at 40% of the offset: occlusion right under a surface
+// does not travel with the key light the way the ambient shadow does.
+pub fn shadow_alpha(g: Glass, px: f64, py: f64, dx: f64, dy: f64,
+                    amb_r: f64, amb_a: f64, con_r: f64, con_a: f64) f64 {
+    return shadow_alpha_k(g, px, py, dx, dy, amb_r, amb_a, con_r, con_a, 0);
+}
+
+// `scrim` != 0 drops the casting-shape mask: the lobes darken INSIDE the
+// shape too (a content scrim, see `legible_scrim`), not only around it.
+pub fn shadow_alpha_k(g: Glass, px: f64, py: f64, dx: f64, dy: f64,
+                      amb_r: f64, amb_a: f64, con_r: f64, con_a: f64, scrim: i32) f64 {
+    let hw: f64 = g.w * 0.5;
+    let hh: f64 = g.h * 0.5;
+    let mask: f64 = 1.0;
+    if (scrim == 0) {
+        let cast: sdf.Sd = outline(g, g.x + hw, g.y + hh, hw, hh, px, py);
+        mask = m.saturate(0.5 + cast.d);
+    }
+    if (mask <= 0.0) { return 0.0; }
+    let da: f64 = soft_pos(shadow_dist(g, px, py, dx, dy), amb_r * 0.25);
+    let dc: f64 = soft_pos(shadow_dist(g, px, py, dx * 0.4, dy * 0.4), con_r * 0.5);
+    // Polynomial falloff, not exponential: it reaches exactly zero at its own
+    // reach, so the pass cannot leave a rectangular step at the edge of its
+    // bounding box, and it costs one multiply instead of pow+exp.
+    let ta: f64 = m.saturate(1.0 - da / (amb_r * 1.9));
+    let tc: f64 = m.saturate(1.0 - dc / (con_r * 1.1));
+    let amb: f64 = amb_a * ta * ta * ta * ta;
+    let con: f64 = con_a * tc * tc * tc;
+    return m.saturate(amb + con) * mask;
+}
+
+// As `shadow`, with everything already in device pixels.
+pub fn shadow_px(g: Glass, fb: @borrows_mut *hdr.Fb, dx: f64, dy: f64,
+              ambient_r: f64, ambient_a: f64,
+              contact_r: f64, contact_a: f64) void {
+    shadow_px_k(g, fb, dx, dy, ambient_r, ambient_a, contact_r, contact_a, 0);
+}
+
+pub fn shadow_px_k(g: Glass, fb: @borrows_mut *hdr.Fb, dx: f64, dy: f64,
+              ambient_r: f64, ambient_a: f64,
+              contact_r: f64, contact_a: f64, scrim: i32) void {
+    let x0: i32 = shadow_x0(g, dx, ambient_r, contact_r);
+    let x1: i32 = shadow_x1(g, dx, ambient_r, contact_r);
+    let y0: i32 = shadow_y0(g, dy, ambient_r, contact_r);
+    let y1: i32 = shadow_y1(g, dy, ambient_r, contact_r);
+    let py: i32 = y0;
+    while (py < y1) {
+        let px: i32 = x0;
+        while (px < x1) {
+            let fx: f64 = (px as f64) + 0.5;
+            let fy: f64 = (py as f64) + 0.5;
+            let a: f64 = shadow_alpha_k(g, fx, fy, dx, dy, ambient_r, ambient_a,
+                                        contact_r, contact_a, scrim);
+            if (a > 0.002) {
+                hdr.fb_blend(fb, px, py, m.v3(0.0, 0.0, 0.0), a);
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// ── legibility without tint: the content scrim ─────────────────────────────
+//
+// Clear glass transmits the wallpaper as it is, so text on it can land on a
+// hot spot. Tinting the whole surface (legibility, milk) fixes that by hiding
+// the glass. A scrim fixes it where the text is: a soft, feathered, low-alpha
+// shade under one text run or control, full strength over the run's box and
+// falling to exactly zero `feather` * 1.9 outside it (the shadow's quartic
+// lobe, so there is no edge to see). The rest of the surface stays clear.
+//
+// `strength` is the shade's alpha over the run (0.25-0.45 is typical);
+// `scrim_strength_for` picks it from a measured backdrop luminance. The
+// component layer calls it BEFORE drawing the text, after the glass:
+//     gp.legible_scrim(fb, x, y, w, h, r, feather, strength)   (CPU or GPU)
+//     glass.legible_scrim(fb, ...)                             (CPU only)
+// Everything is in POINTS (like `shadow`), converted with hdr.fb_scale.
+pub fn scrim_glass(x: f64, y: f64, w: f64, h: f64, r: f64) Glass {
+    let g: Glass = glass_default(x, y, w, h);
+    g.radius = m.max_d(r, 0.01);
+    return g;
+}
+
+pub fn legible_scrim(fb: @borrows_mut *hdr.Fb, x: f64, y: f64, w: f64, h: f64,
+                     r: f64, feather: f64, strength: f64) void {
+    if (strength <= 0.0) { return; }
+    let s: f64 = hdr.fb_scale(fb);
+    let g: Glass = glass_scale(scrim_glass(x, y, w, h, r), s);
+    shadow_px_k(g, fb, 0.0, 0.0, feather * s, strength, s, 0.0, 1);
+}
+
+// The `pct` percentile (0..1) of linear luminance over a box (points) of a
+// CPU framebuffer: what a content layer that renders on the CPU, or that
+// probes its backdrop once, feeds to `scrim_strength_for`. 64-bin histogram
+// over [0, 1], so the result is good to 1/64.
+pub fn backdrop_lum(fb: @borrows *hdr.Fb, x: f64, y: f64, w: f64, h: f64, pct: f64) f64 {
+    let s: f64 = hdr.fb_scale(fb);
+    let x0: i32 = m.max_d(m.floor_d(x * s), 0.0) as i32;
+    let y0: i32 = m.max_d(m.floor_d(y * s), 0.0) as i32;
+    let x1: i32 = m.min_d(m.ceil_d((x + w) * s), hdr.fb_w_pt(fb) * s) as i32;
+    let y1: i32 = m.min_d(m.ceil_d((y + h) * s), hdr.fb_h_pt(fb) * s) as i32;
+    // 64 i64 counters: every non-byte element is an 8-byte word here.
+    let hp: *i64 = _zag_malloc(64 * 8) as *i64;
+    let k: i32 = 0;
+    while (k < 64) { hp[k] = 0; k = k + 1; }
+    let n: i64 = 0;
+    let py: i32 = y0;
+    while (py < y1) {
+        let px: i32 = x0;
+        while (px < x1) {
+            let c: m.V3 = hdr.fb_get(fb, px, py);
+            let l: f64 = m.saturate(0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z);
+            let b: i32 = (l * 63.999) as i32;
+            hp[b] = hp[b] + 1;
+            n = n + 1;
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+    let want: i64 = ((n as f64) * m.saturate(pct)) as i64;
+    let acc: i64 = 0;
+    let out: f64 = 1.0;
+    let found: bool = false;
+    let i: i32 = 0;
+    while (i < 64) {
+        acc = acc + hp[i];
+        if (!found && acc > want) { out = ((i as f64) + 1.0) / 64.0; found = true; }
+        i = i + 1;
+    }
+    _zag_free(hp as *i8);
+    return out;
+}
+
+// The scrim alpha that brings WHITE text to `target` contrast (e.g. 4.5) over
+// a backdrop of linear luminance `lum` (0 when it already passes). White on a
+// background L has contrast 1.05 / (L + 0.05); a black shade of alpha a
+// leaves L (1 - a).
+pub fn scrim_strength_for(lum: f64, target: f64) f64 {
+    let lmax: f64 = 1.05 / target - 0.05;
+    if (lum <= lmax) { return 0.0; }
+    return m.saturate(1.0 - lmax / lum);
+}
+
+// ── paint a panel ─────────────────────────────────────────────────────────
+//
+// Snapshots the backdrop (expanded by everything the material can reach),
+// blurs it, then evaluates the material per pixel. Called in paint order, this
+// is what makes stacked glass correct: the second panel's snapshot contains the
+// first panel's output.
+
+// How far beyond its outline a panel snapshots the backdrop, in device pixels:
+// the largest refraction offset, plus 4 sigma of blur (2 x the radius; the
+// Gaussian's weight past that is 3e-5, so the snapshot's clamped edge never
+// shows), plus dispersion slop. It was 8 sigma: for a whole-window panel that
+// was 0.8 Mpx of snapshot, copy and downsample for nothing. render/gpu.syl's
+// `panel_layout` uses this function, so both paths cut the same region.
+pub fn snap_reach(g: Glass) f64 {
+    let max_shift: f64 = m.min_d(m.abs_d(g.thickness * g.refr) * lens_strength(g.ior),
+                                    m.max_d(g.bevel, 0.5) * 0.5);
+    return max_shift * (1.0 + m.abs_d(g.dispersion)) + g.blur * 2.0 + 6.0;
+}
+
+pub fn paint(g0: Glass, fb: @borrows_mut *hdr.Fb) void {
+    paint_px(glass_scale(g0, hdr.fb_scale(fb)), fb);
+}
+
+// As `paint`, with the Glass already in device pixels.
+pub fn paint_px(g: Glass, fb: @borrows_mut *hdr.Fb) void {
+    // Snapshot reach: max refraction offset + blur kernel + dispersion slop.
+    let reach: f64 = snap_reach(g);
+    let x0: i32 = m.floor_d(g.x - reach) as i32;
+    let y0: i32 = m.floor_d(g.y - reach) as i32;
+    let x1: i32 = m.ceil_d(g.x + g.w + reach) as i32;
+    let y1: i32 = m.ceil_d(g.y + g.h + reach) as i32;
+    hdr.fb_snap(fb, x0, y0, x1, y1);
+    // Always, even with a zero radius: `snap_get` reads the blur buffer, so a
+    // no-blur panel still has to have it filled.
+    hdr.fb_blur(fb, g.blur);
+
+    let py: i32 = m.floor_d(g.y) as i32;
+    let py1: i32 = m.ceil_d(g.y + g.h) as i32;
+    let px0: i32 = m.floor_d(g.x) as i32;
+    let px1: i32 = m.ceil_d(g.x + g.w) as i32;
+    while (py < py1) {
+        let px: i32 = px0;
+        while (px < px1) {
+            let fx: f64 = (px as f64) + 0.5;
+            let fy: f64 = (py as f64) + 0.5;
+            let cov: f64 = 1.0;
+            let c: m.V3 = eval(g, fb, fx, fy, &cov);
+            if (cov > 0.0) {
+                hdr.fb_blend(fb, px, py, c, cov);
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// Paint a panel WITH its drop shadow, in the order the GPU executor uses:
+// snapshot the backdrop first, then draw the shadow, then blur and evaluate.
+// Drawing the shadow before the snapshot (shadow() then paint()) lets the
+// material refract its own shadow — a smoked rim the GPU path never shows —
+// so the CPU reference and the GPU frame disagree. This is the call that
+// matches `cmds.glass_cmd(.., shadow_on = 1, ..)` pixel for pixel.
+pub fn paint_shadowed(g0: Glass, fb: @borrows_mut *hdr.Fb, dx0: f64, dy0: f64,
+                      ambient_r0: f64, ambient_a: f64,
+                      contact_r0: f64, contact_a: f64) void {
+    let sc: f64 = hdr.fb_scale(fb);
+    let g: Glass = glass_scale(g0, sc);
+    let dx: f64 = dx0 * sc;
+    let dy: f64 = dy0 * sc;
+    let ambient_r: f64 = ambient_r0 * sc;
+    let contact_r: f64 = contact_r0 * sc;
+    // Must equal render/gpu.syl's `panel_layout` reach: the blur clamps at the
+    // snapshot's edge, so a different region is a different picture.
+    let reach: f64 = snap_reach(g);
+    let x0: i32 = m.floor_d(g.x - reach) as i32;
+    let y0: i32 = m.floor_d(g.y - reach) as i32;
+    let x1: i32 = m.ceil_d(g.x + g.w + reach) as i32;
+    let y1: i32 = m.ceil_d(g.y + g.h + reach) as i32;
+    hdr.fb_snap(fb, x0, y0, x1, y1);
+    if (ambient_a > 0.0) {
+        shadow_px(g, fb, dx, dy, ambient_r, ambient_a, contact_r, contact_a);
+    }
+    hdr.fb_blur(fb, g.blur);
+    eval_region(g, fb);
+}
+
+fn eval_region(g: Glass, fb: @borrows_mut *hdr.Fb) void {
+    let py: i32 = m.floor_d(g.y) as i32;
+    let py1: i32 = m.ceil_d(g.y + g.h) as i32;
+    let px0: i32 = m.floor_d(g.x) as i32;
+    let px1: i32 = m.ceil_d(g.x + g.w) as i32;
+    while (py < py1) {
+        let px: i32 = px0;
+        while (px < px1) {
+            let fx: f64 = (px as f64) + 0.5;
+            let fy: f64 = (py as f64) + 0.5;
+            let cov: f64 = 1.0;
+            let c: m.V3 = eval(g, fb, fx, fy, &cov);
+            if (cov > 0.0) {
+                hdr.fb_blend(fb, px, py, c, cov);
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// ── record packing ────────────────────────────────────────────────────────
+//
+// The recorded draw list (render/cmds.syl) has a fixed number of f64 lanes per
+// command, fewer than a W6 Glass has fields. Pairs of values that only need
+// 1/64-pixel precision share a lane: each is offset into [0, 16384) pixels,
+// quantised to 1/64 and stored as a 20-bit integer, two per f64 (exact: 40
+// bits of a 53-bit mantissa). `pack2`/`unpack_hi`/`unpack_lo` are the only
+// encoding; cmds.syl calls them and nothing else knows the layout.
+
+fn q64(v: f64) f64 {
+    let t: f64 = m.clamp_d(v + 4096.0, 0.0, 16383.98) * 64.0;
+    return m.floor_d(t + 0.5);
+}
+
+pub fn pack2(a: f64, b: f64) f64 {
+    return q64(a) * 1048576.0 + q64(b);
+}
+
+pub fn unpack_hi(v: f64) f64 {
+    let hi: f64 = m.floor_d(v / 1048576.0);
+    return hi / 64.0 - 4096.0;
+}
+
+pub fn unpack_lo(v: f64) f64 {
+    let hi: f64 = m.floor_d(v / 1048576.0);
+    return (v - hi * 1048576.0) / 64.0 - 4096.0;
+}

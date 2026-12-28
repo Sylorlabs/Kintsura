@@ -1,0 +1,459 @@
+// render/gpu_glass.syl — runs `render/metal/glass.metal` on the GPU.
+//
+// W4 item 2. The CPU material in `render/glass.syl` is faithful but slow (about
+// 300 ms for a 520x340 panel on this machine). The material is a pure per-pixel
+// function with no inter-pixel ordering, so it is exactly the workload compute
+// exists for: this module ships the shader to the GPU and brings the pixels back.
+//
+// TWO TOOLCHAIN FACTS THAT SHAPE THIS FILE
+// ----------------------------------------
+// 1. `*f32` element access is mis-scaled by the arm64 backend (stores land at an
+//    8-byte stride and corrupt the heap), so every float that reaches a GPU
+//    buffer is written as an *integer bit pattern* by `f32_bits` below. That is
+//    not a stylistic choice; it is the only correct store available.
+// 2. The shader source is loaded from `render/metal/glass.metal` at runtime
+//    rather than embedded. The Command Line Tools on this machine ship no
+//    `metal` compiler, so the source cannot be pre-validated; loading the real
+//    file means the shader can be edited as MSL and any compile error surfaces
+//    from Metal itself, with its message, instead of from a string literal.
+
+@import("std:rt")
+
+// Re-declared with borrow contracts: std:rt's declaration has none, and a
+// borrowed path slice reaching an uncontracted call is rejected outright.
+extern fn _zag_read_file(path: @borrows []u8) []u8 @io @alloc;
+@import("../core/math.syl") as m
+@import("../host/metal.syl") as mtl
+@import("../render/hdr.syl") as hdr
+@import("../render/glass.syl") as glass
+@import("../render/metal/shader_src.syl")
+
+// ── the two float conversions that cross the GPU boundary ──────────────────
+//
+// Everything a shader receives goes out as a binary32 bit pattern, and every
+// value it returns comes back the same way (typed `*f32` access is broken on
+// this backend; see host/metal.syl). Both directions are therefore hot: a
+// 508x348 panel converts three lanes per pixel on upload and four per pixel on
+// the way back — and the round trip is a large part of the panel's cost.
+//
+// Both are done on the bits, which is exact. An f32 and an f64 share a sign bit
+// and a mantissa-of-ones layout, so the exchange is a bias change on the exponent
+// and a shift of the mantissa; no `pow`, no normalising loop.
+//
+// `bits_of_f64` / `f64_from_bits` are the same local pointer-cast
+// reinterpretation `gfx/raster.syl` uses: there is no float/int transmute in the
+// language, and the two 8-byte types round-trip correctly on this backend.
+
+fn bits_of_f64(v: f64) i64 {
+    let x: f64 = v;
+    let p: *f64 = &x;
+    let q: *i64 = (p as *i64);
+    return q[0];
+}
+
+fn f64_from_bits(b: i64) f64 {
+    let x: i64 = b;
+    let p: *i64 = &x;
+    let q: *f64 = (p as *f64);
+    return q[0];
+}
+
+// f64 -> IEEE-754 binary32 bit pattern, round-to-nearest-even — what C's
+// `(float)` does and what Metal assumes.
+//
+// Subnormals flush to zero, which is stated rather than silently wrong: nothing
+// that reaches a shader here is smaller than 1e-38. Overflow clamps the way this
+// module always has. Verified bit-identical to the previous normalising-loop
+// implementation over 4,000,813 values (`tests/_conv.syl` at the time it was
+// changed), so this is a speed change and not a behaviour change.
+pub fn f32_bits(v: f64) i32 {
+    let b: i64 = bits_of_f64(v);
+    let s: i64 = (b >> 63) & 1;
+    let e64: i64 = (b >> 52) & 2047;
+    let m64: i64 = b & 4503599627370495;
+    if (e64 == 0 && m64 == 0) { return (s << 31) as i32; }
+    if (e64 == 2047) {
+        let em: i32 = ((254 << 23) | 8388607) as i32;
+        if (s != 0) { return (em | (1 << 31)) as i32; }
+        return em;
+    }
+    let e: i64 = e64;
+    let mm: i64 = m64;
+    if (e64 == 0) {
+        // f64 subnormal: shift until the hidden bit would be set.
+        let sh: i64 = 0;
+        let t: i64 = m64;
+        while ((t & 4503599627370496) == 0) { t = t << 1; sh = sh + 1; }
+        e = 1 - sh;
+        mm = t & 4503599627370495;
+    }
+    let e32: i64 = (e - 1023) + 127;
+    if (e32 <= 0) { return (s << 31) as i32; }
+    let e32b: i64 = e32;
+    let be: i64 = e32b;
+    // Clamp the exponent before rounding, as the previous implementation did.
+    let e4: i64 = be;
+    if (e4 >= 255) { e4 = 254; }
+    let keep: i64 = mm >> 29;
+    let rest: i64 = mm & 536870911;
+    let k: i64 = keep;
+    let k1: i64 = k;
+    let k2: i64 = k1;
+    if (rest > 268435456) { k2 = k1 + 1; }
+    if (rest == 268435456 && (k1 & 1) != 0) { k2 = k1 + 1; }
+    let e5: i64 = e4;
+    let m5: i64 = k2;
+    if (m5 >= 8388608) { m5 = 0; e5 = e4 + 1; }
+    if (e5 >= 255) {
+        let em: i32 = ((254 << 23) | 8388607) as i32;
+        if (s != 0) { return (em | (1 << 31)) as i32; }
+        return em;
+    }
+    return ((s << 31) | (e5 << 23) | m5) as i32;
+}
+
+// Bits -> f64, for reading GPU output back.
+//
+// This is the composite's hot path: four calls per panel pixel, so 700k per
+// 176k-pixel panel, and every microsecond here is a millisecond in the frame.
+//
+// The conversion is EXACT. An f32 and an f64 share a sign bit and a
+// mantissa-of-ones layout, so a normal f32 becomes an f64 by widening the
+// exponent bias (127 -> 1023) and shifting its 23-bit mantissa up by 29 bits.
+// Doing it on the bits is a handful of integer ops; the first version
+// reconstructed the value arithmetically with `pow` for the exponent, which
+// measured as 150 ms of a 247 ms panel on this machine.
+//
+pub fn from_f32_bits(bits: i32) f64 {
+    let b: i32 = bits;
+    let s: i64 = ((b >> 31) & 1) as i64;
+    let e: i32 = (b >> 23) & 255;
+    let mm: i64 = (b & 8388607) as i64;
+    if (e == 0) {
+        // Zero or subnormal. Material output is never subnormal, but a zero lane
+        // is common (coverage 0 outside the shape), and it is the cheap case.
+        if (mm == 0) { return 0.0 * (s as f64); }
+        // Subnormal: mantissa * 2^-149, sign applied separately.
+        let v: f64 = (mm as f64) * m.powi_d(2.0, 0 - 149);
+        if (s != 0) { return 0.0 - v; }
+        return v;
+    }
+    if (e >= 255) {
+        // Inf or NaN cannot come out of the material; clamp to the largest
+        // finite f32 rather than propagating a NaN into the framebuffer.
+        let big: f64 = m.powi_d(2.0, 128);
+        if (s != 0) { return 0.0 - big; }
+        return big;
+    }
+    let b64: i64 = (s << 63) | (((e - 127 + 1023) as i64) << 52) | (mm << 29);
+    return f64_from_bits(b64);
+}
+
+// ── parameter block ────────────────────────────────────────────────────────
+//
+// Field order mirrors `struct P` in render/metal/glass.metal, which carries the
+// same warning comment. 54 lanes, all f32: the frame/box geometry, the
+// original material, then the W6 terms (tint, vibrancy, adaptation, glow,
+// pointer light, smooth union).
+
+pub fn params_lanes() i32 { return 56; }
+
+// Store one 32-bit lane as four little-endian bytes into a byte buffer.
+// Everything crossing a GPU buffer boundary goes through here (or through the
+// same byte pattern written inline) because *typed* element stores use an
+// 8-byte stride on this backend — see host/metal.syl.
+@total
+fn lane(dst: @borrows_mut *u8, index: i32, v: i32) void {
+    let o: i32 = index * 4;
+    dst[o] = (v & 255) as u8;
+    dst[o + 1] = ((v >> 8) & 255) as u8;
+    dst[o + 2] = ((v >> 16) & 255) as u8;
+    dst[o + 3] = ((v >> 24) & 255) as u8;
+}
+
+pub fn params_fill(dst: @borrows_mut *u8, fb_w: i32, fb_h: i32,
+                   box_x: i32, box_y: i32, box_w: i32, box_h: i32,
+                   bg_x: i32, bg_y: i32,
+                   cx: f64, cy: f64, hw: f64, hh: f64, g: glass.Glass) void {
+    // Every lane is an f32. Mixing ints and floats in this block made the
+    // parameter struct unreliable; a uniform float block removes the question.
+    lane(dst, 0, f32_bits(fb_w as f64));
+    lane(dst, 1, f32_bits(fb_h as f64));
+    lane(dst, 2, f32_bits(box_x as f64));
+    lane(dst, 3, f32_bits(box_y as f64));
+    lane(dst, 4, f32_bits(box_w as f64));
+    lane(dst, 5, f32_bits(box_h as f64));
+    lane(dst, 6, f32_bits(bg_x as f64));
+    lane(dst, 7, f32_bits(bg_y as f64));
+    lane(dst, 8, f32_bits(cx));
+    lane(dst, 9, f32_bits(cy));
+    lane(dst, 10, f32_bits(hw));
+    lane(dst, 11, f32_bits(hh));
+    // Slot 12 is the corner radius; 13 the superellipse exponent it replaces
+    // when radius is 0. Both travel so the kernel picks the shape the CPU did.
+    // Slot 12 is the corner radius, 13 the superellipse exponent it replaces
+    // when the radius is 0. Both travel, so the kernel picks the same outline
+    // the CPU did rather than assuming one.
+    lane(dst, 12, f32_bits(g.radius));
+    lane(dst, 13, f32_bits(g.expn));
+    lane(dst, 14, f32_bits(g.bevel));
+    lane(dst, 15, f32_bits(g.thickness));
+    lane(dst, 16, f32_bits(g.ior));
+    lane(dst, 17, f32_bits(g.refr));
+    lane(dst, 18, f32_bits(g.dispersion));
+    lane(dst, 19, f32_bits(g.absorb));
+    lane(dst, 20, f32_bits(g.gain));
+    lane(dst, 21, f32_bits(g.sheen));
+    lane(dst, 22, f32_bits(g.rim));
+    lane(dst, 23, f32_bits(g.rim_w));
+    lane(dst, 24, f32_bits(g.spec));
+    lane(dst, 25, f32_bits(g.rough));
+    lane(dst, 26, f32_bits(g.refl));
+    lane(dst, 27, f32_bits(g.inner_ao));
+    lane(dst, 28, f32_bits(g.edge_dark));
+    lane(dst, 29, f32_bits(g.lx));
+    lane(dst, 30, f32_bits(g.ly));
+    lane(dst, 31, f32_bits(g.lz));
+    lane(dst, 32, f32_bits(g.fx));
+    lane(dst, 33, f32_bits(g.fy));
+    lane(dst, 34, f32_bits(g.fz));
+    lane(dst, 35, f32_bits(g.fill));
+    // W6. The tint used to be hard-coded in the kernel, so the `warm` knob
+    // changed the CPU picture and not the GPU one.
+    lane(dst, 36, f32_bits(g.tint.x));
+    lane(dst, 37, f32_bits(g.tint.y));
+    lane(dst, 38, f32_bits(g.tint.z));
+    lane(dst, 39, f32_bits(g.vib));
+    lane(dst, 40, f32_bits(g.adapt));
+    lane(dst, 41, f32_bits(g.glow));
+    lane(dst, 42, f32_bits(g.mx));
+    lane(dst, 43, f32_bits(g.my));
+    lane(dst, 44, f32_bits(g.pglow));
+    lane(dst, 45, f32_bits(g.uk));
+    lane(dst, 46, f32_bits(g.ax));
+    lane(dst, 47, f32_bits(g.ay));
+    lane(dst, 48, f32_bits(g.aw));
+    lane(dst, 49, f32_bits(g.ah));
+    lane(dst, 50, f32_bits(g.bx));
+    lane(dst, 51, f32_bits(g.by));
+    lane(dst, 52, f32_bits(g.bw));
+    lane(dst, 53, f32_bits(g.bh));
+    lane(dst, 54, f32_bits(g.legibility));
+    lane(dst, 55, f32_bits(g.milk));
+}
+
+// ── shader ─────────────────────────────────────────────────────────────────
+//
+// The shader is embedded (see render/metal/shader_src.syl). Copy it into a
+// NUL-terminated buffer, which is what `newLibraryWithSource:` needs.
+
+// Returns the length INCLUDING the terminating NUL, because every caller hands
+// the result straight to `pipeline_new`, which requires a terminated slice.
+pub fn load_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(glass_msl(), dst, cap);
+}
+
+pub fn load_blur_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(blur_msl(), dst, cap);
+}
+
+pub fn load_shadow_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(shadow_msl(), dst, cap);
+}
+
+pub fn load_encode_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(encode_msl(), dst, cap);
+}
+
+// The image kernel (render/metal/image.metal, drawn by render/image_gpu.syl).
+pub fn load_image_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(image_msl(), dst, cap);
+}
+
+// The text-box histogram kernel (render/metal/hist.metal, see gpu.syl `fbg_hist`).
+pub fn load_hist_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(hist_msl(), dst, cap);
+}
+
+// The compose library: copy, snapshot, compose, alpha_blend, fill, glyph and
+// encode_fbg all live in one source, so it is compiled once and asked for seven
+// functions (see `mtl.lib_new_h` / `mtl.pipe_from_lib`).
+pub fn load_compose_shader(dst: @borrows_mut *u8, cap: i32) i32 {
+    return copy_shader(compose_msl(), dst, cap);
+}
+
+// Encode parameters: width, height.
+pub fn encode_params_fill(dst: @borrows_mut *u8, w: i32, h: i32) void {
+    lane(dst, 0, w);
+    lane(dst, 1, h);
+}
+
+fn copy_shader(src: @borrows []u8, dst: @borrows_mut *u8, cap: i32) i32 {
+    if (src.len >= cap - 1) { return 0 - 2; }
+    let i: i32 = 0;
+    while (i < src.len) {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    dst[i] = 0;
+    return i + 1;
+}
+
+// Shadow parameters: box (x, y, w, h), shape (cx, cy, hw, hh, expn),
+// then radius and alpha.
+pub fn shadow_lanes() i32 { return 27; }
+
+// `g` is the casting shape in device pixels; (dx, dy) the offset. Mirrors the
+// struct in render/metal/shadow.metal.
+pub fn shadow_params_fill(dst: @borrows_mut *u8, bx: i32, by: i32, bw: i32, bh: i32,
+                          g: glass.Glass, dx: f64, dy: f64,
+                          amb_r: f64, amb_a: f64, con_r: f64, con_a: f64, scrim: i32) void {
+    let hw: f64 = g.w * 0.5;
+    let hh: f64 = g.h * 0.5;
+    lane(dst, 0, bx);
+    lane(dst, 1, by);
+    lane(dst, 2, bw);
+    lane(dst, 3, bh);
+    lane(dst, 4, f32_bits(g.x + hw));
+    lane(dst, 5, f32_bits(g.y + hh));
+    lane(dst, 6, f32_bits(hw));
+    lane(dst, 7, f32_bits(hh));
+    lane(dst, 8, f32_bits(glass.shadow_radius(g, hw, hh)));
+    lane(dst, 9, f32_bits(amb_r));
+    lane(dst, 10, f32_bits(amb_a));
+    lane(dst, 11, f32_bits(con_r));
+    lane(dst, 12, f32_bits(con_a));
+    lane(dst, 13, f32_bits(dx));
+    lane(dst, 14, f32_bits(dy));
+    lane(dst, 15, f32_bits(g.radius));
+    lane(dst, 16, f32_bits(g.expn));
+    lane(dst, 17, f32_bits(g.uk));
+    lane(dst, 18, f32_bits(g.ax));
+    lane(dst, 19, f32_bits(g.ay));
+    lane(dst, 20, f32_bits(g.aw));
+    lane(dst, 21, f32_bits(g.ah));
+    lane(dst, 22, f32_bits(g.bx));
+    lane(dst, 23, f32_bits(g.by));
+    lane(dst, 24, f32_bits(g.bw));
+    lane(dst, 25, f32_bits(g.bh));
+    lane(dst, 26, f32_bits(scrim as f64));
+}
+
+pub fn blur_params_fill(dst: @borrows_mut *u8, w: i32, h: i32, sigma: f64,
+                        dir: i32, radius: i32) void {
+    blur_params_full(dst, w, h, sigma, dir, radius, 0, 0, 1);
+}
+
+// The whole `struct B` (32 bytes): modes 2 (box downsample) and 3 (bilinear
+// upsample) also need the source size and the factor.
+pub fn blur_params_full(dst: @borrows_mut *u8, w: i32, h: i32, sigma: f64,
+                        dir: i32, radius: i32, sw: i32, sh: i32, f: i32) void {
+    lane(dst, 0, w);
+    lane(dst, 1, h);
+    lane(dst, 2, f32_bits(sigma));
+    lane(dst, 3, dir);
+    lane(dst, 4, radius);
+    lane(dst, 5, sw);
+    lane(dst, 6, sh);
+    lane(dst, 7, f);
+}
+
+pub fn blur_params_bytes() i32 { return 32; }
+
+// ── compose parameter blocks ───────────────────────────────────────────────
+//
+// Field order mirrors the structs in render/metal/compose.metal (`Geo`, `Snap`,
+// `Comp`, `SA`, `F`, `G`). Every lane is an f32; geometry arrives as floats and
+// the kernels convert.
+
+pub fn geo_params(dst: @borrows_mut *u8, w: i32, h: i32) void {
+    lane(dst, 0, f32_bits(w as f64));
+    lane(dst, 1, f32_bits(h as f64));
+}
+
+pub fn snap_params(dst: @borrows_mut *u8, ox: i32, oy: i32, bw: i32, bh: i32,
+                   fw: i32) void {
+    lane(dst, 0, f32_bits(ox as f64));
+    lane(dst, 1, f32_bits(oy as f64));
+    lane(dst, 2, f32_bits(bw as f64));
+    lane(dst, 3, f32_bits(bh as f64));
+    lane(dst, 4, f32_bits(fw as f64));
+}
+
+pub fn comp_params(dst: @borrows_mut *u8, ox: i32, oy: i32, pw: i32, ph: i32,
+                   fw: i32, fh: i32, cx0: f64, cy0: f64, cx1: f64, cy1: f64) void {
+    lane(dst, 6, f32_bits(cx0));
+    lane(dst, 7, f32_bits(cy0));
+    lane(dst, 8, f32_bits(cx1));
+    lane(dst, 9, f32_bits(cy1));
+    lane(dst, 0, f32_bits(ox as f64));
+    lane(dst, 1, f32_bits(oy as f64));
+    lane(dst, 2, f32_bits(pw as f64));
+    lane(dst, 3, f32_bits(ph as f64));
+    lane(dst, 4, f32_bits(fw as f64));
+    lane(dst, 5, f32_bits(fh as f64));
+}
+
+pub fn alpha_blend_params(dst: @borrows_mut *u8, ox: i32, oy: i32, bw: i32,
+                          bh: i32, fw: i32, fh: i32, cx0: f64, cy0: f64, cx1: f64, cy1: f64) void {
+    lane(dst, 6, f32_bits(cx0));
+    lane(dst, 7, f32_bits(cy0));
+    lane(dst, 8, f32_bits(cx1));
+    lane(dst, 9, f32_bits(cy1));
+    lane(dst, 0, f32_bits(ox as f64));
+    lane(dst, 1, f32_bits(oy as f64));
+    lane(dst, 2, f32_bits(bw as f64));
+    lane(dst, 3, f32_bits(bh as f64));
+    lane(dst, 4, f32_bits(fw as f64));
+    lane(dst, 5, f32_bits(fh as f64));
+}
+
+// 19 lanes: kind, bbox origin, frame size, geometry, two colours, alpha, two
+// kind-specific scalars.
+pub fn fill_params(dst: @borrows_mut *u8, kind: i32, ox: i32, oy: i32,
+                   fw: i32, fh: i32, x: f64, y: f64, w: f64, h: f64, r: f64,
+                   c0: m.V3, c1: m.V3, a: f64, p0: f64, p1: f64) void {
+    lane(dst, 0, f32_bits(kind as f64));
+    lane(dst, 1, f32_bits(ox as f64));
+    lane(dst, 2, f32_bits(oy as f64));
+    lane(dst, 3, f32_bits(fw as f64));
+    lane(dst, 4, f32_bits(fh as f64));
+    lane(dst, 5, f32_bits(x));
+    lane(dst, 6, f32_bits(y));
+    lane(dst, 7, f32_bits(w));
+    lane(dst, 8, f32_bits(h));
+    lane(dst, 9, f32_bits(r));
+    lane(dst, 10, f32_bits(c0.x));
+    lane(dst, 11, f32_bits(c0.y));
+    lane(dst, 12, f32_bits(c0.z));
+    lane(dst, 13, f32_bits(c1.x));
+    lane(dst, 14, f32_bits(c1.y));
+    lane(dst, 15, f32_bits(c1.z));
+    lane(dst, 16, f32_bits(a));
+    lane(dst, 17, f32_bits(p0));
+    lane(dst, 18, f32_bits(p1));
+}
+
+// 16 lanes: bbox origin, frame size, alpha, colour, glyph range, atlas size,
+// clip rectangle (device pixels).
+pub fn glyph_params(dst: @borrows_mut *u8, ox: i32, oy: i32, fw: i32, fh: i32,
+                    a: f64, c: m.V3, offset: i32, count: i32,
+                    aw: i32, ah: i32,
+                    cx0: f64, cy0: f64, cx1: f64, cy1: f64) void {
+    lane(dst, 12, f32_bits(cx0));
+    lane(dst, 13, f32_bits(cy0));
+    lane(dst, 14, f32_bits(cx1));
+    lane(dst, 15, f32_bits(cy1));
+    lane(dst, 0, f32_bits(ox as f64));
+    lane(dst, 1, f32_bits(oy as f64));
+    lane(dst, 2, f32_bits(fw as f64));
+    lane(dst, 3, f32_bits(fh as f64));
+    lane(dst, 4, f32_bits(a));
+    lane(dst, 5, f32_bits(c.x));
+    lane(dst, 6, f32_bits(c.y));
+    lane(dst, 7, f32_bits(c.z));
+    lane(dst, 8, f32_bits(offset as f64));
+    lane(dst, 9, f32_bits(count as f64));
+    lane(dst, 10, f32_bits(aw as f64));
+    lane(dst, 11, f32_bits(ah as f64));
+}

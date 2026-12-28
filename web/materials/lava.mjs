@@ -88,7 +88,7 @@ export function startLava(canvas, signal){
     [U,V,X,Y,A,B,H]=Array.from({length:7},()=>new Float32Array(cols*rows));
     pointer=null;dirty=false;plumes=[];wake();
   }
-  // Midpoint backtrace of the compact stream function in zk/magma.zag.
+  // Midpoint backtrace of the compact stream function in zk/magma.syl.
   // Interpolate the old displacement, then add this step's displacement.
   function stir(x,y,dx,dy,r){
     const left=max(0,floor(x-r-1)),right=min(cols,ceil(x+r+1));

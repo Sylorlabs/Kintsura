@@ -4,7 +4,7 @@
    Everything here is real: parts move, waveguides route, undo works, the scene
    persists in localStorage, the timeline runs. The renderer is WebGL2 with its
    own shaders (one key light, PCF shadow map, ACES) so what you see is the same
-   target Zagkit's renderer must hit.
+   target Kintsura's renderer must hit.
    ========================================================================== */
 (() => {
 "use strict";
@@ -1269,7 +1269,7 @@ function showAbout() {
   dialog(`<header>PrismStudio</header>
     <div class="body">
       Native CAD and deterministic simulation for exploratory photonic computing.<br><br>
-      <span class="dim" style="font-size:11px">Interactive UI prototype · interface rev 3 · Zagkit A2 tokens<br>
+      <span class="dim" style="font-size:11px">Interactive UI prototype · interface rev 3 · Kintsura A2 tokens<br>
       Renderer: WebGL2, one key light, PCF shadow map, ACES tonemapping</span>
     </div>
     <footer><button class="btn primary" data-close>OK</button></footer>`);

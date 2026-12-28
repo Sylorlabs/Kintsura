@@ -1,16 +1,16 @@
 #!/bin/sh
-# tests/run_lint.sh — fixture gate for tools/zagkit_lint.zag (and its Python oracle).
+# tests/run_lint.sh — fixture gate for tools/kintsura_lint.syl (and its Python oracle).
 #
 # Every file under tests/lint_cases/ marks the lines that must be flagged with a
 # trailing `// expect: Z00x [Z00y ...]`. A file with no marker (neg_*) must lint
 # clean. The expected set of (line, code) is compared with the lint's output.
-# If python3 is available, tools/zagkit_lint.py (Z001-Z004 only) runs the same
-# fixtures and must agree on those codes, and the Zag lint must agree with it
+# If python3 is available, tools/kintsura_lint.py (Z001-Z004 only) runs the same
+# fixtures and must agree on those codes, and the Sylor lint must agree with it
 # on the real app files (Z001-Z004, unique line+code).
 set -u
 ZNC="${ZNC:-$HOME/Documents/zag/zag-poc/znc-macos-arm64}"
 OUT="${OUT:-$(pwd)/out}"
-LINT="$OUT/zagkit_lint"
+LINT="$OUT/kintsura_lint"
 TMP="$OUT/lint_test"
 mkdir -p "$TMP"
 FAIL=0
@@ -34,7 +34,7 @@ found() {
 }
 
 N=0
-for f in tests/lint_cases/*.zag tests/lint_cases/art/*.zag; do
+for f in tests/lint_cases/*.syl tests/lint_cases/art/*.syl; do
     N=$((N + 1))
     "$LINT" "$f" > "$TMP/out.txt" 2>&1; rc=$?
     expected "$f" > "$TMP/want.txt"
@@ -48,7 +48,7 @@ for f in tests/lint_cases/*.zag tests/lint_cases/art/*.zag; do
     # the prototype must agree on Z001-Z004
     # (the Python oracle has no art/ exemption)
     if command -v python3 > /dev/null 2>&1 && [ "${NO_PY:-0}" != 1 ] && [ "${f#tests/lint_cases/art/}" = "$f" ]; then
-        python3 tools/zagkit_lint.py "$f" | found 'Z00[1-4]' > "$TMP/pygot.txt"
+        python3 tools/kintsura_lint.py "$f" | found 'Z00[1-4]' > "$TMP/pygot.txt"
         expected "$f" 'Z00[1-4]' > "$TMP/pywant.txt"
         if ! cmp -s "$TMP/pywant.txt" "$TMP/pygot.txt"; then
             echo "$f: PYTHON ORACLE DISAGREES"; diff "$TMP/pywant.txt" "$TMP/pygot.txt" | head -5; FAIL=1
@@ -56,12 +56,12 @@ for f in tests/lint_cases/*.zag tests/lint_cases/art/*.zag; do
     fi
 done
 
-# parity on real files (the Python lint reports one Z003 per line, the Zag lint
+# parity on real files (the Python lint reports one Z003 per line, the Sylor lint
 # one per occurrence, so compare unique line+code)
 if command -v python3 > /dev/null 2>&1 && [ "${NO_PY:-0}" != 1 ]; then
     P=0
-    for f in demo/*.zag ui/*.zag kit/kit.zag tests/*.zag zk.zag; do
-        python3 tools/zagkit_lint.py "$f" | found 'Z00[1-4]' > "$TMP/pygot.txt"
+    for f in demo/*.syl ui/*.syl kit/kit.syl tests/*.syl zk.syl; do
+        python3 tools/kintsura_lint.py "$f" | found 'Z00[1-4]' > "$TMP/pygot.txt"
         "$LINT" "$f" | found 'Z00[1-4]' > "$TMP/got.txt"
         if ! cmp -s "$TMP/pygot.txt" "$TMP/got.txt"; then
             echo "parity: $f differs"; diff "$TMP/pygot.txt" "$TMP/got.txt" | head -5; FAIL=1
@@ -72,7 +72,7 @@ if command -v python3 > /dev/null 2>&1 && [ "${NO_PY:-0}" != 1 ]; then
 fi
 
 # the shipped example apps must stay clean
-for f in demo/zk_display.zag demo/zk_centre.zag demo/zk_centre_live.zag demo/zk_centre_replay.zag; do
+for f in demo/zk_display.syl demo/zk_centre.syl demo/zk_centre_live.syl demo/zk_centre_replay.syl; do
     if "$LINT" "$f" > "$TMP/out.txt" 2>&1; then echo "$f: lint clean"; else echo "$f: LINT FINDINGS"; head -5 "$TMP/out.txt"; FAIL=1; fi
 done
 

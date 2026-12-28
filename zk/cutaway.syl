@@ -1,0 +1,149 @@
+// Retain static color and depth samples under a deforming fourth layer.
+// One cache per immutable model set, context and uninterrupted frame sequence.
+@import("gpu.syl") as gpu
+@import("../core/math.syl") as m
+extern fn glGetIntegerv(p:i32,v:@borrows_mut *i32) void @cabi @io;
+extern fn glGetError() i32 @cabi @io;
+extern fn glGenRenderbuffers(n:i32,b:@borrows_mut *i32) void @cabi @io;
+extern fn glBindRenderbuffer(t:i32,b:i32) void @cabi @io;
+extern fn glDeleteRenderbuffers(n:i32,b:@borrows *i32) void @cabi @io;
+extern fn glRenderbufferStorageMultisample(t:i32,s:i32,fmt:i32,w:i32,h:i32) void @cabi @io;
+extern fn glCopyImageSubData(src:i32,t:i32,l:i32,x:i32,y:i32,z:i32,dst:i32,u:i32,k:i32,a:i32,b:i32,c:i32,w:i32,h:i32,d:i32) void @cabi @io;
+
+pub struct Cache {
+    color:i32, depth:i32, enabled:bool, rw:i32, rh:i32, ready:bool, hits:i32,
+    w:i32,h:i32,cx:f64,cy:f64,scale:f64,yaw:f64,pitch:f64,split:f64,
+    x:i32,y:i32,width:i32,height:i32,
+}
+
+pub fn empty() Cache {
+    return Cache{.color=0,.depth=0,.enabled=false,.rw=0,.rh=0,.ready=false,.hits=0,
+        .w=0,.h=0,.cx=0.0,.cy=0.0,.scale=0.0,.yaw=0.0,.pitch=0.0,.split=0.0,
+        .x=0,.y=0,.width=0,.height=0};
+}
+
+pub fn unload(c:@borrows_mut *Cache) void {
+    unsafe {
+        glDeleteRenderbuffers(1,&c.*.color);
+        glDeleteRenderbuffers(1,&c.*.depth);
+    }
+    c.*.color=0; c.*.depth=0; c.*.ready=false; c.*.rw=0; c.*.rh=0;
+}
+
+pub fn release(c:@borrows_mut *Cache) void {
+    unload(c);
+    c.*.enabled=false;
+}
+
+fn storage(g:@borrows *gpu.Context,fmt:i32,w:i32,h:i32) i32 {
+    let id:i32=0;
+    unsafe {
+        glGenRenderbuffers(1,&id);
+        glBindRenderbuffer(0x8D41,id);
+        glRenderbufferStorageMultisample(0x8D41,g.*.samples,fmt,w,h);
+    }
+    return id;
+}
+
+pub fn init(g:@borrows *gpu.Context) Cache {
+    let c:Cache=empty();
+    if (g.*.fbo==0) { return c; }
+    unsafe {
+        let minor:i32=0;
+        glGetIntegerv(0x821C,&minor);
+        if (minor<2) { return c; }
+        c.enabled=glGetError()==0;
+    }
+    return c;
+}
+
+// surface.vert has no wave cutoff. Bound the entire layer in both
+// frames. max(r*exp(-r*r/530)) < 10, hence pressure moves XY < 2.9
+// and the wave adds <= 1.6*(1+0.047*10) per axis after pressure.
+// Leave margin for float rounding, rasterization and MSAA coverage.
+fn bounds(c:@borrows_mut *Cache,g:@borrows *gpu.Context,brain:@borrows *gpu.Model,v:gpu.View) void {
+    let cx:f64=v.cx;
+    let cy:f64=v.cy;
+    let radius:f64=brain.*.radius;
+    if (brain.*.br<radius) {
+        let x:f64=m.cos_d(v.yaw)*brain.*.bx+m.sin_d(v.yaw)*brain.*.bz;
+        let z:f64=m.cos_d(v.yaw)*brain.*.bz-m.sin_d(v.yaw)*brain.*.bx;
+        let y:f64=m.cos_d(v.pitch)*brain.*.by-m.sin_d(v.pitch)*z;
+        cx=cx+x*v.scale;
+        cy=cy-y*v.scale;
+        radius=brain.*.br;
+    }
+    let r:f64=(radius+8.0)*v.scale+2.0;
+    let w:f64=g.*.w as f64;
+    let h:f64=g.*.h as f64;
+    c.*.x=m.clamp_d(cx-r,0.0,w) as i32;
+    c.*.y=m.clamp_d(h-cy-r,0.0,h) as i32;
+    c.*.width=(m.clamp_d(cx+r+1.0,0.0,w) as i32)-c.*.x;
+    c.*.height=(m.clamp_d(h-cy+r+1.0,0.0,h) as i32)-c.*.y;
+}
+
+// Only allocate the patch, rounded up to avoid churn at the clipping edge.
+// No storage is required while the camera keeps moving.
+fn reserve(c:@borrows_mut *Cache,g:@borrows *gpu.Context) bool {
+    if (c.*.width==0 || c.*.height==0) { return true; }
+    if (c.*.width<=c.*.rw && c.*.height<=c.*.rh) { return true; }
+    unload(c);
+    c.*.rw=((c.*.width+31)/32)*32;
+    c.*.rh=((c.*.height+31)/32)*32;
+    if (c.*.rw>g.*.capw) { c.*.rw=g.*.capw; }
+    if (c.*.rh>g.*.caph) { c.*.rh=g.*.caph; }
+    c.*.color=storage(g,0x8058,c.*.rw,c.*.rh);
+    c.*.depth=storage(g,0x81A6,c.*.rw,c.*.rh);
+    unsafe { return glGetError()==0 && c.*.color!=0 && c.*.depth!=0; }
+}
+
+fn copy(c:@borrows *Cache,src:i32,dst:i32,restore:bool) bool {
+    if (c.*.width==0 || c.*.height==0) { return true; }
+    let x:i32=c.*.x;
+    let y:i32=c.*.y;
+    let dx:i32=0;
+    let dy:i32=0;
+    if (restore) { dx=x; dy=y; x=0; y=0; }
+    unsafe {
+        glCopyImageSubData(src,0x8D41,0,x,y,0,dst,0x8D41,0,dx,dy,0,c.*.width,c.*.height,1);
+        return glGetError()==0;
+    }
+}
+
+fn bones(g:@borrows *gpu.Context,base:@borrows *gpu.Model,left:@borrows *gpu.Model,right:@borrows *gpu.Model,v:gpu.View) bool {
+    gpu.begin(g);
+    v.side=0.0; v.kind=0; v.soft=false; v.left=0; v.right=g.*.w;
+    if (!gpu.draw(g,base,v)) { return false; }
+    v.side=1.0;
+    if (!gpu.draw(g,left,v)) { return false; }
+    v.side=-1.0;
+    return gpu.draw(g,right,v);
+}
+
+pub fn draw(c:@borrows_mut *Cache,g:@borrows *gpu.Context,base:@borrows *gpu.Model,left:@borrows *gpu.Model,
+            right:@borrows *gpu.Model,brain:@borrows *gpu.Model,v:gpu.View,moving:bool) bool {
+    let safe:bool=c.*.enabled && !moving && v.scale>0.0 && v.scale<=1024.0 &&
+        m.abs_d(v.cx)<=16384.0 && m.abs_d(v.cy)<=16384.0 && m.abs_d(v.yaw)<10000.0 &&
+        m.abs_d(v.pitch)<10000.0 && m.abs_d(v.force)<=1.0 && m.abs_d(v.energy)<=1.0;
+    let hit:bool=safe && c.*.ready && c.*.w==g.*.w && c.*.h==g.*.h && c.*.cx==v.cx &&
+        c.*.cy==v.cy && c.*.scale==v.scale && c.*.yaw==v.yaw && c.*.pitch==v.pitch && c.*.split==v.split;
+    c.*.ready=false;
+    if (hit) {
+        if (copy(c,c.*.color,g.*.color,true) && copy(c,c.*.depth,g.*.depth,true)) {
+            c.*.hits=c.*.hits+1;
+        } else { release(c); hit=false; }
+    }
+    if (!hit) {
+        if (!bones(g,base,left,right,v)) { return false; }
+        if (safe && c.*.enabled) {
+            bounds(c,g,brain,v);
+            if (!reserve(c,g) || !copy(c,g.*.color,c.*.color,false) || !copy(c,g.*.depth,c.*.depth,false)) { release(c); }
+            c.*.w=g.*.w; c.*.h=g.*.h; c.*.cx=v.cx; c.*.cy=v.cy; c.*.scale=v.scale;
+            c.*.yaw=v.yaw; c.*.pitch=v.pitch; c.*.split=v.split;
+        }
+    }
+    v.side=0.0;
+    if (!gpu.draw(g,brain,v)) { return false; }
+    c.*.ready=safe && c.*.enabled;
+    return true;
+}

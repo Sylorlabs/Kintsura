@@ -2,7 +2,7 @@
 //
 // The window host measures how legible a text run is on the composited frame:
 // the contrast of its ink against its backdrop, read from the percentiles of the
-// luminance histogram of the run's cap band (zk/audit.zag `box_contrast_p`).
+// luminance histogram of the run's cap band (zk/audit.syl `box_contrast_p`).
 // Reading the frame back and walking the band on the host costs several
 // milliseconds (the readback of the whole frame, then ~10 ns per pixel); here
 // each box is one threadgroup that encodes its own pixels exactly as the encode
@@ -17,7 +17,7 @@
 // The encode functions are copies of render/metal/compose.metal's (a library of
 // its own, so a mistake here can only disable this kernel): keep them in step.
 // The luminance is float where the host's is double, so a pixel within ~1e-7 of
-// a bin edge can land one bin over; the host path (zk/audit.zag, from the bytes)
+// a bin edge can land one bin over; the host path (zk/audit.syl, from the bytes)
 // remains the reference and the fallback.
 
 #include <metal_stdlib>

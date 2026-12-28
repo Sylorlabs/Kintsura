@@ -1,0 +1,58 @@
+@import("../core/math.syl") as m
+@import("../zk/material.syl") as mat
+@import("../zk/medium.syl") as medium
+@import("../zk/flow.syl") as flow
+@import("../zk/matter.syl") as matter
+@import("../zk/matter_viewer.syl") as viewer
+
+fn ink() matter.Recipe {
+    let surface: mat.Surface = mat.surface(
+        m.v3(0.28, 0.12, 0.78), m.v3(0.0, 0.0, 1.0), 0.09, 0.0,
+        m.v3(0.0, 0.0, 0.0));
+    let optical: medium.Medium = medium.defaults();
+    optical.ior = 1.42;
+    optical.absorption = m.v3(0.16, 0.48, 0.035);
+    optical.scatter = m.v3(0.015, 0.005, 0.03);
+    optical.transmission = 1.0;
+    let motion: flow.Dynamics = flow.defaults();
+    motion.viscosity = 0.34;
+    motion.tension = 0.10;
+    motion.yield_stress = 0.0;
+    return matter.custom(surface, optical, motion);
+}
+
+fn mint_paste() matter.Recipe {
+    let surface: mat.Surface = mat.surface(
+        m.v3(0.10, 0.82, 0.53), m.v3(0.0, 0.0, 1.0), 0.31, 0.0,
+        m.v3(0.0, 0.0, 0.0));
+    let optical: medium.Medium = medium.defaults();
+    optical.ior = 1.37;
+    optical.absorption = m.v3(0.72, 0.12, 0.44);
+    optical.scatter = m.v3(0.08, 0.20, 0.11);
+    optical.transmission = 0.38;
+    let motion: flow.Dynamics = flow.defaults();
+    motion.viscosity = 1.65;
+    motion.tension = 0.18;
+    motion.yield_stress = 0.12;
+    return matter.custom(surface, optical, motion);
+}
+
+fn orange_coating() matter.Recipe {
+    let surface: mat.Surface = mat.surface(
+        m.v3(0.96, 0.24, 0.025), m.v3(0.0, 0.0, 1.0), 0.22, 0.0,
+        m.v3(0.34, 0.055, 0.004));
+    let optical: medium.Medium = medium.defaults();
+    optical.ior = 1.50;
+    optical.absorption = m.v3(0.30, 0.82, 1.35);
+    optical.scatter = m.v3(0.03, 0.012, 0.0);
+    optical.transmission = 0.22;
+    let motion: flow.Dynamics = flow.defaults();
+    motion.viscosity = 0.82;
+    motion.tension = 0.22;
+    motion.yield_stress = 0.035;
+    return matter.custom(surface, optical, motion);
+}
+
+fn main() i32 {
+    return viewer.show(ink(), mint_paste(), orange_coating());
+}

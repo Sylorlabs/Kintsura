@@ -5,5 +5,5 @@ cd "$(dirname "$0")/.."
 for scene in matter_live matter_studio matter_custom luna_studio
 do
     echo "== $scene =="
-    demo/build_matter_live.sh --test "demo/$scene.zag"
+    demo/build_matter_live.sh --test "demo/$scene.syl"
 done

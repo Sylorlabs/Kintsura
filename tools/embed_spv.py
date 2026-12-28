@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Embed a SPIR-V module into a Zag source file.
+"""Embed a SPIR-V module into a Sylor source file.
 
 Vulkan consumes SPIR-V rather than shader text, and a demo binary should not need
 a .spv file beside it, so the module is embedded as a hex string and decoded at
-startup. Hex rather than an escaped byte string because Zag string literals do
+startup. Hex rather than an escaped byte string because Sylor string literals do
 not interpret `\\x` escapes.
 """
 import sys, pathlib
@@ -49,4 +49,4 @@ fn glass_spv_hex() []u8 {{
 
 if __name__ == "__main__":
     embed(sys.argv[1] if len(sys.argv) > 1 else "out/tmp/glass.spv",
-          sys.argv[2] if len(sys.argv) > 2 else "render/vulkan/glass_spv.zag")
+          sys.argv[2] if len(sys.argv) > 2 else "render/vulkan/glass_spv.syl")

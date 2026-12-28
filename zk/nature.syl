@@ -1,0 +1,127 @@
+// Procedural dielectrics. Pixel coordinates increase right and down.
+@import("../core/math.syl") as m
+@import("material.syl") as mat
+
+fn dielectric(base: m.V3, nx: f64, ny: f64, rough: f64) mat.Surface {
+    return mat.surface(base, m.v3(nx, ny, 1.0), rough, 0.0, m.v3(0.0, 0.0, 0.0));
+}
+
+fn sq(x: f64) f64 { return x * x; }
+
+pub fn sand(x: f64, y: f64, seed: f64) mat.Surface {
+    // A steep lee face and long windward slope. Bend the ridges on two scales.
+    let u: f64 = x + seed * 73.2;
+    let v: f64 = y - seed * 28.4;
+    let drift: f64 = m.fbm2(u / 168.0, v / 112.0, 3);
+    let phase: f64 = (v + 0.31 * u + 61.0 * drift + 14.0 * m.sin_d(u * 0.018 + v * 0.007)) * 0.141;
+    let crest: f64 = m.cos_d(phase);
+    let slope: f64 = m.sin_d(phase) * 0.34 / (1.08 - 0.76 * crest);
+    let grain: f64 = m.value_noise2(u * 0.57, v * 0.57);
+    let ix: i32 = m.floor_d(u) as i32;
+    let iy: i32 = m.floor_d(v) as i32;
+    let grit: f64 = m.hash2(ix, iy);
+    let color: m.V3 = m.v3_lerp(m.v3(0.40, 0.20, 0.072), m.v3(0.96, 0.76, 0.46),
+                                m.saturate(0.46 * grain + 0.34 * drift + 0.29 * grit + 0.13 * crest));
+    let quartz: f64 = m.smoothstep(0.88, 0.98, grain);
+    let shade: f64 = 0.84 + 0.16 * crest - 0.55 * m.smoothstep(0.14, 0.02, grain);
+    return dielectric(m.v3_scale(color, shade), slope * 0.4 + 0.52 * (grit - 0.5),
+                      slope + 0.53 * (m.hash2(ix + 57, iy) - 0.5), 0.81 - 0.57 * quartz);
+}
+
+pub fn turf(x: f64, y: f64, seed: f64) mat.Surface {
+    return turf_bent(x, y, seed, 0.0, 0.0, 0.0);
+}
+
+// In motion a tip can cross the cell boundary. Include neighboring roots
+// without moving the underlying grid. The still case keeps one sample per layer.
+pub fn turf_bent(x: f64, y: f64, seed: f64, push_x: f64, push_y: f64, age: f64) mat.Surface {
+    let span: i32 = 0;
+    if (push_x != 0.0 || push_y != 0.0) { span = 1; }
+    let u: f64 = x + seed * 47.3 + 6.0 * m.value_noise2(x / 24.0, y / 19.0);
+    let v: f64 = y + seed * 95.7 + 4.0 * m.value_noise2(x / 16.0, y / 26.0);
+    let patch: f64 = m.fbm2(u / 87.0, v / 62.0, 3);
+    let base: m.V3 = m.v3(0.009, 0.026, 0.004);
+    let nx: f64 = 0.0;
+    let ny: f64 = 0.0;
+    let i: i32 = 0;
+    while (i < 15) {
+        let layer: f64 = i as f64;
+        let lean: f64 = 1.8 * (m.frac_d(0.618 * layer + 0.3) - 0.5);
+        let a: f64 = (u + v * lean + layer * 31.73) / 6.4;
+        let offset: i32 = 0 - span;
+        while (offset <= span) {
+            let ix: i32 = (m.floor_d(a) as i32) + offset;
+            let b: f64 = (v + layer * 77.13) / 16.0 + m.hash2(ix, i);
+            let iy: i32 = m.floor_d(b) as i32;
+            let dye: f64 = m.hash2(ix, iy);
+            let bend: f64 = m.hash2(ix + 34, iy);
+            let spring: f64 = 0.0;
+            if (span > 0) { spring = m.cos_d(age * (16.0 + 6.0 * bend)); }
+            let flex: f64 = push_x * spring;
+            let down: f64 = push_y * spring;
+            let h: f64 = (1.0 - m.frac_d(b)) / ((0.53 + 0.47 * bend)
+                       * (1.0 - 0.28 * flex * flex - 0.57 * m.max_d(0.0, down)));
+            if (h < 1.0 && m.hash2(ix, iy + 87) > 0.27) {
+                let side: f64 = (m.frac_d(a) - 0.5 - (offset as f64)) * 6.4
+                              - (6.1 * flex + 4.5 * down * lean) * h * h - (bend - 0.5) * 2.3 * h * h - (patch - 0.5) * 2.2 * h;
+                let width: f64 = (1.16 + 0.67 * dye) * (1.0 - h * h);
+                let coverage: f64 = m.smoothstep(width + 0.45, width - 0.45, m.abs_d(side));
+                let shade: f64 = m.smoothstep(width + 1.6, width, m.abs_d(side - 0.55));
+                base = m.v3_scale(base, 1.0 - shade * 0.36);
+                if (coverage > 0.0) {
+                    let leaf: m.V3 = m.v3_lerp(m.v3(0.003, 0.052, 0.008), m.v3(0.141, 0.43, 0.012),
+                                             m.saturate(dye * 0.74 + 0.65 * patch - 0.2));
+                    base = m.v3_lerp(base, m.v3_scale(leaf, (0.15 + 0.95 * h) * (0.56 + layer * 0.05)), coverage);
+                    nx = m.mix_d(nx, side * 0.59 + bend - 0.5 + flex * h, coverage);
+                    ny = m.mix_d(ny, lean * side * 0.34 - 0.3 * h + down * h, coverage);
+                }
+            }
+            offset = offset + 1;
+        }
+        i = i + 1;
+    }
+    return dielectric(base, nx, ny, 0.91);
+}
+
+// Long folds left by a pour. The surface is stationary between impacts.
+fn syrup(x: f64, y: f64, seed: f64, dx: f64, dy: f64, distance: f64, seconds: f64) mat.Surface {
+    let u: f64 = x + seed * 31.9;
+    let v: f64 = y - seed * 57.3;
+    let t: f64 = 0.015 * u + 0.009 * v;
+    let w: f64 = 0.044 * v + 0.016 * u + 1.73 * m.sin_d(t) + 0.66 * m.cos_d(0.033 * u - 0.008 * v);
+    let flow: f64 = m.sin_d(w) / (1.13 - 0.77 * m.cos_d(w));
+    let nx: f64 = 0.055 * m.sin_d(t) + 0.58 * flow * (0.034 + 0.055 * m.cos_d(t) - 0.046 * m.sin_d(0.033 * u - 0.008 * v));
+    let ny: f64 = 0.08 * flow + 0.043 * m.sin_d(0.019 * v - 0.011 * u);
+    let amber: f64 = m.saturate(0.44 + 0.26 * m.cos_d(w) + 0.24 * m.sin_d(t));
+    let base: m.V3 = m.v3_lerp(m.v3(0.014, 0.0012, 0.0003), m.v3(0.25, 0.037, 0.002), amber * amber);
+    // Tiny trapped air pockets with a recessed rim.
+    let ix: i32 = m.floor_d(u / 31.0) as i32;
+    let iy: i32 = m.floor_d(v / 31.0) as i32;
+    let size: f64 = 0.6 + 3.7 * m.powi_d(m.hash2(ix, iy), 6);
+    let bx: f64 = (31.0 * m.frac_d(u / 31.0) - 6.0 - 19.0 * m.hash2(ix, iy + 24)) / size;
+    let by: f64 = (31.0 * m.frac_d(v / 31.0) - 6.0 - 19.0 * m.hash2(ix + 13, iy)) / size;
+    let bubble: f64 = m.smoothstep(1.72, 0.4, bx * bx + by * by);
+    nx = nx + 0.42 * bx * bubble;
+    ny = ny + 0.42 * by * bubble;
+    base = m.v3_scale(base, 1.0 + 1.26 * bubble);
+    if (seconds >= 0.0 && seconds < 3.0 && distance < 220.0 && distance > 0.0) {
+        let front: f64 = distance - 114.0 * seconds;
+        let envelope: f64 = m.exp_d(-1.34 * seconds - sq((front + 18.0) / 54.0))
+                          * m.smoothstep(38.0, 0.0, front) * m.smoothstep(220.0, 154.0, distance)
+                          * m.smoothstep(0.0, 9.0, distance);
+        let tilt: f64 = 0.33 * envelope * m.sin_d(front * 0.187) / distance;
+        nx = nx + dx * tilt;
+        ny = ny + dy * tilt;
+    }
+    return dielectric(base, nx, ny, 0.126);
+}
+
+// For an origin-centered impact, supply x,y relative to the center and their length.
+pub fn molasses(x: f64, y: f64, seed: f64, distance: f64, seconds: f64) mat.Surface {
+    return syrup(x, y, seed, x, y, distance, seconds);
+}
+
+// Keep texture coordinates fixed as the interaction point moves.
+pub fn molasses_at(x: f64, y: f64, seed: f64, dx: f64, dy: f64, seconds: f64) mat.Surface {
+    return syrup(x, y, seed, dx, dy, m.len2(dx, dy), seconds);
+}

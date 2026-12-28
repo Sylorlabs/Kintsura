@@ -1,10 +1,10 @@
 # Choosing a path for effects
 
-Use the [native ES 3 batch](batch.md) for thousands of animated game effects that share a shader. The [retained overlay](../zk/effects.zag) is for independent, expensive-to-paint UI images, including custom surfaces. For a mesh with changing soft tissue, use the [depth-aware cutaway](GPU.md#fixed-camera-cutaway). For a surface that refracts what is behind it, use [glass composition](w7/GLASS_STACK.md). A cached image alone cannot react to a changing backdrop.
+Use the [native ES 3 batch](batch.md) for thousands of animated game effects that share a shader. The [retained overlay](../zk/effects.syl) is for independent, expensive-to-paint UI images, including custom surfaces. For a mesh with changing soft tissue, use the [depth-aware cutaway](GPU.md#fixed-camera-cutaway). For a surface that refracts what is behind it, use [glass composition](w7/GLASS_STACK.md). A cached image alone cannot react to a changing backdrop.
 
 ## Native UI
 
-Start with [the fur example](../demo/effects.zag). Give each reusable appearance a skin ID and each placement its own slot. Slots are stable and ordered from back to front. Both IDs range from zero through capacity minus one. A button can change to a private skin while pressed and return to the shared skin when released.
+Start with [the fur example](../demo/effects.syl). Give each reusable appearance a skin ID and each placement its own slot. Slots are stable and ordered from back to front. Both IDs range from zero through capacity minus one. A button can change to a private skin while pressed and return to the shared skin when released.
 
 1. Allocate with `fx.init(width,height,capacity,cache_pixels)`. Check for zero capacity. Always call `fx.destroy(&scene)` once, including on error.
 2. Call `fx.define(&scene,id,w,h,version)` and `fx.place(&scene,slot,id,x,y)`. Both return a boolean. Include padding for flyaways, shadows and glow in the skin. Use physical pixel dimensions. Change the version when any visual input changes. Moving a slot alone keeps the cached image. Use `fx.remove(&scene,slot)` when it disappears.
@@ -21,7 +21,7 @@ Start with [the fur example](../demo/effects.zag). Give each reusable appearance
 
 ## Verification
 
-Run from the ZagKit root on Linux x86-64 with the Zag compiler at `../zag/zag-poc/znc` or set `ZNC`.
+Run from the Kintsura root on Linux x86-64 with the Sylor compiler at `../zag/zag-poc/znc` or set `ZNC`.
 
 ```sh
 demo/build_effects.sh --test

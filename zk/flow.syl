@@ -1,0 +1,247 @@
+// Closed, horizontal height field. Integer (x,y) are cell centers, +y down.
+// Lengths in cells, volume in cubic cells, time in seconds. Supply finite
+// values. The depth buffer stays at the same address until destroy.
+@import("std:rt")
+@import("../core/math.syl") as m
+
+@resource
+pub struct Field {
+    w: i32,
+    h: i32,
+    depth: @owned(_zag_free) *f64,
+    pressure: @owned(_zag_free) *f64,
+    next: @owned(_zag_free) *f64,
+}
+
+pub struct Dynamics {
+    viscosity: f64,     // relative to molasses, minimum 0.05
+    tension: f64,       // curvature weight [0,1]
+    yield_stress: f64,  // pressure difference required for flow, minimum 0
+}
+
+pub fn defaults() Dynamics {
+    return Dynamics{ .viscosity = 1.0, .tension = 0.12, .yield_stress = 0.008 };
+}
+
+// Keep the size in range before computing the allocation byte counts.
+// Invalid dimensions or unavailable storage produce an inert, empty field.
+pub fn init(w: i32, h: i32) Field {
+    let width: i32 = 0;
+    let height: i32 = 0;
+    if (w > 0 && h > 0) {
+        if (w <= 16777216 / h) { width = w; height = h; }
+    }
+    let n: i32 = width * height;
+    if (n == 0) { n = 1; }
+    let a: *f64 = _zag_malloc(n * 8) as *f64;
+    let b: *f64 = _zag_malloc(n * 8) as *f64;
+    let c: *f64 = _zag_malloc(n * 8) as *f64;
+    if (a == 0 as *f64 || b == 0 as *f64 || c == 0 as *f64) {
+        width = 0;
+        height = 0;
+    }
+    let i: i32 = 0;
+    while (i < width * height) {
+        a[i] = 0.0;
+        i = i + 1;
+    }
+    return Field{ .w = width, .h = height, .depth = a, .pressure = b, .next = c };
+}
+
+pub fn destroy(f: @consumes *Field) void {
+    _zag_free(f.*.depth as *i8);
+    _zag_free(f.*.pressure as *i8);
+    _zag_free(f.*.next as *i8);
+}
+
+pub fn volume(f: @borrows *Field) f64 {
+    let total: f64 = 0.0;
+    let i: i32 = 0;
+    while (i < f.*.w * f.*.h) {
+        total = total + f.*.depth[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+pub fn sample(f: @borrows *Field, x: f64, y: f64) f64 {
+    if (f.*.w == 0) { return 0.0; }
+    let u: f64 = m.clamp_d(x, 0.0, (f.*.w - 1) as f64);
+    let v: f64 = m.clamp_d(y, 0.0, (f.*.h - 1) as f64);
+    let col: i32 = u as i32;
+    let row: i32 = v as i32;
+    let a: i32 = row * f.*.w + col;
+    let b: i32 = a;
+    let stride: i32 = 0;
+    if (col + 1 < f.*.w) { b = a + 1; }
+    if (row + 1 < f.*.h) { stride = f.*.w; }
+    let tx: f64 = u - (col as f64);
+    return m.mix_d(m.mix_d(f.*.depth[a], f.*.depth[b], tx),
+                   m.mix_d(f.*.depth[a + stride], f.*.depth[b + stride], tx), v - (row as f64));
+}
+
+// Bilinear redistribution. At a wall the weights fold onto the edge cell.
+fn scatter(dst: @borrows_mut *f64, w: i32, h: i32, x: f64, y: f64, amount: f64) void {
+    let u: f64 = m.clamp_d(x, 0.0, (w - 1) as f64);
+    let v: f64 = m.clamp_d(y, 0.0, (h - 1) as f64);
+    let col: i32 = u as i32;
+    let row: i32 = v as i32;
+    let a: i32 = row * w + col;
+    let b: i32 = a;
+    let stride: i32 = 0;
+    if (col + 1 < w) { b = a + 1; }
+    if (row + 1 < h) { stride = w; }
+    let tx: f64 = u - (col as f64);
+    let ty: f64 = v - (row as f64);
+    dst[a] = dst[a] + amount * (1.0 - tx) * (1.0 - ty);
+    dst[b] = dst[b] + amount * tx * (1.0 - ty);
+    dst[a + stride] = dst[a + stride] + amount * (1.0 - tx) * ty;
+    dst[b + stride] = dst[b + stride] + amount * tx * ty;
+}
+
+// Translate a symmetric compact kernel by the fractional part of the
+// pour point. Even sub-cell taps retain their centroid away from walls.
+pub fn add(f: @borrows_mut *Field, x: f64, y: f64, radius: f64, volume: f64) void {
+    if (f.*.w == 0 || radius <= 0.0 || volume <= 0.0) { return; }
+    let cx: f64 = m.clamp_d(x, 0.0, (f.*.w - 1) as f64);
+    let cy: f64 = m.clamp_d(y, 0.0, (f.*.h - 1) as f64);
+    if (radius <= 1.0) {
+        scatter(f.*.depth, f.*.w, f.*.h, cx, cy, volume);
+        return;
+    }
+    let rx: i32 = m.min_d(radius, f.*.w as f64) as i32;
+    let ry: i32 = m.min_d(radius, f.*.h as f64) as i32;
+    let total: f64 = 0.0;
+    let pass: i32 = 0;
+    while (pass < 2) {
+        let j: i32 = 0 - ry;
+        while (j <= ry) {
+            let i: i32 = 0 - rx;
+            while (i <= rx) {
+                let u: f64 = (i as f64) / radius;
+                let v: f64 = (j as f64) / radius;
+                let q: f64 = 1.0 - u * u - v * v;
+                if (q > 0.0) {
+                    if (pass == 0) { total = total + q * q; }
+                    else { scatter(f.*.depth, f.*.w, f.*.h, cx + (i as f64), cy + (j as f64), volume * q * q / total); }
+                }
+                i = i + 1;
+            }
+            j = j + 1;
+        }
+        pass = pass + 1;
+    }
+}
+
+// Move existing material by a tapered displacement centered at (x,y).
+// Read only the original grid so a drag never picks up a cell twice.
+pub fn push(f: @borrows_mut *Field, x: f64, y: f64, dx: f64, dy: f64, radius: f64) void {
+    if (radius <= 0.0 || (dx == 0.0 && dy == 0.0)) { return; }
+    let w: i32 = f.*.w;
+    let h: i32 = f.*.h;
+    let i: i32 = 0;
+    while (i < w * h) {
+        f.*.next[i] = 0.0;
+        i = i + 1;
+    }
+    let row: i32 = 0;
+    while (row < h) {
+        let col: i32 = 0;
+        while (col < w) {
+            let k: i32 = row * w + col;
+            let a: f64 = f.*.depth[k];
+            if (a > 0.0) {
+                let u: f64 = ((col as f64) - x) / radius;
+                let v: f64 = ((row as f64) - y) / radius;
+                let q: f64 = 1.0 - u * u - v * v;
+                if (q > 0.0) {
+                    scatter(f.*.next, w, h, (col as f64) + dx * q * q, (row as f64) + dy * q * q, a);
+                } else { f.*.next[k] = f.*.next[k] + a; }
+            }
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    i = 0;
+    while (i < w * h) {
+        f.*.depth[i] = f.*.next[i];
+        i = i + 1;
+    }
+}
+
+// Signed transfer across one face. A shallow film has low mobility.
+// Each donor can pay at most 24% per face, even at extreme curvature.
+fn flux(delta: f64, left: f64, right: f64, threshold: f64, rate: f64) f64 {
+    if (delta > threshold && left > 0.0) {
+        return m.min_d(0.24 * left, rate * (delta - threshold) * left / (left + 0.3));
+    }
+    if (delta < 0.0 - threshold && right > 0.0) {
+        return 0.0 - m.min_d(0.24 * right, rate * (0.0 - delta - threshold) * right / (right + 0.3));
+    }
+    return 0.0;
+}
+
+fn advance(a: @borrows_mut *f64, p: @borrows_mut *f64, b: @borrows_mut *f64,
+           w: i32, h: i32, tension: f64, threshold: f64, rate: f64) void {
+    // Pressure = hydrostatic head minus tension times the Laplacian.
+    // Missing neighbors have the same height as the boundary cell.
+    let row: i32 = 0;
+    while (row < h) {
+        let col: i32 = 0;
+        while (col < w) {
+            let i: i32 = row * w + col;
+            let z: f64 = a[i];
+            let curve: f64 = 0.0;
+            if (col > 0) { curve = curve + (z - a[i - 1]); }
+            if (col + 1 < w) { curve = curve + (z - a[i + 1]); }
+            if (row > 0) { curve = curve + (z - a[i - w]); }
+            if (row + 1 < h) { curve = curve + (z - a[i + w]); }
+            p[i] = z + tension * curve;
+            b[i] = z;
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+
+    // Visit each internal face once, debiting and crediting the same
+    // amount. No exterior faces, no loss or global renormalization.
+    row = 0;
+    while (row < h) {
+        let col: i32 = 0;
+        while (col < w) {
+            let i: i32 = row * w + col;
+            if (col + 1 < w && (a[i] > 0.0 || a[i + 1] > 0.0)) {
+                let east: f64 = flux(p[i] - p[i + 1], a[i], a[i + 1], threshold, rate);
+                b[i] = b[i] - east;
+                b[i + 1] = b[i + 1] + east;
+            }
+            if (row + 1 < h && (a[i] > 0.0 || a[i + w] > 0.0)) {
+                let south: f64 = flux(p[i] - p[i + w], a[i], a[i + w], threshold, rate);
+                b[i] = b[i] - south;
+                b[i + w] = b[i + w] + south;
+            }
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    let k: i32 = 0;
+    while (k < w * h) {
+        a[k] = b[k];
+        k = k + 1;
+    }
+}
+
+// Bound the explicit update by the largest grid mode, 8 * (1 + 8T).
+// Limit catch-up after a suspended frame to 0.25 seconds.
+pub fn step(f: @borrows_mut *Field, d: Dynamics, seconds: f64) void {
+    if (seconds <= 0.0 || f.*.w == 0) { return; }
+    let t: f64 = m.saturate(d.tension);
+    let limit: f64 = m.max_d(0.0, d.yield_stress);
+    let rate: f64 = 5.0 * m.min_d(seconds, 0.25) / m.max_d(0.05, d.viscosity);
+    let count: i32 = 1 + ((rate * (1.0 + 8.0 * t) / 0.19) as i32);
+    let i: i32 = 0;
+    while (i < count) {
+        advance(f.*.depth, f.*.pressure, f.*.next, f.*.w, f.*.h, t, limit, rate / (count as f64));
+        i = i + 1;
+    }
+}

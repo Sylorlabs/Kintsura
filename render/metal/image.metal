@@ -3,19 +3,19 @@
 //
 // The texture is exactly the box it fills, one texel per device pixel, so this
 // kernel never filters: it fetches a texel, scales it by the rounded-box
-// coverage (the same distance-field edge render/draw.zag's fill_box uses),
+// coverage (the same distance-field edge render/draw.syl's fill_box uses),
 // and composites it source-over in premultiplied linear light:
 //
 //     dst = dst * (1 - a) + c
 //
 // A texel is four little-endian 16-bit unorm lanes (r, g, b, a), colour already
-// premultiplied and linear (render/image.zag does the sRGB decode, premultiply
+// premultiplied and linear (render/image.syl does the sRGB decode, premultiply
 // and resample on the CPU once per size). A tinted draw replaces the colour
 // with `tint * a`, which is how a monochrome mark takes the text colour.
 //
 // The parameter block is all float, like every other kernel here. Texel
 // offsets are below 2^24 so they survive the float. The layout is mirrored by
-// `image_params` in render/image_gpu.zag.
+// `image_params` in render/image_gpu.syl.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -56,7 +56,7 @@ kernel void image(device float *fb [[buffer(0)]],
     int th = int(p.th);
     if (tx < 0 || ty < 0 || tx >= tw || ty >= th) return;
 
-    // Rounded-box coverage, as render/draw.zag sdf_box.
+    // Rounded-box coverage, as render/draw.syl sdf_box.
     float hw = p.w * 0.5f;
     float hh = p.h * 0.5f;
     float rr = clamp(p.r, 0.0f, min(hw, hh));

@@ -1,4 +1,4 @@
-// Height and optical response come from ZagKit. Only scene reconstruction,
+// Height and optical response come from Kintsura. Only scene reconstruction,
 // camera, contact shadow and grading live here. The CPU fallback is in syrup.js.
 export function finishRenderer(canvas,signal,wake){
  const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,stencil:false});

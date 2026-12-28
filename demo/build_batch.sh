@@ -2,8 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 case "${1:---bench}" in
-    --test) src=tests/batch.zag; bin=out/batch-tests ;;
-    --bench) src=demo/batch.zag; bin=out/batch-bench ;;
+    --test) src=tests/batch.syl; bin=out/batch-tests ;;
+    --bench) src=demo/batch.syl; bin=out/batch-bench ;;
     *) echo "usage: $0 [--test | --bench]" >&2; exit 2 ;;
 esac
 mkdir -p out

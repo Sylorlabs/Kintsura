@@ -1,0 +1,72 @@
+// A file-to-file study view. No resources escape the call.
+@import("std:rt")
+@import("mesh.syl") as mesh
+@import("../render/png.syl") as png
+extern fn _zag_read_file(path: @borrows []u8) []u8 @io @alloc;
+
+extern fn _zag_str_concat(a: @borrows []u8, b: @borrows []u8) []u8 @alloc;
+
+pub struct View {
+    w: i32, h: i32, yaw: f64, pitch: f64, cut: f64,
+    inner: i32, outer: i32, background: i32,
+}
+
+pub fn view(w: i32, h: i32) View {
+    return View{ .w = w, .h = h, .yaw = 0.0, .pitch = 0.0, .cut = 0.5,
+        .inner = 0xD27B6C, .outer = 0xF0DBBC, .background = 0x141218 };
+}
+
+fn tint(a: @borrows_mut *mesh.Layer, color: i32) void {
+    a.*.red = ((color >> 16) & 255) as f64;
+    a.*.green = ((color >> 8) & 255) as f64;
+    a.*.blue = (color & 255) as f64;
+}
+
+fn render(v: View, base: @borrows []u8, shell: @borrows []u8, path: @borrows []u8) i32 {
+    let a: mesh.Layer = mesh.layer(v.w,v.h,1.0);
+    a.yaw = v.yaw;
+    a.pitch = v.pitch;
+    if (!mesh.fit(&a,v.w,v.h,base,shell)) { return 2; }
+    let f: mesh.Frame = mesh.init(v.w,v.h);
+    let bg: i32 = v.background;
+    mesh.clear(&f,((bg >> 16) & 255) as u8,((bg >> 8) & 255) as u8,(bg & 255) as u8);
+    if (shell.len > 0) { a.left = (v.cut*(v.w as f64)+0.5) as i32; }
+    tint(&a,v.inner);
+    let ok: bool = mesh.draw(&f,base,a);
+    if (ok && shell.len > 0) {
+        a.right = a.left;
+        a.left = 0;
+        tint(&a,v.outer);
+        ok = mesh.draw(&f,shell,a);
+    }
+    let rc: i32 = 3;
+    if (ok) {
+        mesh.resolve(&f);
+        rc = png.write_rgb8(path,v.w,v.h,f.rgb);
+    }
+    mesh.destroy(&f);
+    return rc;
+}
+
+fn with_shell(v: View, base: @borrows []u8, outer: @borrows []u8, path: @borrows []u8) i32 {
+    let shell: []u8 = _zag_read_file(_zag_str_concat("",outer));
+    let rc: i32 = 2;
+    if (shell.len > 0) { rc = render(v,base,shell,path); }
+    _zag_str_free(shell);
+    return rc;
+}
+
+pub fn save(v: View, inner: @borrows []u8, outer: @borrows []u8, path: @borrows []u8) i32 {
+    if (v.w <= 0 || v.h <= 0 || inner.len == 0 || path.len == 0) { return 1; }
+    if (v.w > 8388608/v.h || !(v.cut >= 0.0 && v.cut <= 1.0)) { return 1; }
+    if (!(v.yaw >= -1000000.0 && v.yaw <= 1000000.0 && v.pitch >= -1000000.0 && v.pitch <= 1000000.0)) { return 1; }
+    let base: []u8 = _zag_read_file(_zag_str_concat("",inner));
+    let rc: i32 = 2;
+    if (outer.len == 0) {
+        rc = render(v,base,"",path);
+    } else {
+        rc = with_shell(v,base,outer,path);
+    }
+    _zag_str_free(base);
+    return rc;
+}

@@ -1,6 +1,6 @@
 # Sand, turf and molasses
 
-Import `zk/nature.zag` and pass each result to the [material evaluator](MATERIAL.md).
+Import `zk/nature.syl` and pass each result to the [material evaluator](MATERIAL.md).
 All arguments are `f64`. Coordinates are pixels, with positive x right, y down
 and z toward the viewer. Use a fixed seed for a stable pattern. Each function
 returns a linear, nonmetallic `mat.Surface` without allocating memory.
@@ -15,7 +15,7 @@ returns a linear, nonmetallic `mat.Surface` without allocating memory.
 For a pointer interaction, keep x and y fixed in material space. Save the hit
 position and time on press. Recompute only the affected region on each frame.
 
-```zag
+```syl
 let s: mat.Surface = nature.molasses_at(x, y, seed, x - hit_x, y - hit_y, now - hit_time);
 ```
 
@@ -32,13 +32,13 @@ seconds after an impact.
 
 ## Reproduce the samples
 
-From the ZagKit root, with the Zag compiler in a sibling checkout, run
+From the Kintsura root, with the Sylor compiler in a sibling checkout, run
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc tests/nature.zag --no-zagd -o out/test-nature
+../zag/zag-poc/znc tests/nature.syl --no-zagd -o out/test-nature
 out/test-nature
-../zag/zag-poc/znc demo/nature.zag --no-zagd -o out/nature
+../zag/zag-poc/znc demo/nature.syl --no-zagd -o out/nature
 out/nature
 ```
 

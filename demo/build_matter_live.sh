@@ -4,11 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 case "${1:-}" in
     --run|--test|--bench|'') ;;
-    *) echo "usage: $0 [--run|--test|--bench] [demo/file.zag]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--run|--test|--bench] [demo/file.syl]" >&2; exit 2 ;;
 esac
 mkdir -p out
-src="${2:-demo/matter_live.zag}"
-bin="out/$(basename "$src" .zag)"
+src="${2:-demo/matter_live.syl}"
+bin="out/$(basename "$src" .syl)"
 "${ZNC:-../zag/zag-poc/znc}" "$src" --no-zagd --analyze-strict \
     --dynamic --needed libSDL2-2.0.so.0 -o "$bin"
 case "${1:-}" in

@@ -1,6 +1,6 @@
 # Talkback semantic driver prototype
 
-`zk/talkback.zag` lets an in-process test address a toggle or slider by a
+`zk/talkback.syl` lets an in-process test address a toggle or slider by a
 developer-chosen ID such as `synth.power` or `synth.drive`. IDs are exact
 byte strings, independent of labels, frame geometry, colors, declaration
 order, and pointer events. A snapshot holds up to 64 controls and copies
@@ -40,11 +40,11 @@ registration and model updates.
 
 ## Run the synth fixture
 
-From the ZagKit root on Linux with a built sibling Zag checkout:
+From the Kintsura root on Linux with a built sibling Sylor checkout:
 
 ```sh
-../zag/zag-poc/znc tests/talkback_material.zag --no-zagd -o /tmp/zagkit-talkback
-/tmp/zagkit-talkback
+../zag/zag-poc/znc tests/talkback_material.syl --no-zagd -o /tmp/kintsura-talkback
+/tmp/kintsura-talkback
 ```
 
 The fixture powers on a synth, sets its drive to 0.60, drags it to 0.77,

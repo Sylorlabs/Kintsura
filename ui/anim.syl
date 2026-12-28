@@ -1,0 +1,143 @@
+// ui/anim.syl — motion for the widget layer.
+//
+// W3 item 8. Pure Sylor, no allocation.
+//
+// Two primitives, both chosen for how they *feel* rather than for simplicity:
+//
+//   * A damped spring for anything the pointer drives (hover growth, toggle
+//     knobs, the segmented control's selection). A spring carries velocity, so
+//     a widget that is grabbed mid-flight continues from the speed it already
+//     had instead of restarting — that continuity is most of what "feels alive"
+//     means in a UI, and a tween cannot express it.
+//
+//   * Quintic ease for anything on a fixed schedule (panel entrances, content
+//     cross-fades), where a predictable duration matters more than momentum.
+//
+// Both are integrated with a fixed step in seconds, so the same values come out
+// at any frame rate.
+
+@import("../core/math.syl") as m
+
+pub struct Spring {
+    v: f64,
+    vel: f64,
+}
+
+pub fn spring(v0: f64) Spring {
+    return Spring{ .v = v0, .vel = 0.0 };
+}
+
+// Semi-implicit Euler with a stiffness/damping pair. `k` around 220 and `d`
+// around 26 gives a settle time near 200 ms with a single small overshoot —
+// the range Apple's own controls live in.
+//
+// The frame's dt is cut into substeps of at most 1/240 s, so a stiff spring
+// stays stable at 30 fps and settles along the same curve at 60 and 120 Hz.
+// (Damping ratio is d / (2 sqrt(k)): below 1 overshoots, 1 is critical.)
+pub fn spring_to(s: Spring, target: f64, dt: f64, k: f64, d: f64) Spring {
+    let left: f64 = m.clamp_d(dt, 0.0, 0.05);
+    let x: f64 = s.v;
+    let v: f64 = s.vel;
+    let guard: i32 = 0;
+    while (left > 0.0000001 && guard < 16) {
+        let step: f64 = m.min_d(left, 0.0041666667);
+        let accel: f64 = (target - x) * k - v * d;
+        v = v + accel * step;
+        x = x + v * step;
+        left = left - step;
+        guard = guard + 1;
+    }
+    return Spring{ .v = x, .vel = v };
+}
+
+// Already settled? Lets a caller skip work (and stop a redraw) when nothing is
+// moving.
+pub fn spring_settled(s: Spring, target: f64) bool {
+    let dv: f64 = s.v - target;
+    if (dv < 0.0) { dv = 0.0 - dv; }
+    let sv: f64 = s.vel;
+    if (sv < 0.0) { sv = 0.0 - sv; }
+    return dv < 0.0005 && sv < 0.01;
+}
+
+pub fn ease_out_cubic(t: f64) f64 {
+    let x: f64 = 1.0 - m.saturate(t);
+    return 1.0 - x * x * x;
+}
+
+pub fn ease_in_out(t: f64) f64 {
+    let x: f64 = m.saturate(t);
+    return x * x * (3.0 - 2.0 * x);
+}
+
+pub fn ease_out_quint(t: f64) f64 {
+    let x: f64 = 1.0 - m.saturate(t);
+    return 1.0 - x * x * x * x * x;
+}
+
+// Which slot of a staggered entrance a given index starts in.
+pub fn stagger(i: i32, step: f64) f64 {
+    return (i as f64) * step;
+}
+
+// ── colour interpolation in OKLab ──────────────────────────────────────────
+//
+// Every animated colour change goes through here. A mix in linear RGB between
+// two saturated colours (or a colour and a grey) passes through a dim,
+// desaturated midpoint — the muddy lavender a toggle used to show half-way —
+// because RGB averages are not perceptual. OKLab (Ottosson 2020) is: its
+// midpoints keep lightness and chroma moving evenly, so a blue fading to white
+// stays a clean pale blue and a dark palette morphing to a light one passes
+// through neutral greys rather than brown. Inputs and output are linear RGB.
+
+fn cbrt_s(x: f64) f64 {
+    if (x < 0.0) { return 0.0 - m.pow_d(0.0 - x, 0.3333333333333333); }
+    if (x == 0.0) { return 0.0; }
+    return m.pow_d(x, 0.3333333333333333);
+}
+
+pub fn to_oklab(c: m.V3) m.V3 {
+    let l: f64 = cbrt_s(0.4122214708 * c.x + 0.5363325363 * c.y + 0.0514459929 * c.z);
+    let mm: f64 = cbrt_s(0.2119034982 * c.x + 0.6806995451 * c.y + 0.1073969566 * c.z);
+    let s: f64 = cbrt_s(0.0883024619 * c.x + 0.2817188376 * c.y + 0.6299787005 * c.z);
+    return m.v3(0.2104542553 * l + 0.7936177850 * mm - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * mm + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * mm - 0.8086757660 * s);
+}
+
+pub fn from_oklab(c: m.V3) m.V3 {
+    let l0: f64 = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    let m0: f64 = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    let s0: f64 = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    let l: f64 = l0 * l0 * l0;
+    let mm: f64 = m0 * m0 * m0;
+    let s: f64 = s0 * s0 * s0;
+    let r: f64 = 4.0767416621 * l - 3.3077115913 * mm + 0.2309699292 * s;
+    let g: f64 = 0.0 - 1.2684380046 * l + 2.6097574011 * mm - 0.3413193965 * s;
+    let b: f64 = 0.0 - 0.0041960863 * l - 0.7034186147 * mm + 1.7076147010 * s;
+    return m.v3(m.max_d(r, 0.0), m.max_d(g, 0.0), m.max_d(b, 0.0));
+}
+
+// Mix two linear-RGB colours perceptually. t <= 0 and t >= 1 return the
+// endpoints exactly (no round-trip drift on a settled widget).
+pub fn mix_oklab(a: m.V3, b: m.V3, t: f64) m.V3 {
+    if (t <= 0.0) { return a; }
+    if (t >= 1.0) { return b; }
+    let la: m.V3 = to_oklab(a);
+    let lb: m.V3 = to_oklab(b);
+    return from_oklab(m.v3(m.mix_d(la.x, lb.x, t), m.mix_d(la.y, lb.y, t), m.mix_d(la.z, lb.z, t)));
+}
+
+// Mix two colours in OKLab through a neutral: the chroma dips by `dip` at the
+// midpoint (4t(1-t)). A straight OKLab line between two distant hues crosses
+// every hue between them — blue to green passes a distinct teal, a third
+// colour that reads as a glitch — so a state change between two hues fades
+// down through a soft grey of the mixed lightness and back up instead.
+pub fn mix_oklab_via_neutral(a: m.V3, b: m.V3, t: f64, dip: f64) m.V3 {
+    if (t <= 0.0) { return a; }
+    if (t >= 1.0) { return b; }
+    let la: m.V3 = to_oklab(a);
+    let lb: m.V3 = to_oklab(b);
+    let k: f64 = 1.0 - dip * 4.0 * t * (1.0 - t);
+    return from_oklab(m.v3(m.mix_d(la.x, lb.x, t), m.mix_d(la.y, lb.y, t) * k, m.mix_d(la.z, lb.z, t) * k));
+}

@@ -1,4 +1,4 @@
-"""Export the full ZagKit web toolkit without a page or application shell."""
+"""Export the full Kintsura web toolkit without a page or application shell."""
 import argparse
 from pathlib import Path
 import shutil
@@ -20,7 +20,7 @@ def bake():
     target = WEB / 'materials'
     (target / 'flow.mjs').write_text(prefix + body.lstrip() + 'export {Field, defaults};\n')
     for name in FINISHES:
-        shutil.copy(ROOT / 'out' / (name + '.zkt'), target / 'assets')
+        shutil.copy(ROOT / 'out' / (name + '.kmt'), target / 'assets')
 
 
 def main():

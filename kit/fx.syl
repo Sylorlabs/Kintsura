@@ -1,0 +1,690 @@
+// ============================================================================
+//  kit/fx.syl — ready-made motion and light effects.
+//
+//  Every effect is one call. Animated ones read the frame clock `ui.t`
+//  (seconds, set by the host before render) and set `ui.anim = 1` so the
+//  host keeps redrawing while they are on screen. With ui.t == 0 (tests,
+//  screenshots) each effect draws its rest pose, so frames stay
+//  deterministic.
+//
+//      k_activity(ui, ACTV_THINKING, cx, cy, 18.0, ui.th.accent);  // live glyph
+//      k_shimmer(ui, ui.fm, "Thinking", x, base, TY_SM, text3, text1);
+//      k_ping(ui, cx, cy, 18.0, ui.th.error);        // "this is live" ring
+//      k_breathe(ui, x, y, w, h, R_FULL, ui.th.warning);  // waiting glow
+//      k_dots(ui, cx, cy, 4.0, ui.th.text3);         // typing / streaming
+//      k_orbit(ui, cx, cy, 20.0, ui.th.accent);      // running ring
+//      k_glow(ui, x, y, w, h, r, rgb, 14, 70);       // coloured soft glow
+//      k_aura(ui, cx, cy, 160.0, rgb, 40);           // ambient radial light
+//      k_backdrop(ui, x, y, w, h, 12, ui.th.s1, 150); // frosted glass
+//      k_skeleton(ui, x, y, w, h, R_SM);             // loading placeholder
+//      k_icon_fx(ui, IC_WRENCH, cx, cy, 18.0, rgb, 255, 15.0, 1.0);
+// ============================================================================
+
+// ---------------------------------------------------------------- clock ----
+@import("../core/alloc.syl") as al
+fn fx_frac(v: f64) f64 {
+    let i: i64 = v as i64;
+    let f: f64 = v - (i as f64);
+    if (f < 0.0) { f = f + 1.0; }
+    return f;
+}
+
+// 0..1 phase of a loop with `period` seconds, offset by `off` (0..1)
+fn fx_phase(ui: *Ui, period: f64, off: f64) f64 {
+    if (ui.t == 0.0) { return off; }
+    ui.anim = 1;
+    return fx_frac(ui.t / period + off);
+}
+
+// smooth 0..1..0 wave (0 at rest)
+fn fx_wave(ui: *Ui, period: f64, off: f64) f64 {
+    if (ui.t == 0.0) { return 0.0; }
+    let p: f64 = fx_phase(ui, period, off);
+    return 0.5 - 0.5 * fcos(p * 6.283185307179586);
+}
+
+// signed -1..1 swing (0 at rest)
+fn fx_swing(ui: *Ui, period: f64, off: f64) f64 {
+    if (ui.t == 0.0) { return 0.0; }
+    return fsin(fx_phase(ui, period, off) * 6.283185307179586);
+}
+
+fn fx_abs(v: f64) f64 { if (v < 0.0) { return -v; } return v; }
+fn fx_ease_out(t: f64) f64 { let u: f64 = 1.0 - t; return 1.0 - u * u * u; }
+// ordered-dithered alpha: soft light at low alpha has only a few integer
+// steps, which band visibly on dark surfaces; a 4x4 Bayer threshold on the
+// fractional part spreads them into smooth noise (deterministic per pixel)
+fn fx_dither_a(af: f64, px: i32, py: i32) i32 {
+    let ai: i32 = af as i32;
+    let fr: f64 = af - (ai as f64);
+    let bx: i32 = px & 3; let by: i32 = py & 3;
+    let b: i32 = 0;
+    if (by == 0) { if (bx == 0) { b = 0; } else if (bx == 1) { b = 8; } else if (bx == 2) { b = 2; } else { b = 10; } }
+    else if (by == 1) { if (bx == 0) { b = 12; } else if (bx == 1) { b = 4; } else if (bx == 2) { b = 14; } else { b = 6; } }
+    else if (by == 2) { if (bx == 0) { b = 3; } else if (bx == 1) { b = 11; } else if (bx == 2) { b = 1; } else { b = 9; } }
+    else { if (bx == 0) { b = 15; } else if (bx == 1) { b = 7; } else if (bx == 2) { b = 13; } else { b = 5; } }
+    if (fr * 16.0 > (b as f64) + 0.5) { ai = ai + 1; }
+    return ai;
+}
+
+fn fx_clampa(a: i32) i32 { if (a < 0) { return 0; } if (a > 255) { return 255; } return a; }
+
+// ------------------------------------------------------------ icon fx ------
+// Lucide icon with alpha, rotation (degrees) and scale
+fn k_icon_fx(ui: *Ui, kind: i32, cx: f64, cy: f64, size: f64, rgb: i32,
+             alpha: i32, rot: f64, scale: f64) void {
+    if (kind == IC_NONE || alpha <= 0) { return; }
+    ic_begin(ui, cx, cy, size * scale);
+    ui.ic_a = fx_clampa(alpha);
+    if (rot != 0.0) {
+        let a: f64 = rot * 0.017453292519943295;
+        ui.ic_cs = fcos(a); ui.ic_sn = fsin(a);
+    }
+    k_icon_gen(ui, kind, rgb);
+    ui.ic_cs = 1.0; ui.ic_sn = 0.0; ui.ic_a = 255;
+}
+
+// --------------------------------------------------------- activity --------
+// Agent activity glyphs: one live icon per status (the desktop's
+// AnimatedStatusIcon set). Colour is the caller's: accent for active work,
+// success / error for outcomes, text3 for idle.
+const ACTV_IDLE: i32 = 0;
+const ACTV_THINKING: i32 = 1;
+const ACTV_TOOL: i32 = 2;
+const ACTV_STREAMING: i32 = 3;
+const ACTV_VERIFYING: i32 = 4;
+const ACTV_COMPACTING: i32 = 5;
+const ACTV_WAITING: i32 = 6;
+const ACTV_ASKING: i32 = 7;
+const ACTV_DONE: i32 = 8;
+const ACTV_ERROR: i32 = 9;
+const ACTV_SEARCHING: i32 = 10;
+const ACTV_READING: i32 = 11;
+const ACTV_WRITING: i32 = 12;
+const ACTV_PAUSED: i32 = 13;
+
+fn actv_label(kind: i32) []u8 {
+    if (kind == ACTV_THINKING) { return "Thinking"; }
+    if (kind == ACTV_TOOL) { return "Using tools"; }
+    if (kind == ACTV_STREAMING) { return "Writing reply"; }
+    if (kind == ACTV_VERIFYING) { return "Verifying"; }
+    if (kind == ACTV_COMPACTING) { return "Compacting"; }
+    if (kind == ACTV_WAITING) { return "Waiting"; }
+    if (kind == ACTV_ASKING) { return "Needs you"; }
+    if (kind == ACTV_DONE) { return "Done"; }
+    if (kind == ACTV_ERROR) { return "Failed"; }
+    if (kind == ACTV_SEARCHING) { return "Searching"; }
+    if (kind == ACTV_READING) { return "Reading"; }
+    if (kind == ACTV_WRITING) { return "Editing files"; }
+    if (kind == ACTV_PAUSED) { return "Paused"; }
+    return "Idle";
+}
+
+// 1 for statuses that mean "work is happening"
+fn actv_active(kind: i32) i32 {
+    if (kind == ACTV_IDLE || kind == ACTV_DONE || kind == ACTV_ERROR || kind == ACTV_PAUSED) { return 0; }
+    return 1;
+}
+
+fn k_activity(ui: *Ui, kind: i32, cx: f64, cy: f64, size: f64, rgb: i32) void {
+    let u: f64 = size / 24.0;
+    if (kind == ACTV_THINKING) {
+        // bulb hops and tilts; a soft light swells behind it
+        let w: f64 = fx_wave(ui, 1.6, 0.0);
+        k_aura(ui, cx, cy - 2.0 * u, size * 0.75, rgb, (w * 70.0) as i32);
+        k_icon_fx(ui, IC_BULB, cx, cy - 1.8 * u * w, size, rgb, 255,
+                  -4.0 * fx_swing(ui, 1.6, 0.0), 1.0);
+        return;
+    }
+    if (kind == ACTV_TOOL) {
+        k_icon_fx(ui, IC_WRENCH, cx, cy, size, rgb, 255, 18.0 * fx_swing(ui, 1.2, 0.0), 1.0);
+        return;
+    }
+    if (kind == ACTV_STREAMING) {
+        // three lines that fill left to right, staggered
+        let k: i32 = 0;
+        while (k < 3) {
+            let p: f64 = fx_wave(ui, 1.5, (k as f64) * 0.15);
+            if (ui.t == 0.0) { p = 1.0; }
+            let ly: f64 = cy + ((k - 1) as f64) * 6.0 * u;
+            let full: f64 = 16.0 - (k as f64) * 3.0;
+            let len: f64 = full * (0.35 + 0.65 * p);
+            ui.npt = 0;
+            ui.pt[0] = dxf(ui, cx - 8.0 * u); ui.pt[1] = dyf(ui, ly);
+            ui.pt[2] = dxf(ui, cx + (len - 8.0) * u); ui.pt[3] = dyf(ui, ly);
+            stroke_polyline(ui.s, ui.pt, 2, 2.0 * u * (ui.sc as f64), rgb, 90 + (p * 165.0) as i32);
+            k = k + 1;
+        }
+        return;
+    }
+    if (kind == ACTV_VERIFYING) {
+        k_icon_fx(ui, IC_SCAN, cx + 2.0 * u * fx_swing(ui, 1.5, 0.0), cy, size, rgb, 255, 0.0, 1.0);
+        return;
+    }
+    if (kind == ACTV_COMPACTING) {
+        k_icon_fx(ui, IC_SHRINK, cx, cy, size, rgb, 255, 0.0, 1.0 - 0.14 * fx_wave(ui, 1.4, 0.0));
+        return;
+    }
+    if (kind == ACTV_WAITING) {
+        // sand runs, then a quick flip in the last quarter of the loop
+        let p: f64 = fx_phase(ui, 2.4, 0.0);
+        let rot: f64 = 0.0;
+        if (ui.t != 0.0 && p > 0.75) { rot = 180.0 * fx_ease_out((p - 0.75) / 0.25); }
+        k_icon_fx(ui, IC_HOURGLASS, cx, cy, size, rgb, 255, rot, 1.0);
+        return;
+    }
+    if (kind == ACTV_ASKING) {
+        let b: f64 = fx_wave(ui, 1.5, 0.0);
+        k_icon_fx(ui, IC_ASK, cx, cy - 2.2 * u * b, size, rgb, 255, 0.0, 1.0);
+        return;
+    }
+    if (kind == ACTV_DONE) { k_icon_fx(ui, IC_CIRCLE_CHECK, cx, cy, size, rgb, 255, 0.0, 1.0); return; }
+    if (kind == ACTV_ERROR) { k_icon_fx(ui, IC_CIRCLE_X, cx, cy, size, rgb, 255, 0.0, 1.0); return; }
+    if (kind == ACTV_SEARCHING) {
+        k_icon_fx(ui, IC_SEARCH, cx + 2.5 * u * fx_swing(ui, 1.6, 0.0), cy, size, rgb, 255, 0.0, 1.0);
+        return;
+    }
+    if (kind == ACTV_READING) {
+        k_icon_fx(ui, IC_BOOK, cx, cy - 1.0 * u * fx_wave(ui, 1.8, 0.0), size, rgb, 255, 0.0, 1.0);
+        return;
+    }
+    if (kind == ACTV_WRITING) {
+        let s: f64 = fx_swing(ui, 1.5, 0.0);
+        k_icon_fx(ui, IC_PEN, cx + 2.0 * u * s, cy - 0.8 * u * fx_wave(ui, 0.75, 0.0), size, rgb,
+                  255, 0.0, 1.0);
+        return;
+    }
+    if (kind == ACTV_PAUSED) {
+        k_icon_fx(ui, IC_PAUSE, cx, cy, size, rgb, 140 + (fx_wave(ui, 1.6, 0.0) * 115.0) as i32, 0.0, 1.0);
+        return;
+    }
+    k_icon_fx(ui, IC_DOT, cx, cy, size, rgb, 160, 0.0, 1.0);
+}
+
+// ------------------------------------------------------------- shimmer -----
+// text with a light band sweeping across it (the desktop's "Thinking")
+fn k_shimmer(ui: *Ui, f: *Face, str: []u8, x: f64, base: f64, size: i32,
+             rgb: i32, hi: i32) f64 {
+    let w: f64 = k_text_ex(ui, f, str, x, base, size, rgb, 255, 0.0);
+    if (ui.t == 0.0) { return w; }
+    let p: f64 = fx_phase(ui, 1.8, 0.0);
+    let band: f64 = fmax(24.0, w * 0.45);
+    // centre runs from right of the text to its left (like the CSS sweep)
+    let c: f64 = x + w + band - p * (w + 2.0 * band);
+    let saved: Clip = ui_clip_get(ui);
+    let s: *Surface = ui.s;
+    let cl0: i32 = s.clx0; let cl1: i32 = s.clx1; let ct0: i32 = s.cly0; let ct1: i32 = s.cly1;
+    let n: i32 = 8;
+    let k: i32 = 0;
+    while (k < n) {
+        let a0: f64 = c - band / 2.0 + band * (k as f64) / (n as f64);
+        let a1: f64 = a0 + band / (n as f64);
+        let mid: f64 = ((k as f64) + 0.5) / (n as f64);
+        let tri: f64 = 1.0 - fx_abs(mid * 2.0 - 1.0);
+        let dx0: i32 = (dxf(ui, a0) + 0.5) as i32; let dx1: i32 = (dxf(ui, a1) + 0.5) as i32;
+        if (dx0 < cl0) { dx0 = cl0; }
+        if (dx1 > cl1) { dx1 = cl1; }
+        if (dx1 > dx0) {
+            surf_clip(s, dx0, ct0, dx1, ct1);
+            k_text_ex(ui, f, str, x, base, size, hi, (tri * 255.0) as i32, 0.0);
+        }
+        k = k + 1;
+    }
+    ui_clip_set(ui, saved);
+    return w;
+}
+
+// --------------------------------------------------------------- glow ------
+// coloured soft light around a rounded rect (outside only), `spread` pt
+fn k_glow(ui: *Ui, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: i32, spread: i32, alpha: i32) void {
+    if (alpha <= 0 || spread <= 0) { return; }
+    let sc: f64 = ui.sc as f64;
+    let sp: f64 = (spread as f64) * sc;
+    let x0: f64 = dxf(ui, x as f64); let y0: f64 = dyf(ui, y as f64);
+    let x1: f64 = dxf(ui, (x + w) as f64); let y1: f64 = dyf(ui, (y + h) as f64);
+    let rr: f64 = fmin((r as f64) * sc, fmin((x1 - x0) / 2.0, (y1 - y0) / 2.0));
+    let s: *Surface = ui.s;
+    let px0: i32 = imax(s.clx0, (x0 - sp) as i32); let px1: i32 = imin(s.clx1, (x1 + sp) as i32 + 1);
+    let py0: i32 = imax(s.cly0, (y0 - sp) as i32); let py1: i32 = imin(s.cly1, (y1 + sp) as i32 + 1);
+    let cr: i32 = (rgb >> 16) & 255; let cg: i32 = (rgb >> 8) & 255; let cb: i32 = rgb & 255;
+    let py: i32 = py0;
+    while (py < py1) {
+        let fy: f64 = (py as f64) + 0.5;
+        let qy: f64 = fmax(fmax(y0 + rr - fy, fy - (y1 - rr)), 0.0);
+        let px: i32 = px0;
+        while (px < px1) {
+            let fx: f64 = (px as f64) + 0.5;
+            let qx: f64 = fmax(fmax(x0 + rr - fx, fx - (x1 - rr)), 0.0);
+            let d: f64 = f64_sqrt(qx * qx + qy * qy) - rr;
+            if (d > 0.0 && d < sp) {
+                // Gaussian falloff (1% at the spread): light that blooms off
+                // the edge and dies smoothly, instead of a hard-edged halo
+                let u: f64 = d / sp;
+                let g: f64 = fx_exp_neg(4.6 * u * u);
+                blend(s, px, py, cr, cg, cb, fx_dither_a((alpha as f64) * g, px, py));
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// breathing glow for something waiting on the user
+fn k_breathe(ui: *Ui, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: i32) void {
+    let a: f64 = fx_wave(ui, 2.4, 0.0);
+    if (ui.t == 0.0) { a = 0.5; }
+    k_glow(ui, x, y, w, h, r, rgb, 14, (a * 90.0) as i32);
+}
+
+// radial ambient light centred on (cx, cy)
+fn k_aura(ui: *Ui, cx: f64, cy: f64, radius: f64, rgb: i32, alpha: i32) void {
+    if (alpha <= 0 || radius <= 0.0) { return; }
+    let s: *Surface = ui.s;
+    let dcx: f64 = dxf(ui, cx); let dcy: f64 = dyf(ui, cy);
+    let dr: f64 = radius * (ui.sc as f64);
+    let px0: i32 = imax(s.clx0, (dcx - dr) as i32); let px1: i32 = imin(s.clx1, (dcx + dr) as i32 + 1);
+    let py0: i32 = imax(s.cly0, (dcy - dr) as i32); let py1: i32 = imin(s.cly1, (dcy + dr) as i32 + 1);
+    let cr: i32 = (rgb >> 16) & 255; let cg: i32 = (rgb >> 8) & 255; let cb: i32 = rgb & 255;
+    let inv: f64 = 1.0 / (dr * dr);
+    let py: i32 = py0;
+    while (py < py1) {
+        let ddy: f64 = (py as f64) + 0.5 - dcy;
+        let px: i32 = px0;
+        while (px < px1) {
+            let ddx: f64 = (px as f64) + 0.5 - dcx;
+            let q: f64 = (ddx * ddx + ddy * ddy) * inv;
+            if (q < 1.0) {
+                let t: f64 = 1.0 - q;
+                blend(s, px, py, cr, cg, cb, fx_dither_a((alpha as f64) * t * t, px, py));
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+
+// k_aura clipped to a rounded rect (x, y, w, h, r in pt) with analytic SDF
+// coverage, so the clip edge is antialiased at any device scale. Use this
+// instead of row-wise ui_clip tricks to keep light inside a rounded card.
+fn k_aura_rr(ui: *Ui, x: i32, y: i32, w: i32, h: i32, r: i32,
+             cx: f64, cy: f64, radius: f64, rgb: i32, alpha: i32) void {
+    if (alpha <= 0 || radius <= 0.0) { return; }
+    let s: *Surface = ui.s;
+    let sc: f64 = ui.sc as f64;
+    let dcx: f64 = dxf(ui, cx); let dcy: f64 = dyf(ui, cy);
+    let dr: f64 = radius * sc;
+    let bx0: f64 = dxf(ui, x as f64); let by0: f64 = dyf(ui, y as f64);
+    let hw: f64 = (w as f64) * sc * 0.5; let hh: f64 = (h as f64) * sc * 0.5;
+    let mx: f64 = bx0 + hw; let my: f64 = by0 + hh;
+    let rr: f64 = fmin((r as f64) * sc, fmin(hw, hh));
+    let px0: i32 = imax(imax(s.clx0, (bx0 as i32) - 1), (dcx - dr) as i32);
+    let px1: i32 = imin(imin(s.clx1, (bx0 + 2.0 * hw) as i32 + 2), (dcx + dr) as i32 + 1);
+    let py0: i32 = imax(imax(s.cly0, (by0 as i32) - 1), (dcy - dr) as i32);
+    let py1: i32 = imin(imin(s.cly1, (by0 + 2.0 * hh) as i32 + 2), (dcy + dr) as i32 + 1);
+    let cr: i32 = (rgb >> 16) & 255; let cg: i32 = (rgb >> 8) & 255; let cb: i32 = rgb & 255;
+    let inv: f64 = 1.0 / (dr * dr);
+    let py: i32 = py0;
+    while (py < py1) {
+        let ddy: f64 = (py as f64) + 0.5 - dcy;
+        let px: i32 = px0;
+        while (px < px1) {
+            let ddx: f64 = (px as f64) + 0.5 - dcx;
+            let q: f64 = (ddx * ddx + ddy * ddy) * inv;
+            if (q < 1.0) {
+                let qx: f64 = fx_abs((px as f64) + 0.5 - mx) - (hw - rr);
+                let qy: f64 = fx_abs((py as f64) + 0.5 - my) - (hh - rr);
+                let ox: f64 = fmax(qx, 0.0); let oy: f64 = fmax(qy, 0.0);
+                let d: f64 = fx_sqrt(ox * ox + oy * oy) + fmin(fmax(qx, qy), 0.0) - rr;
+                let cov: f64 = fx_sat(0.5 - d);
+                if (cov > 0.0) {
+                    let t: f64 = 1.0 - q;
+                    blend(s, px, py, cr, cg, cb, fx_dither_a((alpha as f64) * t * t * cov, px, py));
+                }
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// -------------------------------------------------------------- rings ------
+// expanding, fading ring: "this is live / tap to stop"
+fn k_ping(ui: *Ui, cx: f64, cy: f64, r: f64, rgb: i32) void {
+    let p: f64 = fx_phase(ui, 1.4, 0.0);
+    if (ui.t == 0.0) { p = 0.35; }
+    let e: f64 = fx_ease_out(fmin(1.0, p / 0.75));
+    let rr: f64 = r * (1.0 + 0.55 * e);
+    let a: i32 = ((1.0 - e) * 180.0) as i32;
+    if (a <= 0) { return; }
+    ic_begin(ui, cx, cy, 24.0);
+    ui.ic_a = a;
+    iarc(ui, 12.0, 12.0, rr, 0.0, 360.0, 40);
+    let wd: f64 = 1.6 * (ui.sc as f64);
+    stroke_polyline(ui.s, ui.pt, ui.npt, wd, rgb, a);
+    ui.npt = 0; ui.ic_a = 255;
+}
+
+// rotating comet arc around an avatar: "this agent is running"
+fn k_orbit(ui: *Ui, cx: f64, cy: f64, r: f64, rgb: i32) void {
+    let p: f64 = fx_phase(ui, 1.6, 0.0);
+    let a0: f64 = p * 360.0 - 90.0;
+    let seg: i32 = 10;
+    let k: i32 = 0;
+    let wd: f64 = 2.0 * (ui.sc as f64);
+    while (k < seg) {
+        let s0: f64 = a0 + (k as f64) * 24.0;
+        ic_begin(ui, cx, cy, 24.0);
+        iarc(ui, 12.0, 12.0, r, s0, s0 + 25.0, 4);
+        stroke_polyline(ui.s, ui.pt, ui.npt, wd, rgb, 30 + (k * 225) / (seg - 1));
+        ui.npt = 0;
+        k = k + 1;
+    }
+}
+
+// three bouncing dots (typing / streaming / waiting)
+fn k_dots(ui: *Ui, cx: f64, cy: f64, r: f64, rgb: i32) void {
+    let k: i32 = 0;
+    while (k < 3) {
+        let w: f64 = fx_wave(ui, 1.2, 1.0 - (k as f64) * 0.18);
+        let a: i32 = 110 + (w * 145.0) as i32;
+        if (ui.t == 0.0) { a = 255 - k * 60; }
+        k_disc_a(ui, cx + ((k - 1) as f64) * r * 3.0, cy - r * 0.9 * w, r, rgb, a);
+        k = k + 1;
+    }
+}
+
+// ----------------------------------------------------------- backdrop ------
+// frosted glass: blur what is already drawn under (x, y, w, h), then tint it.
+// A separable Gaussian (sigma = radius / 2, 3 sigma reach, edge-clamped to the
+// region), the same kernel shape as render/hdr.syl fb_blur. Weights are
+// normalised so a flat area stays exactly flat.
+fn fx_gauss_w(sigma: f64, r: i32) *f64 {
+    let wt: *f64 = _zag_malloc(al.round8((r + 1) * 8)) as *f64;
+    let a: f64 = fx_exp_neg(0.5 / (sigma * sigma));
+    let w: f64 = 1.0;
+    let g: f64 = a;
+    let sum: f64 = 1.0;
+    wt[0] = 1.0;
+    let i: i32 = 1;
+    while (i <= r) {
+        w = w * g;
+        g = g * a * a;
+        wt[i] = w;
+        sum = sum + 2.0 * w;
+        i = i + 1;
+    }
+    i = 0;
+    while (i <= r) { wt[i] = wt[i] / sum; i = i + 1; }
+    return wt;
+}
+
+// One Gaussian pass. horiz != 0: along x, else along y. src -> dst, both with
+// row stride `sw` pixels (3 bytes each), over [x0,x1) x [y0,y1).
+fn fx_gauss(src: *u8, dst: *u8, sw: i32, x0: i32, x1: i32, y0: i32, y1: i32,
+            wt: *f64, r: i32, horiz: i32) void {
+    let w: i32 = x1 - x0;
+    let h: i32 = y1 - y0;
+    let n: i32 = w;
+    if (horiz == 0) { n = h; }
+    let y: i32 = 0;
+    while (y < h) {
+        let x: i32 = 0;
+        while (x < w) {
+            let p: i32 = x; if (horiz == 0) { p = y; }
+            let ch: i32 = 0;
+            while (ch < 3) {
+                let acc: f64 = (wt[0] as f64) * (src[(((y0 + y) * sw) + x0 + x) * 3 + ch] as f64);
+                let k: i32 = 1;
+                while (k <= r) {
+                    let pa: i32 = imax(0, p - k);
+                    let pb: i32 = imin(n - 1, p + k);
+                    let ia: i32 = 0; let ib: i32 = 0;
+                    if (horiz != 0) {
+                        ia = (((y0 + y) * sw) + x0 + pa) * 3 + ch;
+                        ib = (((y0 + y) * sw) + x0 + pb) * 3 + ch;
+                    } else {
+                        ia = (((y0 + pa) * sw) + x0 + x) * 3 + ch;
+                        ib = (((y0 + pb) * sw) + x0 + x) * 3 + ch;
+                    }
+                    acc = acc + wt[k] * ((src[ia] as f64) + (src[ib] as f64));
+                    k = k + 1;
+                }
+                dst[(((y0 + y) * sw) + x0 + x) * 3 + ch] = (acc + 0.5) as u8;
+                ch = ch + 1;
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+}
+
+// Liquid glass on the 8-bit kit surface: the same material as
+// render/glass.syl, cut down to what an sRGB8 surface can carry. Inside a
+// rounded rect (radius `radius` pt) the backdrop is frosted, bent through a
+// convex lens along the rim (Snell through a circular fillet, so content is
+// magnified toward the edge), saturated (vibrancy), adapted to light/dark,
+// tinted by `tint` at `alpha`, and lit with a two-sided specular rim and a
+// soft inner glow. Outside the rounded rect nothing is touched (the old sheet
+// blurred its whole bounding rectangle, square corners and all).
+fn fx_sqrt(v: f64) f64 {
+    if (v <= 0.0) { return 0.0; }
+    let g: f64 = v;
+    if (g > 1.0) { g = v * 0.5; }
+    let k: i32 = 0;
+    while (k < 14) { g = 0.5 * (g + v / g); k = k + 1; }
+    return g;
+}
+
+fn fx_sat(v: f64) f64 { if (v < 0.0) { return 0.0; } if (v > 1.0) { return 1.0; } return v; }
+
+fn fx_exp_neg(x: f64) f64 {
+    // e^-x for x >= 0, by squaring a short series: smooth and exact enough
+    // for a falloff that ends in an 8-bit value.
+    if (x > 30.0) { return 0.0; }
+    let y: f64 = x / 16.0;
+    let e: f64 = 1.0 - y + y * y / 2.0 - y * y * y / 6.0 + y * y * y * y / 24.0;
+    let k: i32 = 0;
+    while (k < 4) { e = e * e; k = k + 1; }
+    return e;
+}
+
+// Bilinear sample of one channel of the blurred copy, clamped to the region.
+fn fx_samp(b: *u8, sw: i32, x0: i32, y0: i32, x1: i32, y1: i32, fx: f64, fy: f64, ch: i32) f64 {
+    let ux: f64 = fx - 0.5;
+    let uy: f64 = fy - 0.5;
+    let ix: i32 = ux as i32;
+    let iy: i32 = uy as i32;
+    if (ux < 0.0) { ix = ix - 1; }
+    if (uy < 0.0) { iy = iy - 1; }
+    let tx: f64 = ux - (ix as f64);
+    let ty: f64 = uy - (iy as f64);
+    let ax: i32 = imin(x1 - 1, imax(x0, ix));
+    let bx: i32 = imin(x1 - 1, imax(x0, ix + 1));
+    let ay: i32 = imin(y1 - 1, imax(y0, iy));
+    let by: i32 = imin(y1 - 1, imax(y0, iy + 1));
+    let c00: f64 = b[(ay * sw + ax) * 3 + ch] as f64;
+    let c10: f64 = b[(ay * sw + bx) * 3 + ch] as f64;
+    let c01: f64 = b[(by * sw + ax) * 3 + ch] as f64;
+    let c11: f64 = b[(by * sw + bx) * 3 + ch] as f64;
+    let top: f64 = c00 + (c10 - c00) * tx;
+    let bot: f64 = c01 + (c11 - c01) * tx;
+    return top + (bot - top) * ty;
+}
+
+fn k_backdrop(ui: *Ui, x: i32, y: i32, w: i32, h: i32, radius: i32, tint: i32, alpha: i32) void {
+    k_backdrop_ex(ui, x, y, w, h, radius, tint, alpha, 1);
+}
+
+// `shadow` 0 omits the drop shadow: glass that sits on other glass (the tab
+// bar's selected pill on its capsule) must not cast onto it, where the shadow
+// shows as a smudge on the capsule.
+fn k_backdrop_ex(ui: *Ui, x: i32, y: i32, w: i32, h: i32, radius: i32, tint: i32, alpha: i32,
+                 shadow: i32) void {
+    let s: *Surface = ui.s;
+    let x0: i32 = imax(imax(0, s.clx0), dx(ui, x)); let x1: i32 = imin(imin(s.w, s.clx1), dx(ui, x + w));
+    let y0: i32 = imax(imax(0, s.cly0), dv(ui, y)); let y1: i32 = imin(imin(s.h, s.cly1), dv(ui, y + h));
+    if (x1 - x0 < 2 || y1 - y0 < 2) { return; }
+    let sc: f64 = ui.sc as f64;
+    let sig: f64 = fmax(0.6, (radius as f64) * sc * 0.5);
+    let taps: i32 = imax(1, ((sig * 3.0) + 0.999) as i32);
+    let gw: *f64 = fx_gauss_w(sig, taps);
+    let plane: i32 = s.w * s.h * 3;
+    // Slot 1 scratch, two planes: [0] blur ping-pong then the blurred copy,
+    // [1] the untouched original region.
+    let tmp: *u8 = surf_scratch(s, 1, plane * 2 + 64);
+    let org: *u8 = tmp + plane;
+    let yy: i32 = y0;
+    while (yy < y1) {
+        let o: i32 = (yy * s.w + x0) * 3;
+        let n: i32 = (x1 - x0) * 3;
+        let k: i32 = 0;
+        while (k < n) { org[o + k] = s.px[o + k]; k = k + 1; }
+        yy = yy + 1;
+    }
+    fx_gauss(s.px, tmp, s.w, x0, x1, y0, y1, gw, taps, 1);
+    fx_gauss(tmp, s.px, s.w, x0, x1, y0, y1, gw, taps, 0);
+    _zag_free(gw as *i8);
+    // Blurred region -> tmp; original back into the surface.
+    yy = y0;
+    while (yy < y1) {
+        let o: i32 = (yy * s.w + x0) * 3;
+        let n: i32 = (x1 - x0) * 3;
+        let k: i32 = 0;
+        while (k < n) { tmp[o + k] = s.px[o + k]; s.px[o + k] = org[o + k]; k = k + 1; }
+        yy = yy + 1;
+    }
+    // a soft, wide shadow lifts the sheet off the content (drawn after the
+    // blur was taken, so the glass itself never shows its own shadow)
+    let srr: i32 = imin(radius, imin(w, h) / 2);
+    if (shadow != 0) {
+        k_shadow(ui, x + 4, y + 6, w - 8, h - 8, imax(0, srr - 4), 18, 8, imin(255, (ui.th.shadow_a * 3) / 4));
+        k_shadow(ui, x, y, w, h, srr, 2, 1, imin(255, ui.th.shadow_a / 2));
+    }
+
+    // Shape, in device pixels.
+    let fx0: f64 = dxf(ui, x as f64);
+    let fy0: f64 = (dv(ui, y)) as f64;
+    let hw: f64 = (w as f64) * sc * 0.5;
+    let hh: f64 = (h as f64) * sc * 0.5;
+    let cx: f64 = fx0 + hw;
+    let cy: f64 = fy0 + hh;
+    let rr: f64 = fmin((radius as f64) * sc, fmin(hw, hh));
+    let bev: f64 = fmin(14.0 * sc, fmin(hw, hh) * 0.85);
+    let thick: f64 = bev * 1.15;
+    let rg: f64 = fmin(fmax(rr, bev), fmin(hw, hh));
+    let tr: f64 = ((tint >> 16) & 255) as f64;
+    let tg: f64 = ((tint >> 8) & 255) as f64;
+    let tb: f64 = (tint & 255) as f64;
+    let ta: f64 = (alpha as f64) / 255.0 * 0.55;
+    let eta: f64 = 1.0 / 1.5;
+    let lxn: f64 = -0.494;
+    let lyn: f64 = -0.870;
+    let py: i32 = y0;
+    while (py < y1) {
+        let px: i32 = x0;
+        while (px < x1) {
+            let fx: f64 = (px as f64) + 0.5;
+            let fy: f64 = (py as f64) + 0.5;
+            // rounded-box distance (exact), gradient from a box rounded by >= bevel
+            let qx: f64 = fx_abs(fx - cx) - (hw - rr);
+            let qy: f64 = fx_abs(fy - cy) - (hh - rr);
+            let mx: f64 = fmax(qx, 0.0);
+            let my: f64 = fmax(qy, 0.0);
+            let d: f64 = fx_sqrt(mx * mx + my * my) + fmin(fmax(qx, qy), 0.0) - rr;
+            let cov: f64 = fx_sat(0.5 - d);
+            if (cov > 0.0) {
+                let gqx: f64 = fx_abs(fx - cx) - (hw - rg);
+                let gqy: f64 = fx_abs(fy - cy) - (hh - rg);
+                let gmx: f64 = fmax(gqx, 0.0);
+                let gmy: f64 = fmax(gqy, 0.0);
+                let gxs: f64 = 1.0; if (fx < cx) { gxs = -1.0; }
+                let gys: f64 = 1.0; if (fy < cy) { gys = -1.0; }
+                let gx: f64 = 0.0;
+                let gy: f64 = 0.0;
+                let gl: f64 = fx_sqrt(gmx * gmx + gmy * gmy);
+                if (gl > 1e-9) { gx = gmx / gl * gxs; gy = gmy / gl * gys; }
+                else if (gqx > gqy) { gx = gxs; } else { gy = gys; }
+                let depth: f64 = fmin(-d, bev * 8.0);
+                let u: f64 = fx_sat(depth / bev);
+                let q: f64 = 1.0 - u;
+                let dh: f64 = q / fx_sqrt(fmax(1.0 - q * q, 0.0001));
+                let slope: f64 = thick * dh / bev;
+                let nz: f64 = 1.0 / fx_sqrt(slope * slope + 1.0);
+                let nl: f64 = slope * nz;
+                let kk: f64 = fmax(1.0 - eta * eta * (1.0 - nz * nz), 0.0);
+                let tk: f64 = fx_sqrt(kk) - eta * nz;
+                let tanr: f64 = (tk * nl) / fmax(eta + tk * nz, 0.05);
+                let disp: f64 = thick * tanr;
+                let sx: f64 = fx - gx * disp;
+                let sy: f64 = fy - gy * disp;
+                let ds: f64 = 0.10 * fx_sat(tanr * 1.2);
+                let cr: f64 = fx_samp(tmp, s.w, x0, y0, x1, y1, fx - gx * disp * (1.0 - ds), fy - gy * disp * (1.0 - ds), 0);
+                let cg: f64 = fx_samp(tmp, s.w, x0, y0, x1, y1, sx, sy, 1);
+                let cb: f64 = fx_samp(tmp, s.w, x0, y0, x1, y1, fx - gx * disp * (1.0 + ds), fy - gy * disp * (1.0 + ds), 2);
+                // vibrancy + adaptive contrast (sRGB domain)
+                let lum: f64 = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+                cr = lum + (cr - lum) * 1.35;
+                cg = lum + (cg - lum) * 1.35;
+                cb = lum + (cb - lum) * 1.35;
+                let l01: f64 = lum / 255.0;
+                let lift: f64 = 22.0 * fx_sat(1.0 - l01 / 0.45);
+                let dim: f64 = 1.0 - 0.08 * fx_sat((l01 - 0.55) / 0.45);
+                cr = cr * dim + lift; cg = cg * dim + lift; cb = cb * dim + lift;
+                // tint
+                cr = cr + (tr - cr) * ta; cg = cg + (tg - cg) * ta; cb = cb + (tb - cb) * ta;
+                // two-sided specular rim + inner glow, key light from the top-left
+                let facing: f64 = gx * lxn + gy * lyn;
+                let fp: f64 = fx_sat(facing);
+                let fn2: f64 = fx_sat(-facing);
+                let rim: f64 = 255.0 * 0.85 * fx_exp_neg(depth / (1.1 * sc))
+                             * (0.16 + fp * fp * fp + 0.55 * fn2 * fn2 * fn2);
+                let glow: f64 = 255.0 * 0.10 * fx_exp_neg(depth / (bev * 0.42))
+                              * (0.30 + 0.70 * fp + 0.35 * fn2);
+                let edk: f64 = 1.0 - 0.06 * fx_exp_neg(depth / (bev * 0.30));
+                cr = cr * edk + rim + glow; cg = cg * edk + rim + glow; cb = cb * edk + rim + glow;
+                let o: i32 = (py * s.w + px) * 3;
+                let br: f64 = s.px[o] as f64;
+                let bg: f64 = s.px[o + 1] as f64;
+                let bb: f64 = s.px[o + 2] as f64;
+                let vr: f64 = br + (cr - br) * cov;
+                let vg: f64 = bg + (cg - bg) * cov;
+                let vb: f64 = bb + (cb - bb) * cov;
+                s.px[o] = (fmin(255.0, fmax(0.0, vr)) + 0.5) as u8;
+                s.px[o + 1] = (fmin(255.0, fmax(0.0, vg)) + 0.5) as u8;
+                s.px[o + 2] = (fmin(255.0, fmax(0.0, vb)) + 0.5) as u8;
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// ----------------------------------------------------------- skeleton ------
+// loading placeholder bar with a soft moving sheen
+fn k_skeleton(ui: *Ui, x: i32, y: i32, w: i32, h: i32, r: i32) void {
+    k_rrect(ui, x, y, w, h, r, ui.th.s3);
+    if (ui.t == 0.0) { return; }
+    let p: f64 = fx_phase(ui, 1.6, 0.0);
+    let band: f64 = fmax(40.0, (w as f64) * 0.35);
+    let c: f64 = (x as f64) - band + p * ((w as f64) + 2.0 * band);
+    let saved: Clip = ui_clip_get(ui);
+    ui_clip(ui, x, y, w, h);
+    let k: i32 = 0;
+    let nb: i32 = 16;
+    while (k < nb) {
+        let mid: f64 = ((k as f64) + 0.5) / (nb as f64);
+        let tri: f64 = 1.0 - fx_abs(mid * 2.0 - 1.0);
+        let bx: f64 = c - band / 2.0 + band * (k as f64) / (nb as f64);
+        let s2: Clip = ui_clip_get(ui);
+        ui_clip(ui, bx as i32, y, (band / (nb as f64)) as i32 + 1, h);
+        k_rrect4a(ui, x, y, w, h, r, ui.th.text1, (tri * tri * 14.0) as i32);
+        ui_clip_set(ui, s2);
+        k = k + 1;
+    }
+    ui_clip_set(ui, saved);
+}
+
+fn k_rrect4a(ui: *Ui, x: i32, y: i32, w: i32, h: i32, r: i32, rgb: i32, a: i32) void {
+    fill_round_rect(ui.s, dx(ui, x), dv(ui, y), dv(ui, w), dv(ui, h), dv(ui, r), rgb, a);
+}

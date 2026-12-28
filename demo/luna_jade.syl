@@ -1,0 +1,66 @@
+// Interactive jade gel: drag the deposit with the push gesture.
+@import("../core/math.syl") as m
+@import("../zk/flow.syl") as flow
+@import("../zk/matter.syl") as matter
+@import("../zk/medium.syl") as optics
+@import("../zk/studio.syl") as studio
+
+fn centroid_x(f: @borrows *flow.Field) f64 {
+    let weighted: f64 = 0.0;
+    let total: f64 = 0.0;
+    let y: i32 = 0;
+    while (y < f.*.h) {
+        let x: i32 = 0;
+        while (x < f.*.w) {
+            let d: f64 = f.*.depth[y*f.*.w+x];
+            weighted = weighted + (x as f64)*d;
+            total = total + d;
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return weighted / total;
+}
+
+fn scene(f: @borrows_mut *flow.Field) i32 {
+    let r: matter.Recipe = matter.gel();
+    r.surface.base = m.v3(0.12, 0.48, 0.18);
+    r.surface.roughness = 0.11;
+    r.medium.absorption = m.v3(1.8, 0.10, 1.4);
+    r.medium.scatter = m.v3(0.0, 0.0, 0.0);
+    r.motion.viscosity = 0.42;
+    r.motion.tension = 0.16;
+    r.motion.yield_stress = 0.004;
+
+    flow.add(f, 20.0, 16.0, 5.0, 30.0);
+    let before: f64 = centroid_x(f);
+    flow.push(f, 20.0, 16.0, 6.0, 0.0, 8.0);
+    let after: f64 = centroid_x(f);
+    if (after - before <= 0.5) { return 1; }
+
+    let start_volume: f64 = flow.volume(f);
+    let frame: i32 = 0;
+    while (frame < 12) {
+        flow.step(f, r.motion, 1.0/60.0);
+        frame = frame + 1;
+    }
+    if (m.abs_d(flow.volume(f)-start_volume) > 0.000001) { return 2; }
+
+    // Measure the transmitted term itself: black surface, zero reflection,
+    // zero scatter, white backdrop. Only Beer-Lambert transport remains.
+    let tx_recipe: matter.Recipe = r;
+    tx_recipe.surface.base = m.v3(0.0, 0.0, 0.0);
+    tx_recipe.surface.metal = 0.0;
+    tx_recipe.surface.emission = m.v3(0.0, 0.0, 0.0);
+    let path: optics.Ray = matter.ray(tx_recipe, m.v3(0.0,0.0,1.0), 4.0);
+    let transmitted: m.V3 = matter.light(tx_recipe, path, m.v3(1.0,1.0,1.0), m.v3(0.0,0.0,0.0), m.v3(0.0,0.0,0.0));
+    if (!(transmitted.y > transmitted.x && transmitted.y > transmitted.z)) { return 3; }
+
+    let color: m.V3 = studio.sample(r, f, after, 16.0, m.v3(0.35,0.38,0.42));
+    if (color.x < 0.0 || color.x != color.x) { return 4; }
+    return 0;
+}
+
+fn main() i32 {
+    return matter.run(48,32,scene);
+}

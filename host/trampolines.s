@@ -2,7 +2,7 @@
 //
 // WHY THIS EXISTS
 // ---------------
-// The compiler audits `objc_msgSend_f64`, `_f64x2` and `_f64x4` (std/uikit.zag
+// The compiler audits `objc_msgSend_f64`, `_f64x2` and `_f64x4` (std/uikit.syl
 // uses them), but on the `--dynamic` link path it emits a reference to a symbol
 // with that *exact* name, and no such symbol exists in libobjc:
 //
@@ -46,7 +46,7 @@ _objc_msgSend_f32x3:
 // doubles never reach x0. This forwards the send unchanged (x0..x6 are the
 // objc_msgSend arguments; x7 is NOT forwarded), then stores d0..d3 at `out`
 // and returns x0 as usual, so one call serves integer, object and float
-// returns. Used by host/macos.zag's event pump (pointer, scroll, view size).
+// returns. Used by host/macos.syl's event pump (pointer, scroll, view size).
 .globl _zk_msg_ret
 .p2align 2
 _zk_msg_ret:

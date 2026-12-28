@@ -1,0 +1,79 @@
+@import("std:rt")
+@import("../zk/mesh.syl") as mesh
+@import("../core/math.syl") as m
+
+// Project to (0,0), (4,0), (0,4). Z rises one unit per pixel across X.
+fn check(f: @borrows_mut *mesh.Frame, b: @borrows_mut *u8) i32 {
+    let i: i32 = 0;
+    while (i < 655390) { b[i] = 0; i = i+1; }
+    b[0] = 3; b[4] = 3;
+    b[14] = 32; b[15] = 3;
+    b[18] = 32; b[19] = 3;
+    b[22] = 224; b[23] = 252;
+    b[29] = 127; b[33] = 127; b[37] = 127;
+    b[40] = 1; b[42] = 2;
+    if (!mesh.valid(b[0..44]) || mesh.valid(b[0..43]) || mesh.valid(b[0..45]) || mesh.valid(b[0..7])) { return 1; }
+    b[42] = 3;
+    if (mesh.valid(b[0..44])) { return 2; }
+    b[42] = 2;
+    b[4] = 255; b[5] = 255; b[6] = 255; b[7] = 127;
+    if (mesh.valid(b[0..44])) { return 3; }
+    b[4] = 3; b[5] = 0; b[6] = 0; b[7] = 0;
+    let a: mesh.Layer = mesh.layer(4,4,1.0);
+    a.cx = 0.0; a.cy = 0.0;
+    a.ambient = 1.0; a.gloss = 0.0;
+    a.red = 200.0; a.green = 0.0; a.blue = 0.0;
+    if (!mesh.draw(f,b[0..44],a)) { return 4; }
+    mesh.resolve(f);
+    let sum: i32 = 0;
+    i = 0;
+    while (i < 16) { sum = sum+(f.*.rgb[i*3] as i32); i = i+1; }
+    // Six full pixels, four with three out of four samples covered.
+    if (sum != 1800 || f.*.rgb[9] != 150 || f.*.rgb[45] != 0) { return 5; }
+    if (m.abs_d(f.*.depth[3]-1.75) > 0.000001) { return 6; }
+
+    // Flat green at z=1.5 crosses the red surface inside pixel 1.
+    b[18] = 0; b[19] = 0;
+    a.red = 0.0; a.green = 200.0; a.dz = 1.5;
+    if (!mesh.draw(f,b[0..44],a)) { return 7; }
+    mesh.resolve(f);
+    if (f.*.rgb[1] != 200 || f.*.rgb[3] != 100 || f.*.rgb[4] != 100 || f.*.rgb[6] != 200) { return 8; }
+
+    // A nearer layer must write neither depth nor color outside its interval.
+    mesh.clear(f,0,0,0);
+    a.left = 1; a.right = 2;
+    if (!mesh.draw(f,b[0..44],a)) { return 9; }
+    a.left = 0; a.right = 4; a.dz = 0.0; a.red = 200.0; a.green = 0.0;
+    if (!mesh.draw(f,b[0..44],a)) { return 10; }
+    mesh.resolve(f);
+    i = 0;
+    while (i < 16) {
+        let value: i32 = 0;
+        let dist: i32 = i % 4 + i / 4;
+        if (dist < 3) { value = 200; }
+        if (dist == 3) { value = 150; }
+        let green: i32 = 0;
+        if (i % 4 == 1) { green = value; }
+        if ((f.*.rgb[i*3] as i32) != value-green || (f.*.rgb[i*3+1] as i32) != green) { return 11; }
+        i = i+1;
+    }
+    // Unaligned u32 stream, referencing vertex 65536.
+    b[0] = 1; b[2] = 1;
+    b[655388] = 1;
+    b[655386] = 1;
+    if (mesh.valid(b[0..655390])) { return 12; }
+    b[655386] = 0;
+    if (!mesh.valid(b[0..655390])) { return 13; }
+    b[655389] = 128;
+    if (mesh.valid(b[0..655390])) { return 14; }
+    return 0;
+}
+
+fn main() i32 {
+    let f: mesh.Frame = mesh.init(4,4);
+    let b: *u8 = _zag_malloc(655390) as *u8;
+    let rc: i32 = check(&f,b);
+    _zag_free(b as *i8);
+    mesh.destroy(&f);
+    return rc;
+}

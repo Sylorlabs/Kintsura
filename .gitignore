@@ -1,4 +1,4 @@
-# Zag tooling state
+# Sylor tooling state
 .zag-cache/
 .zagd.lock
 .zagd.semantic-ready

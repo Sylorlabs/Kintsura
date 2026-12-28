@@ -15,7 +15,7 @@ await scene.ready;
 - The viewer fills the available width and includes its own interaction controls. CSS properties on the host include --zk-height for the stage only, --zk-radius, --zk-accent and --zk-touch-width. Allow space below the stage for wrapping controls. Options include `{reset:false}` to omit the main toolbar reset, `{controls:false}` for a bare surface or `{sticky:false}` for springy fur and clay.
 - `mountPaint(element)` and `mountControls(element)` each return a separate widget with reset and destroy. See [widget details](WEB_WIDGETS.md) for paint, tactile controls and standalone touch buttons.
 - For a custom 3D interaction use [mountStudy](WEB_SURFACE.md). Requires WebGL 2. The head test counts submitted animation frames during an orbit at the displayed backing-buffer resolution. It does not measure GPU completion.
-- The six pour finishes and the flow solver come from native Zag. Add `--bake` to update the checked-in files using ZNC and Node. The anatomy shader pair is embedded from render/ on each export. Other web effects use dedicated Canvas or WebGL implementations. These are interactive visual studies, not medical or engineering models.
+- The six pour finishes and the flow solver come from native Sylor. Add `--bake` to update the checked-in files using ZNC and Node. The anatomy shader pair is embedded from render/ on each export. Other web effects use dedicated Canvas or WebGL implementations. These are interactive visual studies, not medical or engineering models.
 
 ## Verification
 

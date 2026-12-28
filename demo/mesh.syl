@@ -1,0 +1,26 @@
+@import("std:rt")
+@import("../zk/mesh.syl") as mesh
+@import("../render/png.syl") as png
+extern fn _zag_read_file(path: @borrows []u8) []u8 @io @alloc;
+
+fn main() i32 {
+    if (_zag_argc() != 3) { _zag_println("usage: mesh cortex.bin output.png"); return 2; }
+    let bytes: []u8 = _zag_read_file(_zag_arg(1));
+    let f: mesh.Frame = mesh.init(768,640);
+    let a: mesh.Layer = mesh.layer(768,640,4.0);
+    a.yaw = -1.12;
+    a.pitch = 0.22;
+    a.cy = 490.0;
+    a.red = 210.0;
+    a.green = 123.0;
+    a.blue = 108.0;
+    mesh.clear(&f,20,18,24);
+    let rc: i32 = 1;
+    if (mesh.draw(&f,bytes,a)) {
+        mesh.resolve(&f);
+        rc = png.write_rgb8(_zag_arg(2),768,640,f.rgb);
+    }
+    mesh.destroy(&f);
+    _zag_str_free(bytes);
+    return rc;
+}

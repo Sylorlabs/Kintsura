@@ -1,6 +1,6 @@
 # W5 — GPU backends, and the material bug they exposed
 
-> Historical (2026-12-06): demo/app.zag, demo/live.zag, demo/centre.zag, ui/kit.zag and tools/build_host.sh named below were retired when the Control Centre moved to zk. Build and run it with `demo/build_zk_live.sh centre` (see docs/w6/TONIGHT.md, Build).
+> Historical (2026-12-06): demo/app.syl, demo/live.syl, demo/centre.syl, ui/kit.syl and tools/build_host.sh named below were retired when the Control Centre moved to zk. Build and run it with `demo/build_zk_live.sh centre` (see docs/w6/TONIGHT.md, Build).
 
 The glass material now runs on the Metal GPU for every glass surface in the app,
 and it is verified against the CPU material numerically rather than by eye.
@@ -32,7 +32,7 @@ more than the GPU saved. They are listed under "This pass" below.
 | GPU frame encode | **On.** Byte-identical to `hdr.fb_to_rgb8_lut` to within 1 code |
 | `memcpy`-style buffer I/O | In: byte loops replaced by 8-byte word copies |
 | f32 decode / f64->f32 encode | Exact bit conversions, no `pow`, no normalising loop |
-| GPU blur opt-in | `gpu_blur_enabled()` in `render/gpu.zag` (1); the CPU blur is the fallback |
+| GPU blur opt-in | `gpu_blur_enabled()` in `render/gpu.syl` (1); the CPU blur is the fallback |
 | GPU panel policy | `panel_fx_limit`'s `gpu_area_limit` (4e6 px = GPU for any normal panel) |
 | Text + widget fills | **On the GPU**: recorded as commands, drawn by a fill kernel and a glyph kernel |
 | Whole-frame compositing | **On the GPU**: the framebuffer never leaves the device |
@@ -56,7 +56,7 @@ Three separate bugs, each of which produced a *dark panel with a correct rim*:
    `gid.x` stayed 0, so the panel rendered column 0 into every column. Both the
    material and the blur now dispatch one thread per group.
 
-With those fixed, `tests/w5_ab.zag` reports the CPU and GPU materials agreeing to
+With those fixed, `tests/w5_ab.syl` reports the CPU and GPU materials agreeing to
 `worst = 2/10000` per channel (mean luminance ratio 0.999), and the GPU material
 is what the app uses.
 
@@ -73,7 +73,7 @@ Each of these had the same shape — a GPU path that reported success while doin
 nothing, or the CPU doing work it had handed off.
 
 1. **The tree did not build.** `encode_frame` read `g.bg_cap`, a field that does
-   not exist, so `demo/app.zag`, `demo/live.zag` and `tests/w5_ab.zag` all failed
+   not exist, so `demo/app.syl`, `demo/live.syl` and `tests/w5_ab.syl` all failed
    to link. Fixed by sizing the encode staging from the frame itself.
 2. **The GPU blur was configured on and never called.** `use_gpu_blur` was 1 but
    `blur_on_gpu` was 0 and the CPU blur was skipped whenever the radius was above
@@ -92,10 +92,10 @@ nothing, or the CPU doing work it had handed off.
    copy.
 5. **The float conversions cost more than the GPU saved.** `from_f32_bits` spent
    150 ms of a 247 ms panel on `pow` calls, and `f32_bits` normalised with a loop.
-   Both are now exact bit conversions (`tests/w5_conv.zag` pins them:
+   Both are now exact bit conversions (`tests/w5_conv.syl` pins them:
    520,192 round trips, 1,000,000 sweep values, 0 mismatches).
 
-One more, found by the gate rather than by the app: `tests/w4_metal.zag` had been
+One more, found by the gate rather than by the app: `tests/w4_metal.syl` had been
 failing with `worst |gpu-cpu| = 215` on any machine with a GPU. Its kernel indexed
 a 2D grid with a scalar `threadgroup_position_in_grid`, which drops the row, so
 every row read row 0. It passes now, so the gate is real.
@@ -106,11 +106,11 @@ The last CPU per-pixel work was text and widget fills, and the fix for both was
 the same shape as the material's: stop rasterizing on the host and start
 *recording*.
 
-- `render/hdr.zag`'s framebuffer can now be a **recording target**. Turning it on
-  makes `render/draw.zag`'s primitives, `render/text.zag`'s `draw`, the widget
+- `render/hdr.syl`'s framebuffer can now be a **recording target**. Turning it on
+  makes `render/draw.syl`'s primitives, `render/text.syl`'s `draw`, the widget
   layer, the wallpaper patterns and `gp.panel` each append one command to a list
-  the framebuffer owns (`render/cmds.zag`) instead of looping over pixels.
-- `render/gpu.zag`'s **executor** walks that list and dispatches kernels into a
+  the framebuffer owns (`render/cmds.syl`) instead of looping over pixels.
+- `render/gpu.syl`'s **executor** walks that list and dispatches kernels into a
   linear f32 framebuffer that lives in a Metal buffer. The material composites
   into it with `compose`, the shadow with `alpha_blend`, fills with `fill`, text
   with `glyph`, and the encode reads it directly — no upload, no readback.
@@ -121,7 +121,7 @@ The point of recording rather than reimplementing is that **the CPU path is the
 same code**. A scene function calls `draw.fill_box` / `text.draw` / `gp.panel`
 and does not know which executor will run; switching recording off rasterizes it
 on the CPU exactly as before. That is also how the port is verified:
-`tests/w5_frame.zag` draws the same scene both ways and compares every pixel
+`tests/w5_frame.syl` draws the same scene both ways and compares every pixel
 (worst 6/10000, zero pixels over tolerance), and the counters prove the GPU did
 the work rather than falling back.
 
@@ -137,12 +137,12 @@ Two defects the port exposed, both the "silent" kind:
    the kernel's `kind` values verbatim.
 
 Widgets that paint glass directly (`glass.paint` for the segment thumb, the
-slider knob, the switch knob) go through `ui/kit.zag`'s `paint_glass`, which
+slider knob, the switch knob) go through `ui/kit.syl`'s `paint_glass`, which
 records a glass command when recording and calls the material when not.
 
 ## What runs, and what it cost
 
-`render/gpu.zag` is the backend layer. `gp.panel(gpu, fb, glass)` renders one
+`render/gpu.syl` is the backend layer. `gp.panel(gpu, fb, glass)` renders one
 panel: on the GPU when a device is available, otherwise through the CPU material,
 with identical parameters and the same picture.
 
@@ -157,7 +157,7 @@ backend=cpu   vulkan: loader, 20/20 symbols, invocation blocked (no @fnPtr)
 blocks IOKit — Metal then reports no device and the layer falls back.)
 
 Frame cost for one 1100x720 frame, measured on this machine with
-`demo/app.zag still … 0 6 1` (6 frames, cold start included):
+`demo/app.syl still … 0 6 1` (6 frames, cold start included):
 
 | Stage | Before this pass | Now |
 |---|---|---|
@@ -193,7 +193,7 @@ A large panel came out **black with concentric rings** at the threshold, and the
 W3 fixture could not catch it because it compares the CPU material against
 itself — both sides took the same broken branch.
 
-It is gone. `render/glass.zag` now runs the full path everywhere, and the panel
+It is gone. `render/glass.syl` now runs the full path everywhere, and the panel
 transmits the media block behind it the way it should (see the image above).
 That is the visible improvement in this wave; the speed it was protecting is the
 GPU path's job.
@@ -201,12 +201,12 @@ GPU path's job.
 ## Metal
 
 - `render/metal/glass.metal` — the full material as MSL, one term per line of
-  `render/glass.zag`.
+  `render/glass.syl`.
 - `render/metal/blur.metal` — the separable box blur, an exact match for
   `hdr.fb_blur` including its edge clamping.
 - `render/metal/shadow.metal` — the soft analytic drop shadow.
 - `render/metal/encode.metal` — tone map plus sRGB encode, RGB8 out.
-- `host/metal.zag` — device, pipelines, buffers, dispatch, readback.
+- `host/metal.syl` — device, pipelines, buffers, dispatch, readback.
 - **One thread per group.** An 8x8 tiled dispatch was blamed for the earlier
   all-columns-alike panel and re-tested this pass: it is correct (the defect was
   the grid index), but it measured the same speed, so the simpler form stays.
@@ -223,8 +223,8 @@ What is done and verified:
 - `render/vulkan/glass.comp` — the same material in GLSL compute.
 - It compiles: `glslc -O -fshader-stage=compute` produces a 17.7 KB SPIR-V module
   (verified).
-- That module is embedded by `render/vulkan/glass_spv.zag`.
-- `host/vulkan.zag` loads `libvulkan` (dlopen), resolves **20/20** compute entry
+- That module is embedded by `render/vulkan/glass_spv.syl`.
+- `host/vulkan.syl` loads `libvulkan` (dlopen), resolves **20/20** compute entry
   points by name, and reports exactly that.
 
 What is blocked, for two independent reasons:
@@ -248,7 +248,7 @@ What is blocked, for two independent reasons:
 
 As a result `probe()` can find the loader and every symbol, and nothing can be
 *called* through it. The remaining work is not design: once either gap closes,
-`host/vulkan.zag`'s header comment carries the struct offsets, `sType` values and
+`host/vulkan.syl`'s header comment carries the struct offsets, `sType` values and
 call order needed to finish the compute path.
 
 macOS also needs an ICD — MoltenVK — for Vulkan to have any device at all. It is
@@ -258,7 +258,7 @@ path would report zero devices on this machine today.
 ## Layout is shared
 
 Both kernels read the same 35-lane parameter block, written by
-`render/gpu_glass.zag` as little-endian bytes (typed element stores are broken on
+`render/gpu_glass.syl` as little-endian bytes (typed element stores are broken on
 this backend — `docs/w4/README.md`). One writer, two consumers, so the Metal and
 Vulkan paths cannot drift apart over field order.
 
@@ -279,22 +279,22 @@ Vulkan paths cannot drift apart over field order.
 | Check | Result |
 |---|---|
 | `tests/run_w3_glass.sh` | PASS |
-| `tests/w4_metal.zag` (driver) | PASS — worst 0 after the grid-index fix |
-| `tests/w5_ab.zag` material | PASS — worst 2/10000, mean ratio 1.000 |
-| `tests/w5_ab.zag` blur | PASS — GPU vs `hdr.fb_blur`, worst 0/10000, and the panel's blur is proven to have run on the GPU |
-| `tests/w5_ab.zag` shadow | PASS — GPU vs `glass.shadow`, worst 0/10000 |
-| `tests/w5_ab.zag` encode | PASS — GPU vs `hdr.fb_to_rgb8_lut`, worst 1 code |
-| `tests/w5_conv.zag` | PASS — 1,000,000 sweep values and 520,192 round trips, 0 mismatches |
-| `tests/w5_bake.zag` (baked background, GPU vs CPU) | PASS — worst 1/10000 over 792,000 pixels, 31 commands, baked on the GPU |
-| `tests/w5_png.zag` (GPU vs CPU PNG) | PASS — three images byte-identical |
-| `tests/w5_frame.zag` (whole frame, GPU vs CPU) | PASS — worst 6/10000, zero pixels over tolerance, every primitive kind drawn on the GPU |
-| `demo/app.zag`, `demo/live.zag` builds | clean |
+| `tests/w4_metal.syl` (driver) | PASS — worst 0 after the grid-index fix |
+| `tests/w5_ab.syl` material | PASS — worst 2/10000, mean ratio 1.000 |
+| `tests/w5_ab.syl` blur | PASS — GPU vs `hdr.fb_blur`, worst 0/10000, and the panel's blur is proven to have run on the GPU |
+| `tests/w5_ab.syl` shadow | PASS — GPU vs `glass.shadow`, worst 0/10000 |
+| `tests/w5_ab.syl` encode | PASS — GPU vs `hdr.fb_to_rgb8_lut`, worst 1 code |
+| `tests/w5_conv.syl` | PASS — 1,000,000 sweep values and 520,192 round trips, 0 mismatches |
+| `tests/w5_bake.syl` (baked background, GPU vs CPU) | PASS — worst 1/10000 over 792,000 pixels, 31 commands, baked on the GPU |
+| `tests/w5_png.syl` (GPU vs CPU PNG) | PASS — three images byte-identical |
+| `tests/w5_frame.syl` (whole frame, GPU vs CPU) | PASS — worst 6/10000, zero pixels over tolerance, every primitive kind drawn on the GPU |
+| `demo/app.syl`, `demo/live.syl` builds | clean |
 | `tools/build_host.sh` | clean |
 | Window on screen | `presented=1`, 8 frames |
 | `kit/tests/run.sh` | PASS |
 
-`tests/w4_gpu.zag` was removed: it predated the parameter-block and dispatch
-rewrites and segfaulted on stale assumptions. `tests/w5_ab.zag` supersedes it —
+`tests/w4_gpu.syl` was removed: it predated the parameter-block and dispatch
+rewrites and segfaulted on stale assumptions. `tests/w5_ab.syl` supersedes it —
 it tests the same thing (does the GPU material match the CPU) with a numeric
 pass/fail instead of a picture.
 
@@ -305,20 +305,20 @@ pass/fail instead of a picture.
 ./tools/build_host.sh --run   # build and start the window app
 ```
 
-The GPU fixtures (`tests/w4_metal.zag`, `tests/w5_ab.zag`, `tests/w5_frame.zag`,
-`tests/w5_bake.zag`, `tests/w5_png.zag`) print `SKIP` without a device; run `./tests/run_w4_gpu.sh` from a terminal, not through a sandbox. That
+The GPU fixtures (`tests/w4_metal.syl`, `tests/w5_ab.syl`, `tests/w5_frame.syl`,
+`tests/w5_bake.syl`, `tests/w5_png.syl`) print `SKIP` without a device; run `./tests/run_w4_gpu.sh` from a terminal, not through a sandbox. That
 script is the gate: it builds and runs every fixture and fails on any
-mismatch. `tests/w5_conv.zag` needs no GPU — it is the float conversion check.
+mismatch. `tests/w5_conv.syl` needs no GPU — it is the float conversion check.
 
 ## PNG encoding on the GPU
 
-`render/png.zag` writes dependency-free PNGs: 8-bit RGB, filter 0, and a zlib
+`render/png.syl` writes dependency-free PNGs: 8-bit RGB, filter 0, and a zlib
 stream of DEFLATE *stored* blocks. Correct and byte-exact, but it cost ~330 ms for
 one 1100x720 frame — most of what a file-writing run spends — because the CRC-32
 is bit-wise over 2.4 M bytes and the Adler-32 walks them again, both one byte at a
 time.
 
-`render/png_gpu.zag` keeps the layout and moves the per-byte work to
+`render/png_gpu.syl` keeps the layout and moves the per-byte work to
 `render/metal/png.metal`, in **one dispatch session** with no readback:
 
 - `png_pack` scatters the framebuffer's RGB into the stored-block stream,
@@ -339,12 +339,12 @@ accumulator by one block length — the operator every block shares. `M_n` is
 "multiply by `x^n` modulo the polynomial", so it lives in a single 32-bit field
 element, not a 32x32 matrix. The matrix form (zlib's `crc32_combine` shape) was
 the first attempt and cost 10 ms of a 20 ms encode; the field form costs 0.5 ms
-and is the same operator. `tests/w5_png.zag` is what says so: it compares the
-whole file byte for byte against `render/png.zag`'s independent bitwise CRC, and
+and is the same operator. `tests/w5_png.syl` is what says so: it compares the
+whole file byte for byte against `render/png.syl`'s independent bitwise CRC, and
 its 200x120 image spans nine blocks with a short last one, so both branches of
 the fold are exercised.
 
-The host writes the 57 bytes of chunk framing and calls `write(2)`. `tests/w5_png.zag`
+The host writes the 57 bytes of chunk framing and calls `write(2)`. `tests/w5_png.syl`
 encodes three images both ways and compares the files byte for byte — one
 single-block image, one spanning several blocks, and one whose rows sit near a
 block boundary.
@@ -370,7 +370,7 @@ CPU writer it replaced: 193 ms of that 195 was one kernel.
 3. **The baked background was still rasterized on the host.** The wallpaper's
    rings, bands and grain and the whole window chrome are recorded now and
    resolved by the frame executor into the image every frame starts from
-   (`gp.fbg_bake`). `tests/w5_bake.zag` compares the result against the CPU bake:
+   (`gp.fbg_bake`). `tests/w5_bake.syl` compares the result against the CPU bake:
    worst 1/10000 over all 792,000 pixels, and the app's own frame differs by at
    most one 8-bit code from the frame the CPU bake produced.
 4. **The window expanded RGB to RGBA on the host**, 792,000 iterations a frame,
@@ -439,7 +439,7 @@ The corner exponent was the one value that could not be tuned by eye. A 508x348
 panel needs n ≳ 12 to read as a rounded rectangle rather than an ellipse, but the
 material's distance is `(F-1)/|grad F|`, which *underestimates* the distance
 outside a boxy superellipse: at n = 6 a pixel 4px outside the outline reports 0.13
-of coverage instead of 0, so the anti-aliased edge bleeds. `tests/w3_glass.zag`
+of coverage instead of 0, so the anti-aliased edge bleeds. `tests/w3_glass.syl`
 pins exactly that, and it failed when this pass tried `expn 20` and again at `6`.
 That is what the next section is about.
 
@@ -455,11 +455,11 @@ blob is a squircle. At 72 px (a dock tile) the same exponent is invisible, and a
 design actually specifies is an *absolute* radius — 22 px on the panel, 18 on the
 tiles and the window.
 
-So `render/glass.zag` gained a `radius` field: when it is set the material's
+So `render/glass.syl` gained a `radius` field: when it is set the material's
 outline is `sdf.round_box`, an exact rounded rectangle with an exact unit
 gradient, and when it is 0 the superellipse stays for lenses that have nothing but
 glass to be. `render/metal/glass.metal` carries the same function, the parameter
-block grew a lane (35 -> 36) and `render/cmds.zag` carries it through the
+block grew a lane (35 -> 36) and `render/cmds.syl` carries it through the
 recording path, so all three consumers agree. The shadow follows it too:
 `glass.shadow_radius` replaces `min(hw,hh) * 0.62` — the superellipse's effective
 corner, which is 175 px on a 980x566 window and is why the window's own shadow
@@ -482,7 +482,7 @@ parameters were cut again for this material specifically: `sheen 0.003`,
 bright rim reads as a frame; the lens terms carry the material instead.
 
 Everything else in this pass is composition and detail, all of it in
-`demo/centre.zag` and `ui/kit.zag`:
+`demo/centre.syl` and `ui/kit.syl`:
 
 - the panel is anchored to the window's right edge (a floating surface that stops
   24 px short of what it is anchored to reads as a mistake), and its own corner
@@ -540,7 +540,7 @@ the tiling), but it measured the same speed, so the simpler form stays.
 The first version of this path dispatched each command on its own: create a
 command buffer, encode one kernel, commit, wait. A couple of hundred of those a
 frame is mostly overhead. `mtl.session_begin` / `session_dispatch_off` /
-`session_end` (`host/metal.zag`) now encode the whole frame into one command
+`session_end` (`host/metal.syl`) now encode the whole frame into one command
 buffer with a single commit and wait, and resolve the Objective-C selectors once
 per session instead of six times per dispatch.
 
@@ -558,22 +558,22 @@ slot is 256 bytes, because the material's block (35 f32 lanes) does not fit in a
 | Check | Result |
 |---|---|
 | `tests/run_w3_glass.sh` | PASS |
-| `tests/w4_metal.zag` (driver) | PASS — worst 0 after the grid-index fix |
-| `tests/w5_ab.zag` material | PASS — worst 2/10000, mean ratio 1.000 |
-| `tests/w5_ab.zag` blur | PASS — GPU vs `hdr.fb_blur`, worst 0/10000, and the panel's blur is proven to have run on the GPU |
-| `tests/w5_ab.zag` shadow | PASS — GPU vs `glass.shadow`, worst 0/10000 |
-| `tests/w5_ab.zag` encode | PASS — GPU vs `hdr.fb_to_rgb8_lut`, worst 1 code |
-| `tests/w5_conv.zag` | PASS — 1,000,000 sweep values and 520,192 round trips, 0 mismatches |
-| `tests/w5_bake.zag` (baked background, GPU vs CPU) | PASS — worst 1/10000 over 792,000 pixels, 31 commands, baked on the GPU |
-| `tests/w5_png.zag` (GPU vs CPU PNG) | PASS — three images byte-identical |
-| `tests/w5_frame.zag` (whole frame, GPU vs CPU) | PASS — worst 6/10000, zero pixels over tolerance, every primitive kind drawn on the GPU |
-| `demo/app.zag`, `demo/live.zag` builds | clean |
+| `tests/w4_metal.syl` (driver) | PASS — worst 0 after the grid-index fix |
+| `tests/w5_ab.syl` material | PASS — worst 2/10000, mean ratio 1.000 |
+| `tests/w5_ab.syl` blur | PASS — GPU vs `hdr.fb_blur`, worst 0/10000, and the panel's blur is proven to have run on the GPU |
+| `tests/w5_ab.syl` shadow | PASS — GPU vs `glass.shadow`, worst 0/10000 |
+| `tests/w5_ab.syl` encode | PASS — GPU vs `hdr.fb_to_rgb8_lut`, worst 1 code |
+| `tests/w5_conv.syl` | PASS — 1,000,000 sweep values and 520,192 round trips, 0 mismatches |
+| `tests/w5_bake.syl` (baked background, GPU vs CPU) | PASS — worst 1/10000 over 792,000 pixels, 31 commands, baked on the GPU |
+| `tests/w5_png.syl` (GPU vs CPU PNG) | PASS — three images byte-identical |
+| `tests/w5_frame.syl` (whole frame, GPU vs CPU) | PASS — worst 6/10000, zero pixels over tolerance, every primitive kind drawn on the GPU |
+| `demo/app.syl`, `demo/live.syl` builds | clean |
 | `tools/build_host.sh` | clean |
 | Window on screen | `presented=1`, 8 frames |
 | `kit/tests/run.sh` | PASS |
 
-`tests/w4_gpu.zag` was removed: it predated the parameter-block and dispatch
-rewrites and segfaulted on stale assumptions. `tests/w5_ab.zag` supersedes it —
+`tests/w4_gpu.syl` was removed: it predated the parameter-block and dispatch
+rewrites and segfaulted on stale assumptions. `tests/w5_ab.syl` supersedes it —
 it tests the same thing (does the GPU material match the CPU) with a numeric
 pass/fail instead of a picture.
 
@@ -584,9 +584,9 @@ pass/fail instead of a picture.
 ./tools/build_host.sh --run   # build and start the window app
 ```
 
-The GPU fixtures (`tests/w4_metal.zag`, `tests/w5_ab.zag`, `tests/w5_frame.zag`,
-`tests/w5_bake.zag`, `tests/w5_png.zag`) print `SKIP` without a device; run `./tests/run_w4_gpu.sh` from a terminal, not through a sandbox. That
+The GPU fixtures (`tests/w4_metal.syl`, `tests/w5_ab.syl`, `tests/w5_frame.syl`,
+`tests/w5_bake.syl`, `tests/w5_png.syl`) print `SKIP` without a device; run `./tests/run_w4_gpu.sh` from a terminal, not through a sandbox. That
 script is the gate: it builds and runs every fixture and fails on any
-mismatch. `tests/w5_conv.zag` needs no GPU — it is the float conversion check.
+mismatch. `tests/w5_conv.syl` needs no GPU — it is the float conversion check.
 
 

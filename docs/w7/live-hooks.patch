@@ -1,5 +1,5 @@
---- a/zk.zag
-+++ b/zk.zag
+--- a/zk.syl
++++ b/zk.syl
 @@ -580,6 +580,7 @@
              let pass: i32 = 0;
              let shade: bool = ui.*.theme < 0.5;

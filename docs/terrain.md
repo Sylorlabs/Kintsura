@@ -1,16 +1,16 @@
 # Interactive material strokes
 
-Use `tools/materials.py` to list the available calls. For an editable Zag function, run the following from the repository root.
+Use `tools/materials.py` to list the available calls. For an editable Sylor function, run the following from the repository root.
 
 ```sh
-tools/materials.py brush --example --advanced > demo/grass_stroke.zag
+tools/materials.py brush --example --advanced > demo/grass_stroke.syl
 ```
 
 The generated function accepts a sample position, two stroke endpoints and elapsed time. All coordinates are in the same local pixel space, with positive y pointing down. Pass seconds since the gesture ended. Use zero while pressing and equal endpoints for a tap.
 
-For a one-line call within a file in `demo/`, import `../zk/presets.zag` as `presets` and `../zk/material.zag` as `mat`. For example, this brushes turf rightward at y = 80.
+For a one-line call within a file in `demo/`, import `../zk/presets.syl` as `presets` and `../zk/material.syl` as `mat`. For example, this brushes turf rightward at y = 80.
 
-```zag
+```syl
 let leaf: mat.Surface = presets.brush(x, y, 10.0, 80.0, 160.0, 80.0, seconds);
 ```
 

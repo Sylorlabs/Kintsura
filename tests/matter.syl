@@ -1,0 +1,54 @@
+@import("std:rt")
+@import("../zk/finish_table.syl") as lut
+@import("../zk/matter.syl") as matter
+@import("../zk/studio.syl") as studio
+@import("../zk/flow.syl") as flow
+@import("../core/math.syl") as m
+
+fn check(buf: @borrows_mut *u8, recipe: matter.Recipe) i32 {
+    if (lut.bake(recipe,buf,lut.bytes()-1)) { return 1; }
+    if (!lut.bake(recipe,buf,lut.bytes())) { return 2; }
+    let i: i32 = 0;
+    let error: f64 = 0.0;
+    let peak: f64 = 0.0;
+    let local: matter.Recipe = recipe;
+    while (i<1200) {
+        let x: f64 = m.hash2(i,135)-0.5;
+        let y: f64 = m.hash2(i,456)-0.5;
+        let n: m.V3 = m.v3_norm(m.v3(x,y,0.41));
+        let depth: f64 = 16.0*m.hash2(i,932);
+        let bg: m.V3 = m.v3(m.hash2(i,4),m.hash2(i,5),m.hash2(i,6));
+        local.surface.normal = n;
+        let ref: m.V3 = studio.response(local,depth,bg);
+        let fast: m.V3 = lut.sample(buf,n,depth,bg);
+        let e: f64 = m.abs_d((studio.channel(ref.x) as f64)-(studio.channel(fast.x) as f64))
+                   + m.abs_d((studio.channel(ref.y) as f64)-(studio.channel(fast.y) as f64))
+                   + m.abs_d((studio.channel(ref.z) as f64)-(studio.channel(fast.z) as f64));
+        error=error+e;
+        peak=m.max_d(peak,e);
+        i=i+1;
+    }
+    _zag_print("Mean RGB error per channel, thousandths of a byte: ");
+    _zag_print_i64((error/3.6) as i64);
+    _zag_print("Maximum total RGB error, bytes: ");
+    _zag_print_i64(peak as i64);
+    if (!(error/3600.0<1.8 && peak<77.0)) { return 3; }
+    return 0;
+}
+
+fn main() i32 {
+    let buf: *u8 = _zag_malloc(lut.bytes()) as *u8;
+    let r: matter.Recipe = matter.clear();
+    r.surface.emission=m.v3(0.03,0.04,0.01);
+    r.surface.metal=0.25;
+    r.surface.base=m.v3(0.1,0.06,0.08);
+    r.medium.transmission=0.5;
+    r.medium.absorption=m.v3(0.09,0.03,0.29);
+    r.surface.roughness=0.35;
+    let rc: i32 = check(buf,matter.molasses());
+    if (rc==0) { rc=check(buf,matter.gel()); }
+    if (rc==0) { rc=check(buf,matter.enamel()); }
+    if (rc==0) { rc=check(buf,r); }
+    _zag_free(buf as *i8);
+    return rc;
+}

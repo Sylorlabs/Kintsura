@@ -4,10 +4,10 @@ Keep one `Control` per widget across frames. Read `.value` for the parameter
 and `position(&control)` for the normalized dial angle or track fill.
 The host draws the control and hit-tests the initial contact.
 
-Save this as `demo/check_controls.zag` to try a complete gesture.
+Save this as `demo/check_controls.syl` to try a complete gesture.
 
-```zag
-@import("../zk/controls.zag") as ctl
+```syl
+@import("../zk/controls.syl") as ctl
 
 fn main() i32 {
     let gain: ctl.Control = ctl.knob(0.25);
@@ -41,4 +41,4 @@ fn main() i32 {
   `ctl.publish(&tree, "eq.cutoff", &hz, true, true)` after `tb.begin`.
   Pass slider mutations to `ctl.apply(&hz, action)` and republish after
   success. Both functions return Talkback status codes. Snapshots use
-  normalized travel. See [the gesture tests](../../tests/controls.zag).
+  normalized travel. See [the gesture tests](../../tests/controls.syl).

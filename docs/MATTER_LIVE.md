@@ -1,6 +1,6 @@
 # Matter live
 
-Run from the ZagKit root on Linux x86-64 with SDL2 2.0.12 or newer
+Run from the Kintsura root on Linux x86-64 with SDL2 2.0.12 or newer
 (`libSDL2-2.0.so.0`). The script looks for the compiler at
 `../zag/zag-poc/znc`. Set `ZNC` to override it.
 
@@ -48,15 +48,15 @@ or the browser renderer.
 
 ## Build a custom viewer
 
-Copy [the seven-line app](../demo/matter_live.zag). Pass three recipes to
+Copy [the seven-line app](../demo/matter_live.syl). Pass three recipes to
 `viewer.show`. A finish can be a preset, a function that changes one or more
 fields, or a composition of custom surface, medium and dynamics. The viewer
 owns all SDL and field resources. See the [Emerald, Coral and Graphite
-recipes](../demo/studio_finishes.zag) or [three custom recipes](../demo/matter_custom.zag).
+recipes](../demo/studio_finishes.syl) or [three custom recipes](../demo/matter_custom.syl).
 
 ```sh
-demo/build_matter_live.sh --run demo/matter_studio.zag
-demo/build_matter_live.sh --test demo/matter_custom.zag
+demo/build_matter_live.sh --run demo/matter_studio.syl
+demo/build_matter_live.sh --test demo/matter_custom.syl
 tests/viewers.sh
 ```
 
@@ -65,9 +65,9 @@ responses, lost material and broken switching. It does not judge art direction.
 
 ## Browser export
 
-Run `tools/run_matter.sh --web` with Node.js to export six .zkt tables and
+Run `tools/run_matter.sh --web` with Node.js to export six .kmt tables and
 `out/flow-web.js`. The latter translates the supported numeric subset of
-[flow.zag](../zk/flow.zag) to JavaScript. The solver parity test checks 400
+[flow.syl](../zk/flow.syl) to JavaScript. The solver parity test checks 400
 values against native output, including two edge cases. This is a narrow
 translator, so run that test after editing flow or math. The test doesn't
 establish pixel identity between the SDL and web scenes.

@@ -1,10 +1,10 @@
 # CPU benchmark for overlapping refractive glass
 
-Run the benchmark from the ZagKit root with a sibling Zag checkout.
+Run the benchmark from the Kintsura root with a sibling Sylor checkout.
 
 ```sh
 mkdir -p out
-../zag/zag-poc/znc demo/glass_stack.zag --no-zagd -o out/glass_stack
+../zag/zag-poc/znc demo/glass_stack.syl --no-zagd -o out/glass_stack
 out/glass_stack
 ```
 

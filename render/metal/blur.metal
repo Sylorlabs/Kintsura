@@ -1,6 +1,6 @@
 // render/metal/blur.metal — separable Gaussian blur, one axis per dispatch.
 //
-// This matches render/hdr.zag's `fb_blur` term for term: sigma = blur / 2,
+// This matches render/hdr.syl's `fb_blur` term for term: sigma = blur / 2,
 // taps out to `radius` = ceil(3 sigma), edge clamping, and weights built by the
 // same incremental recurrence w(i) = a^(i*i), a = exp(-1 / (2 sigma^2)),
 // normalised by their own sum. Two dispatches (horizontal, then vertical) make
@@ -13,7 +13,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Field order mirrored by `blur_params_fill` in render/gpu_glass.zag.
+// Field order mirrored by `blur_params_fill` in render/gpu_glass.syl.
 struct B {
     int w;       // width of the image this dispatch WRITES
     int h;       // height
@@ -41,7 +41,7 @@ kernel void blur(device const float *src [[buffer(0)]],
     if (x >= b.w || y >= b.h) return;
     int o = (y * b.w + x) * 3;
 
-    // Reduced-resolution blur (render/hdr.zag `blur_down` / `blur_up`, same
+    // Reduced-resolution blur (render/hdr.syl `blur_down` / `blur_up`, same
     // order of operations): a box mean of an f x f block, and a bilinear
     // upsample with pixel centres aligned.
     if (b.dir == 2) {

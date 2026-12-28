@@ -1,4 +1,4 @@
-# W3 — the liquid-glass renderer (Zagkit, pure Zag)
+# W3 — the liquid-glass renderer (Kintsura, pure Sylor)
 
 This is the renderer behind the "true liquid glass" direction. It is a
 physically motivated material evaluated per pixel, not a blur filter with a
@@ -8,15 +8,15 @@ white border.
 
 | File | What it does |
 |---|---|
-| `core/math.zag` | Numeric kernel: sqrt, exp, log, pow, sin/cos, smoothstep/smootherstep, value noise, Fresnel. Zag has no float intrinsics, so this is the whole libm. |
-| `render/hdr.zag` | Linear-light f64 framebuffer in one arena, backdrop snapshot + separable blur, Khronos PBR-Neutral tone map, sRGB out. |
-| `render/png.zag` | Dependency-free PNG writer (stored deflate, CRC-32, Adler-32). |
-| `render/sdf.zag` | Superellipse (squircle) field, exact rounded-box field, C2 bevel height profile. |
-| `render/draw.zag` | Anti-aliased fills, glows, capsules, gradients. |
-| `render/glass.zag` | The material: refraction, dispersion, Beer-Lambert absorption, Fresnel, environment reflection, bevel lighting, face sheen, rim light, shadow. |
-| `demo/liquid.zag` | Renders `hero` and `compare` (glass vs the CSS recipe). |
-| `tests/w3_math.zag` | Fixture: numeric kernel (sqrt, exp/log, pow, trig, noise, Fresnel). |
-| `tests/w3_glass.zag` | Fixture: physical invariants of the material. |
+| `core/math.syl` | Numeric kernel: sqrt, exp, log, pow, sin/cos, smoothstep/smootherstep, value noise, Fresnel. Sylor has no float intrinsics, so this is the whole libm. |
+| `render/hdr.syl` | Linear-light f64 framebuffer in one arena, backdrop snapshot + separable blur, Khronos PBR-Neutral tone map, sRGB out. |
+| `render/png.syl` | Dependency-free PNG writer (stored deflate, CRC-32, Adler-32). |
+| `render/sdf.syl` | Superellipse (squircle) field, exact rounded-box field, C2 bevel height profile. |
+| `render/draw.syl` | Anti-aliased fills, glows, capsules, gradients. |
+| `render/glass.syl` | The material: refraction, dispersion, Beer-Lambert absorption, Fresnel, environment reflection, bevel lighting, face sheen, rim light, shadow. |
+| `demo/liquid.syl` | Renders `hero` and `compare` (glass vs the CSS recipe). |
+| `tests/w3_math.syl` | Fixture: numeric kernel (sqrt, exp/log, pow, trig, noise, Fresnel). |
+| `tests/w3_glass.syl` | Fixture: physical invariants of the material. |
 
 ## Why it is not "fake glass"
 
@@ -32,10 +32,10 @@ glass fixture checks each of them:
 
 ## Run it
 
-    znc demo/liquid.zag --no-zagd --no-analyze -o /tmp/liquid
+    znc demo/liquid.syl --no-zagd --no-analyze -o /tmp/liquid
     /tmp/liquid hero    /tmp/hero.png
     /tmp/liquid compare /tmp/compare.png
-    znc tests/w3_glass.zag --no-zagd --no-analyze -o /tmp/w3_glass && /tmp/w3_glass
+    znc tests/w3_glass.syl --no-zagd --no-analyze -o /tmp/w3_glass && /tmp/w3_glass
     ./tests/run_w3_glass.sh          # the whole gate: both fixtures + both shots
 
 ![hero](hero.jpg)
@@ -46,7 +46,7 @@ glass fixture checks each of them:
 
 - CPU only, single-threaded. A 1440x900 hero frame takes roughly 8-12 s here.
   That is a physically based material per pixel, not a GPU filter. The GPU path
-  (Metal, `render/metal.zag`) is the W2 item 10 work and is not started.
+  (Metal, `render/metal.syl`) is the W2 item 10 work and is not started.
 - No text. The content in the demo is bars and shapes; a glyph atlas is W2 item 7.
 - No layout engine integration yet. Panels are placed by coordinates.
 - The superellipse distance is a first-order field: exact on the outline, not

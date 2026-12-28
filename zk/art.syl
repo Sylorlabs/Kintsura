@@ -1,0 +1,23 @@
+// zk/art.syl — static backdrops zk can bake under an app.
+//
+// The aurora lives in art/wallpaper.syl (shared with the Control Centre),
+// light and dark, filling any canvas: a phone's taller canvas stretches the
+// design's lights down its height instead of padding it with a flat band.
+
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("../render/draw.syl") as draw
+@import("../art/wallpaper.syl") as wp
+
+pub fn aurora(fb: @borrows_mut *hdr.Fb, t: f64) void { wp.aurora(fb, t); }
+
+// A quiet backdrop: the aurora's base gradient alone.
+pub fn flat(fb: @borrows_mut *hdr.Fb, t: f64) void {
+    let k: f64 = m.saturate(t);
+    let w: f64 = hdr.fb_w_pt(fb);
+    let h: f64 = hdr.fb_h_pt(fb);
+    let a: m.V3 = m.v3(m.mix_d(0.006, 0.66, k), m.mix_d(0.004, 0.66, k), m.mix_d(0.018, 0.88, k));
+    let b: m.V3 = m.v3(m.mix_d(0.002, 0.79, k), m.mix_d(0.002, 0.72, k), m.mix_d(0.006, 0.84, k));
+    draw.vgrad_box(fb, 0.0, 0.0, w, h, 0.0, a, b, 1.0, 1.0);
+}

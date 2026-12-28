@@ -1,0 +1,152 @@
+// Independent full-draw reference, then identical retained sequence.
+@import("../zk/cutaway.syl") as cutaway
+@import("std:rt")
+@import("../zk/gpu.syl") as gpu
+@import("../core/math.syl") as m
+@import("../demo/timing.syl") as clock
+fn load(name: @borrows []u8) gpu.Model {
+    let path: []u8 = _zag_str_concat(_zag_arg(2),name);
+    let a: gpu.Model = gpu.load(path);
+    _zag_str_free(path);
+    return a;
+}
+
+fn reference(g:@borrows *gpu.Context,base:@borrows *gpu.Model,left:@borrows *gpu.Model,
+        right:@borrows *gpu.Model,brain:@borrows *gpu.Model,v:gpu.View) bool {
+    let bone:gpu.View=gpu.view(g.*.w,g.*.h);
+    bone.cx=v.cx; bone.cy=v.cy; bone.scale=v.scale;
+    bone.yaw=v.yaw; bone.pitch=v.pitch; bone.split=v.split;
+    gpu.begin(g);
+    if (!gpu.draw(g,base,bone)) { return false; }
+    bone.side=1.0;
+    if (!gpu.draw(g,left,bone)) { return false; }
+    bone.side=-1.0;
+    return gpu.draw(g,right,bone) && gpu.draw(g,brain,v);
+}
+
+fn prepare(g:@borrows *gpu.Context,base:@borrows_mut *gpu.Model,left:@borrows_mut *gpu.Model,
+        right:@borrows_mut *gpu.Model,brain:@borrows_mut *gpu.Model) bool {
+    return gpu.prepare(g,base,true) && gpu.prepare(g,left,true) &&
+        gpu.prepare(g,right,true) && gpu.prepare(g,brain,false);
+}
+
+fn run(g:@borrows_mut *gpu.Context,base:@borrows_mut *gpu.Model,left:@borrows_mut *gpu.Model,
+        right:@borrows_mut *gpu.Model,brain:@borrows_mut *gpu.Model,c:@borrows_mut *cutaway.Cache,
+        pixels:@borrows_mut *u8,tmp:@borrows_mut *u8,times:@borrows_mut *i64,baseline:@borrows_mut *i64) i32 {
+    let width:i32=g.*.capw;
+    let height:i32=g.*.caph;
+    let zoom:f64=(height as f64)/420.0;
+    let bytes:i32=width*height*4;
+    let supported:bool=c.*.enabled;
+    if (c.*.color!=0 || c.*.depth!=0) { return 9; }
+    let pass:i32=0;
+    while (pass<5) {
+        if (pass==1 && !prepare(g,base,left,right,brain)) { return 12; }
+        let i:i32=0;
+        let frames:i32=16;
+        if (pass>=2) { frames=70; }
+        let sample:i32=0;
+        while (sample<frames) {
+            let packed:bool=pass==0;
+            i=sample;
+            if (pass>=2) {
+                i=sample/2;
+                packed=sample%2==i%2;
+            }
+            base.*.packed_only=packed; left.*.packed_only=packed;
+            right.*.packed_only=packed; brain.*.packed_only=packed;
+            let w:i32=width;
+            if (pass<2 && i>=14) { w=width-120; }
+            if (g.*.w!=w && !gpu.viewport(g,w,height)) { return 2; }
+            let v:gpu.View=gpu.view(w,height);
+            v.scale=1.32*zoom; v.cy=238.0*zoom; v.yaw=0.4; v.pitch=0.4; v.split=1.0;
+            v.kind=1; v.px=(i as f64)*3.0-26.0; v.py=57.0;
+            v.force=1.0; v.wx=v.px; v.wy=v.py; v.energy=0.85; v.phase=(i as f64)*0.45;
+            if (pass<2) {
+                if (i==0 || i==3) { v.force=0.0; v.energy=0.0; }
+                if (i>=4) { gpu.metal(&v,0.95,0.64,0.54,0.24); v.soft=true; }
+                if (i>=5) { v.yaw=1.1; v.pitch= -0.5; }
+                if (i>=7) { v.split=0.0; v.yaw=3.1; v.pitch=1.15; }
+                if (i==9) { v.energy=1.5; }
+                if (i>=11) { v.cx=85.2; v.cy=38.3; v.yaw= -1.6; v.pitch= -1.2; }
+                if (i==13) { v.left=70; v.right=200; }
+            }
+            if (pass==4) { v.yaw=0.4+0.68*m.sin_d((i as f64)*0.21); }
+            let start:i64=clock.us();
+            if (pass==0 || pass==2) {
+                if (!reference(g,base,left,right,brain,v)) { return 3; }
+            } else {
+                if (!cutaway.draw(c,g,base,left,right,brain,v,pass==4 || (pass==1 && i==6))) { return 4; }
+            }
+            if (!gpu.finish()) { return 5; }
+            if (pass>=2 && i>=5) {
+                let dt:i64=clock.us()-start;
+                if (packed) { baseline[i-5]=dt; } else { times[i-5]=dt; }
+            }
+            if (pass<2) {
+                if (!gpu.read(g,tmp,bytes)) { return 6; }
+                let j:i32=0;
+                while (j<w*height*4) {
+                    if (pass==0) { pixels[i*bytes+j]=tmp[j]; }
+                    else if (pixels[i*bytes+j]!=tmp[j]) {
+                        _zag_print("Mismatch frame "); clock.number(i as i64);
+                        _zag_print(" byte "); clock.number(j as i64); _zag_println("");
+                        return 7;
+                    }
+                    j=j+1;
+                }
+            }
+            sample=sample+1;
+        }
+        if (pass==1) {
+            _zag_print("PASS 16 RGBA frames, cache hits "); clock.number(c.*.hits as i64); _zag_println("");
+            if (supported && (c.*.hits<6 || c.*.color==0)) { return 8; }
+            cutaway.unload(c);
+            if (c.*.color!=0 || c.*.depth!=0 || c.*.ready || c.*.enabled!=supported) { return 10; }
+            c.*.ready=false;
+        }
+        if (pass>=2) {
+            if (pass==2) { clock.report("packed full",baseline,30); }
+            if (pass==3) { clock.report("packed retained",baseline,30); }
+            if (pass==4) { clock.report("packed orbit",baseline,30); }
+        }
+        if (pass==2) { clock.report("full",times,30); }
+        if (pass==3) { clock.report("retained",times,30); }
+        if (pass==4) { clock.report("orbit",times,30); }
+        pass=pass+1;
+    }
+    if (c.*.color==0) { _zag_println("Full redraw fallback active"); }
+    else {
+        if (c.*.rw*c.*.rh>=g.*.capw*g.*.caph) { return 11; }
+        _zag_print("cached pixels "); clock.number((c.*.rw*c.*.rh) as i64); _zag_println("");
+    }
+    return 0;
+}
+
+fn main() i32 {
+    if (_zag_argc()<3) { return 1; }
+    let w:i32=720;
+    let h:i32=420;
+    if (_zag_argc()==4 && @strEq(_zag_arg(3),"1080p")) { w=1920; h=1080; }
+    let g:gpu.Context=gpu.study(w,h,4,true);
+    if (g.program==0) { return 1; }
+    if (g.samples!=4) { gpu.close(&g); return 13; }
+    gpu.renderer();
+    let base:gpu.Model=load("/base.bin");
+    let left:gpu.Model=load("/left.bin");
+    let right:gpu.Model=load("/right.bin");
+    let brain:gpu.Model=load("/cortex.bin");
+    let cache:cutaway.Cache=cutaway.init(&g);
+    let pixels:*u8=_zag_malloc(w*h*4*16) as *u8;
+    let tmp:*u8=_zag_malloc(w*h*4) as *u8;
+    let baseline:*i64=_zag_malloc(30*8) as *i64;
+    let times:*i64=_zag_malloc(30*8) as *i64;
+    let rc:i32=run(&g,&base,&left,&right,&brain,&cache,pixels,tmp,times,baseline);
+    _zag_free(baseline as *i8);
+    _zag_free(times as *i8);
+    _zag_free(pixels as *i8); _zag_free(tmp as *i8);
+    cutaway.release(&cache);
+    gpu.release(&base); gpu.release(&left); gpu.release(&right); gpu.release(&brain);
+    gpu.close(&g);
+    return rc;
+}

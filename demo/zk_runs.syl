@@ -1,0 +1,72 @@
+// Koryphaios workspace fixture. Same view for the live host and PNG export.
+@import("std:rt")
+@import("../zk.syl") as zk
+
+pub struct Runs { filter: i32, selected: i32, opened: i32, }
+
+pub fn initial() Runs { return Runs{ .filter = 0, .selected = 0, .opened = 0 }; }
+
+fn run_id(filter: i32, index: i32) i32 {
+    if (filter == 1) { return index * 4; }
+    if (filter == 2) { return index * 4 + 2; }
+    return index;
+}
+
+fn entry(ui: @borrows_mut *zk.Ui, rows: @borrows_mut *zk.VirtualList, j: i32, id: i32) void {
+    if (id % 4 == 0) {
+        zk.virtual_row(ui, rows, j, id, zk.Icon.bolt, "Trace layout drift", "Kintsura / renderer", "Running");
+    } else if (id % 4 == 1) {
+        zk.virtual_row(ui, rows, j, id, zk.Icon.check, "Verify patch", "Sylor / compiler", "Passed");
+    } else if (id % 4 == 2) {
+        zk.virtual_row(ui, rows, j, id, zk.Icon.clock, "Review changes", "Koryphaios / agents", "Review");
+    } else {
+        zk.virtual_row(ui, rows, j, id, zk.Icon.chat, "Summarize tests", "Kintsura / input", "Done");
+    }
+}
+
+pub fn view(ui: @borrows_mut *zk.Ui, s: Runs) Runs {
+    let n: Runs = s;
+    zk.screen(ui);
+        zk.vstack(ui, zk.Space.sp3, zk.Space.sp4);
+            zk.fill(ui);
+            zk.text(ui, "Agent runs", zk.Type.title);
+            n.filter = zk.segmented(ui, "All|Running|Review", s.filter);
+            if (n.filter != s.filter) { n.selected = 0; }
+            let count: i32 = 100000;
+            if (n.filter != 0) { count = 25000; }
+            zk.key(ui, n.filter);
+            let rows: zk.VirtualList = zk.virtual_list(ui, count, n.selected);
+            let j: i32 = rows.first;
+            while (j < rows.end) {
+                entry(ui, &rows, j, run_id(n.filter, j));
+                j = j + 1;
+            }
+            zk.end_list(ui, rows);
+            n.selected = rows.selected;
+            if (rows.activated >= 0) { n.opened = run_id(n.filter, rows.activated); }
+            zk.card(ui);
+                zk.hstack(ui, zk.Space.sp2, zk.Space.none);
+                    zk.text(ui, "Run", zk.Type.headline);
+                    zk.text_int(ui, (n.opened as i64) + 1, zk.Type.headline);
+                    zk.spacer(ui);
+                    if (n.opened % 4 == 0) { zk.pill(ui, "Running", zk.Tone.accent); }
+                    else if (n.opened % 4 == 2) { zk.pill(ui, "Review", zk.Tone.warning); }
+                    else { zk.pill(ui, "Completed", zk.Tone.success); }
+                zk.close(ui);
+                if (n.opened % 4 == 0) { zk.text(ui, "Comparing desktop and phone frames", zk.Type.body); }
+                else if (n.opened % 4 == 1) { zk.text(ui, "Compiler checks passed", zk.Type.body); }
+                else if (n.opened % 4 == 2) { zk.text(ui, "Waiting for patch approval", zk.Type.body); }
+                else { zk.text(ui, "Input test summary ready", zk.Type.body); }
+            zk.close(ui);
+        zk.close(ui);
+    zk.close(ui);
+    return n;
+}
+
+fn main() i32 {
+    let ui: zk.Ui = zk.ui_new(zk.Device.desktop);
+    let s: Runs = initial();
+    while (zk.frame(&ui)) { s = view(&ui, s); }
+    zk.ui_free(&ui);
+    return 0;
+}

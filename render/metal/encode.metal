@@ -28,7 +28,7 @@ static inline float from_f64_bits(uint lo, uint hi) {
     return as_type<float>((sign << 31) | (uint(e32) << 23) | mant);
 }
 
-// Khronos PBR Neutral — identical to render/hdr.zag's `tonemap_color`.
+// Khronos PBR Neutral — identical to render/hdr.syl's `tonemap_color`.
 static inline float3 tonemap(float3 c) {
     float startc = 0.76f;
     float desat_amt = 0.15f;

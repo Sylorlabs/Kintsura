@@ -1,0 +1,364 @@
+// Linux x86-64. A 96 x 64 field, three samples per axis per cell,
+// and a linearly scaled SDL streaming texture. See docs/MATTER_LIVE.md.
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("matter.syl") as matter
+@import("flow.syl") as flow
+@import("finish_table.syl") as table
+@import("studio.syl") as studio
+
+extern fn SDL_Init(flags: i32) i32 @cabi @io;
+extern fn SDL_CreateWindow(title: @borrows *u8, x: i32, y: i32, w: i32, h: i32, flags: i32) *u8 @cabi @io;
+extern fn SDL_CreateRenderer(w: @borrows *u8, index: i32, flags: i32) *u8 @cabi @io;
+extern fn SDL_RenderSetLogicalSize(r: @borrows *u8, width: i32, height: i32) i32 @cabi @io;
+extern fn SDL_CreateTexture(r: @borrows *u8, format: i32, access: i32, w: i32, h: i32) *u8 @cabi @io;
+extern fn SDL_UpdateTexture(t: @borrows *u8, rect: @borrows *u8, data: @borrows *u8, pitch: i32) i32 @cabi @io;
+extern fn SDL_RenderClear(r: @borrows *u8) i32 @cabi @io;
+extern fn SDL_RenderCopy(r: @borrows *u8, t: @borrows *u8, src: @borrows *u8, dst: @borrows *u8) i32 @cabi @io;
+extern fn SDL_RenderReadPixels(r: @borrows *u8, rect: @borrows *u8, fmt: i32, buf: @borrows_mut *u8, pitch: i32) i32 @cabi @io;
+extern fn SDL_RenderPresent(r: @borrows *u8) void @cabi @io;
+extern fn SDL_WaitEvent(e: @borrows_mut *u8) i32 @cabi @io;
+extern fn SDL_PollEvent(e: @borrows_mut *u8) i32 @cabi @io;
+extern fn SDL_DestroyTexture(t: @borrows *u8) void @cabi @io;
+extern fn SDL_DestroyRenderer(r: @borrows *u8) void @cabi @io;
+extern fn SDL_DestroyWindow(w: @borrows *u8) void @cabi @io;
+extern fn SDL_Quit() void @cabi @io;
+extern fn SDL_WaitEventTimeout(event: @borrows_mut *u8, ms: i32) i32 @cabi @io;
+extern fn SDL_SetTextureScaleMode(t: @borrows *u8, mode: i32) i32 @cabi @io;
+extern fn SDL_PushEvent(e: @borrows_mut *u8) i32 @cabi @io;
+
+pub struct Model {
+    x: f64, y: f64, drag: bool, pour: bool, space: bool,
+    selection: i32, active: bool, dirty: bool, quit: bool,
+}
+
+pub struct Finishes {
+    first: matter.Recipe,
+    second: matter.Recipe,
+    third: matter.Recipe,
+}
+
+fn recipe(options: Finishes, index: i32) matter.Recipe {
+    if (index == 2) { return options.second; }
+    if (index == 3) { return options.third; }
+    return options.first;
+}
+
+fn spiral(f: @borrows_mut *flow.Field) void {
+    let i: i32 = 0;
+    while (i < 200) {
+        let t: f64 = (i as f64) * 0.075;
+        let r: f64 = 2.0 + t * 1.43;
+        flow.add(f, 48.0 + r * m.cos_d(t), 32.0 + r * m.sin_d(t), 4.5, 9.0);
+        i = i + 1;
+    }
+}
+
+// SDL2's little-endian event union on Linux x86-64. Read bytes explicitly
+// rather than indexing a native Sylor word array across packed C fields.
+fn le(e: @borrows *u8, i: i32) i32 {
+    return ((e[i] as i64) | ((e[i + 1] as i64) << 8) | ((e[i + 2] as i64) << 16)
+        | ((e[i + 3] as i64) << 24)) as i32;
+}
+fn rect_field(b: @borrows_mut *u8, pos: i32, v: i32) void {
+    b[pos] = (v & 255) as u8;
+    b[pos + 1] = ((v >> 8) & 255) as u8;
+    b[pos + 2] = ((v >> 16) & 255) as u8;
+    b[pos + 3] = ((v >> 24) & 255) as u8;
+}
+
+fn route(s: @borrows_mut *Model, f: @borrows_mut *flow.Field, event: @borrows *u8) void {
+    let kind: i32 = le(event, 0);
+    if (kind == 256) { s.*.quit = true; }
+    if (kind == 512) {
+        if (event[12] == 14) { s.*.quit = true; }
+        if (event[12] == 13) { s.*.drag = false; s.*.pour = false; s.*.space = false; }
+        if (event[12] == 3 || event[12] == 6) { s.*.dirty = true; }
+    }
+    if (kind == 768 || kind == 769) {
+        let key: i32 = le(event, 20);
+        if (key == 32) { s.*.space = kind == 768; }
+        if (kind == 769 || event[13] != 0) { return; }
+        if (key == 27) { s.*.quit = true; }
+        if (key >= 49 && key <= 51) {
+            s.*.selection = key - 48;
+            s.*.dirty = true;
+            s.*.active = true;
+        }
+        if (key == 114) {
+            let i: i32 = 0;
+            while (i < f.*.w * f.*.h) { f.*.depth[i] = 0.0; i = i + 1; }
+            s.*.active = false;
+            s.*.dirty = true;
+            s.*.drag = false; s.*.pour = false; s.*.space = false;
+        }
+    }
+    if (kind == 1024 || kind == 1025 || kind == 1026) {
+        let x: f64 = m.clamp_d((le(event, 20) as f64) / 9.0, 0.0, 95.0);
+        let y: f64 = m.clamp_d((le(event, 24) as f64) / 9.0, 0.0, 63.0);
+        if (kind == 1024 && s.*.drag) {
+            flow.push(f, s.*.x, s.*.y, x - s.*.x, y - s.*.y, 9.0);
+            s.*.active = true;
+            s.*.dirty = true;
+        }
+        s.*.x = x; s.*.y = y;
+        if (kind != 1024 && event[16] == 1) { s.*.drag = kind == 1025; }
+        if (kind != 1024 && event[16] == 3) {
+            s.*.pour = kind == 1025;
+            if (s.*.pour) {
+                flow.add(f, x, y, 4.5, 12.0);
+                s.*.active = true; s.*.dirty = true;
+            }
+        }
+    }
+}
+
+// Sleep once a full frame moves less than a small fraction of a cell.
+fn tick(options: Finishes, s: @borrows_mut *Model, f: @borrows_mut *flow.Field, prev: @borrows_mut *f64, dt: f64) void {
+    if (s.*.pour || s.*.space) {
+        flow.add(f, s.*.x, s.*.y, 4.5, 240.0 * dt);
+        s.*.active = true;
+    }
+    if (!s.*.active) { return; }
+    let i: i32 = 0;
+    while (i < f.*.w * f.*.h) { prev[i] = f.*.depth[i]; i = i + 1; }
+    let r: matter.Recipe = recipe(options,s.*.selection);
+    flow.step(f, r.motion, dt);
+    s.*.active = false;
+    i = 0;
+    while (i < f.*.w * f.*.h) {
+        if (m.abs_d(f.*.depth[i] - prev[i]) > 0.0003) { s.*.active = true; break; }
+        i = i + 1;
+    }
+    s.*.dirty = true;
+}
+
+fn paint(f: @borrows *flow.Field, lut: @borrows *u8, pixels: @borrows_mut *u8) void {
+    let base: m.V3 = m.v3(0.64, 0.59, 0.51);
+    let red: u8 = studio.channel(base.x);
+    let green: u8 = studio.channel(base.y);
+    let blue: u8 = studio.channel(base.z);
+    let y: i32 = 0;
+    while (y < 192) {
+        let x: i32 = 0;
+        while (x < 288) {
+            let i: i32 = (y * 288 + x) * 3;
+            let u: f64 = (x as f64) / 3.0;
+            let v: f64 = (y as f64) / 3.0;
+            let h: f64 = flow.sample(f, u, v);
+            if (h < 0.001) {
+                pixels[i] = red; pixels[i+1] = green; pixels[i+2] = blue;
+            } else {
+                let dx: f64 = flow.sample(f,u-0.5,v) - flow.sample(f,u+0.5,v);
+                let dy: f64 = flow.sample(f,u,v-0.5) - flow.sample(f,u,v+0.5);
+                let n: m.V3 = m.v3_norm(m.v3(dx,dy,1.0));
+                let lit: m.V3 = table.sample(lut, n, h, base);
+                let c: m.V3 = m.v3_lerp(base,lit,m.smoothstep(0.0,0.08,h));
+                pixels[i] = studio.channel(c.x);
+                pixels[i+1] = studio.channel(c.y);
+                pixels[i+2] = studio.channel(c.z);
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+}
+
+fn present(ren: @borrows *u8, tex: @borrows *u8, pixels: @borrows_mut *u8, probe: bool) i64 {
+    let nil: *u8 = null as *u8;
+    let hash: i64 = 0;
+    unsafe {
+        if (SDL_UpdateTexture(tex, nil, pixels, 864) != 0) { return -1; }
+        if (SDL_RenderClear(ren) != 0 || SDL_RenderCopy(ren, tex, nil, nil) != 0) { return -1; }
+        if (probe) {
+            // The test buffer includes space for the full 864 x 576 output.
+            if (SDL_RenderReadPixels(ren, nil, 386930691, pixels, 2592) != 0) { return -1; }
+            let i: i32 = 0;
+            while (i < 864*576*3) {
+                hash = (hash * 257 + (pixels[i] as i64)) % 2147483647;
+                i = i + 31;
+            }
+        }
+        SDL_RenderPresent(ren);
+    }
+    return hash;
+}
+
+// Queue synthetic Linux SDL2 events and drain through the desktop decoder.
+fn send(e: @borrows_mut *u8, kind: i32, button: i32, x: i32, y: i32) bool {
+    let i: i32 = 0;
+    while (i < 64) { e[i] = 0; i = i + 1; }
+    rect_field(e,0,kind);
+    rect_field(e,16,button);
+    rect_field(e,20,x);
+    rect_field(e,24,y);
+    unsafe { return SDL_PushEvent(e) == 1; }
+}
+
+fn scenario(e: @borrows_mut *u8, frame: i32) bool {
+    if (frame == 1) { return send(e,1025,3,432,288); }
+    if (frame == 2) { return send(e,1026,3,432,288); }
+    if (frame == 3) {
+        return send(e,1025,1,432,288) && send(e,1024,1,522,288) && send(e,1026,1,522,288);
+    }
+    if (frame == 4) { return send(e,768,0,50,0); }
+    if (frame == 5) { return send(e,768,0,51,0); }
+    if (frame == 6) { return send(e,768,0,49,0); }
+    if (frame == 7) { return send(e,768,0,114,0); }
+    return true;
+}
+
+fn loop(options: Finishes, ren: @borrows *u8, tex: @borrows *u8, f: @borrows_mut *flow.Field,
+        e: @borrows_mut *u8, pixels: @borrows_mut *u8, prev: @borrows_mut *f64,
+        a: @borrows *u8, b: @borrows *u8, c: @borrows *u8, test: bool, bench: bool) i32 {
+    let s: Model = Model{ .x = 48.0, .y = 32.0, .drag = false, .pour = false, .space = false,
+                         .selection = 1, .active = false, .dirty = true, .quit = false };
+    if (!test) { spiral(f); s.active = true; }
+    let frame: i32 = 0;
+    let start: i64 = _zag_clock_monotonic_ms();
+    let last: i64 = start;
+    let prior: i64 = 0;
+    let empty: i64 = 0;
+    let stirred: i64 = 0;
+    let center: f64 = 0.0;
+    while (!s.quit) {
+        if (test && !scenario(e,frame)) { return 10; }
+        let got: i32 = 0;
+        if (!test && !bench && !s.dirty && !s.active && !s.pour && !s.space) {
+            unsafe { got = SDL_WaitEvent(e); }
+            if (got == 0) { return 11; }
+            last = _zag_clock_monotonic_ms();
+        } else {
+            unsafe { got = SDL_PollEvent(e); }
+        }
+        while (got != 0) {
+            route(&s,f,e);
+            unsafe { got = SDL_PollEvent(e); }
+        }
+        if (s.quit) { break; }
+        if (test) {
+            // Freeze after stirring to compare all finishes on identical geometry.
+            if (frame == 1 || frame == 2) { tick(options,&s,f,prev,1.0/30.0); }
+            let expected: f64 = 20.0;
+            if (frame == 0 || frame == 7) { expected = 0.0; }
+            if (m.abs_d(flow.volume(f) - expected) > 0.00000001) { return 12; }
+            if (frame == 1 && !s.pour) { return 13; }
+            if (frame == 2) { center = flow.sample(f,48.0,32.0); }
+            if (frame == 3 && (s.drag || s.pour || flow.sample(f,48.0,32.0) >= center * 0.5)) { return 14; }
+            if (!s.dirty) { return 15; }
+        } else if (bench) {
+            if (frame == 10) { start = _zag_clock_monotonic_ms(); }
+            s.space = true;
+            s.x = 25.0 + (frame as f64) * 0.8;
+            tick(options,&s,f,prev,1.0/30.0);
+        } else {
+            let now: i64 = _zag_clock_monotonic_ms();
+            let elapsed: i64 = now - last;
+            if (elapsed >= 16) {
+                tick(options,&s,f,prev,m.min_d(0.066,(elapsed as f64)/1000.0));
+                last = now;
+            } else if (!s.dirty) {
+                unsafe { got = SDL_WaitEventTimeout(e,16 - (elapsed as i32)); }
+                if (got != 0) { route(&s,f,e); }
+                continue;
+            }
+        }
+        if (s.dirty) {
+            if (s.selection == 1) { paint(f,a,pixels); }
+            else if (s.selection == 2) { paint(f,b,pixels); }
+            else { paint(f,c,pixels); }
+            let hash: i64 = present(ren,tex,pixels,test);
+            if (hash < 0) { return 16; }
+            if (test) {
+                if (frame == 0) { empty = hash; }
+                if (frame > 0 && hash == prior) { return 17; }
+                if (frame == 3) { stirred = hash; }
+                if ((frame == 4 || frame == 5) && hash == stirred) { return 18; }
+                if (frame == 6 && hash != stirred) { return 19; }
+                if (frame == 7 && hash != empty) { return 20; }
+                prior = hash;
+            }
+            s.dirty = false;
+            frame = frame + 1;
+        }
+        if (test && frame == 8) { break; }
+        if (bench && frame == 70) {
+            let elapsed: i64 = _zag_clock_monotonic_ms() - start;
+            _zag_println("60 active frames, elapsed ms");
+            _zag_print_i64(elapsed);
+            _zag_println("");
+            break;
+        }
+    }
+    return 0;
+}
+
+fn run(options: Finishes, ren: @borrows *u8, tex: @borrows *u8, test: bool, bench: bool) i32 {
+    let f: flow.Field = flow.init(96,64);
+    let e: *u8 = _zag_malloc(64) as *u8;
+    let pixels: *u8 = _zag_malloc(864*576*3) as *u8;
+    let prev: *f64 = _zag_malloc(96*64*8) as *f64;
+    let n: i32 = table.bytes();
+    let a: *u8 = _zag_malloc(n) as *u8;
+    let b: *u8 = _zag_malloc(n) as *u8;
+    let c: *u8 = _zag_malloc(n) as *u8;
+    let rc: i32 = 6;
+    if (f.w > 0 && table.bake(options.first,a,n) && table.bake(options.second,b,n) && table.bake(options.third,c,n)) {
+        rc = loop(options,ren,tex,&f,e,pixels,prev,a,b,c,test,bench);
+    }
+    _zag_free(a as *i8);
+    _zag_free(b as *i8);
+    _zag_free(c as *i8);
+    _zag_free(prev as *i8);
+    _zag_free(pixels as *i8);
+    _zag_free(e as *i8);
+    flow.destroy(&f);
+    return rc;
+}
+
+pub fn show(first: matter.Recipe, second: matter.Recipe, third: matter.Recipe) i32 {
+    let options: Finishes = Finishes{ .first = first, .second = second, .third = third };
+    let smoke: bool = _zag_argc() > 1 && _zag_strcmp(_zag_arg(1), "--test");
+    let measure: bool = _zag_argc() > 1 && _zag_strcmp(_zag_arg(1), "--bench");
+    let title: []u8 = "Matter   |   1 / 2 / 3 switch finish   |   Drag to stir    Space or right-click to pour    R clear";
+    let name: *u8 = _zag_malloc(title.len + 1) as *u8;
+    let i: i32 = 0;
+    while (i < title.len) { name[i] = title[i]; i = i + 1; }
+    name[title.len] = 0;
+    let nil: *u8 = null as *u8;
+    let rc: i32 = 1;
+    unsafe {
+        if (SDL_Init(32) == 0) {
+            rc = 2;
+            let flags: i32 = 36;
+            let width: i32 = 864;
+            let height: i32 = 576;
+            if (smoke || measure) { flags = 8; width = 864; height = 576; }
+            let w: *u8 = SDL_CreateWindow(name, 805240832, 805240832, width, height, flags);
+            if (w != nil) {
+                rc = 3;
+                let ren: *u8 = SDL_CreateRenderer(w, 0 - 1, 0);
+                if (ren != nil) {
+                    rc = 4;
+                    if (SDL_RenderSetLogicalSize(ren, 864, 576) == 0) {
+                        // SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING
+                        let tex: *u8 = SDL_CreateTexture(ren, 386930691, 1, 288, 192);
+                        rc = 5;
+                        if (tex != nil) {
+                            if (SDL_SetTextureScaleMode(tex, 1) == 0) {
+                                rc = run(options, ren, tex, smoke, measure);
+                            }
+                            SDL_DestroyTexture(tex);
+                        }
+                    }
+                    SDL_DestroyRenderer(ren);
+                }
+                SDL_DestroyWindow(w);
+            }
+        }
+        SDL_Quit();
+    }
+    _zag_free(name as *i8);
+    if (smoke && rc == 0) { _zag_println("PASS matter live - SDL events, conservation, finish switches and renderer readback"); }
+    return rc;
+}

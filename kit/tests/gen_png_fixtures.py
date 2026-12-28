@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Generates tests/fixtures/*.png (+ .rgba expected output) for t_png.zag.
+# Generates tests/fixtures/*.png (+ .rgba expected output) for t_png.syl.
 # Pure stdlib; deterministic (fixed zlib level, fixed pixel patterns).
 import zlib, struct, os
 

@@ -18,14 +18,14 @@ build_and_run() {
     "$OUT/$name"
 }
 
-echo "== core/math.zag =="
-build_and_run tests/w3_math.zag w3_math || fail=1
+echo "== core/math.syl =="
+build_and_run tests/w3_math.syl w3_math || fail=1
 
-echo "== render/glass.zag =="
-build_and_run tests/w3_glass.zag w3_glass || fail=1
+echo "== render/glass.syl =="
+build_and_run tests/w3_glass.syl w3_glass || fail=1
 
-echo "== demo/liquid.zag =="
-if "$ZNC" demo/liquid.zag --no-zagd --no-analyze -o "$OUT/liquid" > "$OUT/liquid.build.log" 2>&1; then
+echo "== demo/liquid.syl =="
+if "$ZNC" demo/liquid.syl --no-zagd --no-analyze -o "$OUT/liquid" > "$OUT/liquid.build.log" 2>&1; then
     "$OUT/liquid" hero "$OUT/hero.png" | sed 's/^/  /'
     "$OUT/liquid" compare "$OUT/compare.png" | sed 's/^/  /'
 else

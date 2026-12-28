@@ -30,7 +30,7 @@ for t in w4_metal w5_ab w5_conv w5_frame w5_bake w5_png; do
     TFLAGS="$FLAGS"
     if [ "$t" = "w5_frame" ] || [ "$t" = "w5_bake" ]; then TFLAGS="$FLAGS_TEXT"; fi
     # shellcheck disable=SC2086
-    if ! "$ZNC" "tests/$t.zag" $TFLAGS -o "$OUT/$t" > "$OUT/$t.build.log" 2>&1; then
+    if ! "$ZNC" "tests/$t.syl" $TFLAGS -o "$OUT/$t" > "$OUT/$t.build.log" 2>&1; then
         echo "BUILD FAIL"; tail -3 "$OUT/$t.build.log"; FAIL=1; continue
     fi
     if ! "$OUT/$t"; then

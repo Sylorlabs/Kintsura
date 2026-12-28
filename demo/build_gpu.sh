@@ -5,18 +5,18 @@ cd "$(dirname "$0")/.."
 extra=""
 case "${1:-}" in
     --live|--live-test)
-        src=demo/live_gpu.zag; bin=out/gpu-live
+        src=demo/live_gpu.syl; bin=out/gpu-live
         extra="--needed libSDL2-2.0.so.0"
         if [ "$1" = --live-test ]; then export SDL_VIDEODRIVER=offscreen; fi
         ;;
-    --test) src=tests/gpu.zag; bin=out/gpu-tests ;;
+    --test) src=tests/gpu.syl; bin=out/gpu-tests ;;
     --retained)
         if [ "$#" -gt 3 ] || { [ "$#" -eq 3 ] && [ "$3" != 1080p ]; }; then
             echo "usage: $0 --retained ASSETS [1080p]" >&2; exit 2
         fi
-        src=tests/retained.zag; bin=out/gpu-retained ;;
-    --stage) src=demo/stage.zag; bin=out/gpu-stage ;;
-    --run|--bench|'') src=demo/gpu.zag; bin=out/gpu-demo ;;
+        src=tests/retained.syl; bin=out/gpu-retained ;;
+    --stage) src=demo/stage.syl; bin=out/gpu-stage ;;
+    --run|--bench|'') src=demo/gpu.syl; bin=out/gpu-demo ;;
     *) echo "usage: $0 [--retained ASSETS [1080p] | --live ASSETS | --live-test ASSETS | --test [msaa] | --run ASSETS | --bench ASSETS | --stage ASSETS [adaptive]]" >&2; exit 2 ;;
 esac
 mkdir -p out

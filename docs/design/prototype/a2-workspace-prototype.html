@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PrismStudio × Zagkit A2 — workspace prototype</title>
+<title>PrismStudio × Kintsura A2 — workspace prototype</title>
 <!--
-  Zagkit A2 "Glass Clarity" workspace prototype.
+  Kintsura A2 "Glass Clarity" workspace prototype.
 
   Every colour, radius, elevation and type size below is taken from the real
-  Zagkit token set on origin/master:
-    src/design/tokens.zag            (semantic colours, type ramp, radii, elevation)
-    src/design/theme_v2.zag          (light / dark schemes)
-    src/design/visual_system_v2.zag  (solid / veil / glass roles, scene light)
+  Kintsura token set on origin/master:
+    src/design/tokens.syl            (semantic colours, type ramp, radii, elevation)
+    src/design/theme_v2.syl          (light / dark schemes)
+    src/design/visual_system_v2.syl  (solid / veil / glass roles, scene light)
     docs/design/visual-direction-tokens/direction-a2-glass-clarity.json
                                      (spacing, shape, motion, material budget)
 
-  This is a design prototype: HTML/CSS/2D canvas, NOT the Zagkit runtime.
-  It exists to settle layout, hierarchy and token questions before Zag code.
+  This is a design prototype: HTML/CSS/2D canvas, NOT the Kintsura runtime.
+  It exists to settle layout, hierarchy and token questions before Sylor code.
 -->
 <style>
 /* ---------------------------------------------------------------- tokens */
@@ -33,7 +33,7 @@ html[data-density="compact"]{
   --padx:10px; --pady:7px; --gap:10px; --rowh:25px;
   --r-inset:6px; --r-control:8px; --r-card:11px; --r-panel:12px; --r-overlay:14px;
 }
-/* dark scheme = semantic_color() from tokens.zag */
+/* dark scheme = semantic_color() from tokens.syl */
 html[data-theme="dark"]{
   --canvas:#0B0E14; --base:#12161F; --panel:#171C27; --raised:#1E2431; --inset:#0D1018;
   --interactive:rgba(35,70,132,.55); --selected:rgba(49,140,230,.30);
@@ -53,7 +53,7 @@ html[data-theme="dark"]{
   --part-amber:#E8A13D; --part-magenta:#E38BD0; /* series.quaternary: token gap */
   --vp-glow:rgba(49,140,230,.10); --vp-shadow:rgba(2,6,16,.55);
 }
-/* light scheme = visual_theme_light() from theme_v2.zag */
+/* light scheme = visual_theme_light() from theme_v2.syl */
 html[data-theme="light"]{
   --canvas:#F5F7FB; --base:#F0F3F9; --panel:#EDF0F7; --raised:#FFFFFF; --inset:#E5E9F1;
   --interactive:rgba(82,101,195,.12); --selected:rgba(70,136,241,.20);
@@ -511,7 +511,7 @@ html[data-density="compact"] .isel{padding:4px var(--padx) 2px}
 
   <div class="titlebar">
     <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
-    <div class="doc"><b>photo-pcu</b>.zag<span class="dot" title="Unsaved changes"></span></div>
+    <div class="doc"><b>photo-pcu</b>.syl<span class="dot" title="Unsaved changes"></span></div>
     <div class="title-actions">
       <button class="btn" id="specBtn" aria-pressed="false" title="Show token provenance for each region">Tokens</button>
       <button class="btn" id="densBtn" aria-pressed="false" title="Compact density (dense like PrismStudio)">Compact</button>
@@ -647,7 +647,7 @@ html[data-density="compact"] .isel{padding:4px var(--padx) 2px}
 
   <!-- ---------------------------------------------------------- status -->
   <footer class="statusbar">
-    <span>photo-pcu.zag</span>
+    <span>photo-pcu.syl</span>
     <span class="mono" id="stMode">select</span>
     <span class="grow"></span>
     <button class="sbtn" id="warnBtn">
@@ -688,7 +688,7 @@ const ic = (name, size = 16) =>
 //   emitter  -> color.status.experimental   (action/energy)
 //   chamber  -> color.chart.series.primary  (data series 1)
 //   tile     -> color.chart.series.secondary(data series 2)
-//   detector -> series.quaternary           (TOKEN GAP: not in tokens.zag yet)
+//   detector -> series.quaternary           (TOKEN GAP: not in tokens.syl yet)
 //   plate    -> neutral structural surface
 const TYPES = {
   substrate:{ label:'GeAsn Plate',       group:'Base',   cat:'base',   icon:'substrate', tone:'neutral', ports:'0 ports · no beam port', note:'Substrate waffle grid, 8.0 dp' },
@@ -866,7 +866,7 @@ function draw() {
   ctx.beginPath(); ctx.moveTo(pt(0,-6,0)[0], pt(0,-6,0)[1]); ctx.lineTo(pt(0,10,0)[0], pt(0,10,0)[1]); ctx.stroke();
 
   /* ---- scene shadow under the base plate: contact + ambient pair
-     (elevation.panel from tokens.zag, one scene light at 40deg azimuth) */
+     (elevation.panel from tokens.syl, one scene light at 40deg azimuth) */
   const basePlate = scene.find(p => p.type === 'substrate');
   if (basePlate) {
     const hw = basePlate.w/2 + 0.4, hd = basePlate.d/2 + 0.4;

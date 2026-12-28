@@ -1,20 +1,20 @@
-# Zag UI Toolkit Master Plan
+# Sylor UI Toolkit Master Plan
 
 ## Vision Statement
 
-Build the world's most advanced UI toolkit using **Zag**, a custom programming language. A system that transcends traditional web UI limitations by leveraging native Zag performance to deliver instant, 3D-capable visual interfaces with web-grade sophistication and superior aesthetic quality.
+Build the world's most advanced UI toolkit using **Sylor**, a custom programming language. A system that transcends traditional web UI limitations by leveraging native Sylor performance to deliver instant, 3D-capable visual interfaces with web-grade sophistication and superior aesthetic quality.
 
 ---
 
 ## 1. Foundational Philosophy
 
-### 1.1 The Zag Advantage (Proposed Capabilities)
+### 1.1 The Sylor Advantage (Proposed Capabilities)
 - **Performance**: Targeting sub-millisecond execution cycles for UI rendering
 - **Instant Types**: Zero-overhead compile-time type checking for real-time feedback
 - **Lightning Fast**: Native compilation eliminating runtime interpretation overhead
 - **Unlimited Graphics**: Full 3D pipeline with no abstraction limits
 
-*Note: These are design targets for the Zag language; actual capabilities require validation through implementation.*
+*Note: These are design targets for the Sylor language; actual capabilities require validation through implementation.*
 
 ### 1.2 Success Criteria (Targets)
 - **Performance**: Target <1ms frame time for 1080p complex UIs
@@ -30,7 +30,7 @@ Build the world's most advanced UI toolkit using **Zag**, a custom programming l
 ### 2.1 Rendering Engine (Phase 1)
 ```
 ┌─────────────────────────────────────────┐
-│          Zag Core Runtime               │
+│          Sylor Core Runtime               │
 ├─────────────────────────────────────────┤
 │  Direct Metal/Vulkan/DX12 Pipeline      │
 ├─────────────────────────────────────────┤
@@ -65,7 +65,7 @@ Build the world's most advanced UI toolkit using **Zag**, a custom programming l
 
 ### Phase 1: Rendering Foundation (Target: Weeks 1-4)
 **Deliverables:**
-- [ ] Core Zag compiler integration with UI types
+- [ ] Core Sylor compiler integration with UI types
 - [ ] Direct graphics API bindings (Metal/Vulkan/DX12)
 - [ ] Hierarchical component tree with spatial indexing
 - [ ] Real-time shadow engine (ambient + contact)
@@ -173,8 +173,8 @@ Build the world's most advanced UI toolkit using **Zag**, a custom programming l
 - **Contrast**: WCAG 2.1 AAA minimum for all text/interactions
 - **Consistency**: Atomic design patterns with strict hierarchy
 
-### 5.2 Component Example (Conceptual Zag Syntax)
-```zag
+### 5.2 Component Example (Conceptual Sylor Syntax)
+```syl
 // Shadow Button (demonstrating quality target)
 ButtonShadow {
     label = "Accept"
@@ -244,7 +244,7 @@ ButtonShadow {
 ### Long-term Vision
 - Become the preferred toolkit for high-end applications
 - Integrate into major IDEs with zero-config
-- Standard for Zag-based UI across industries
+- Standard for Sylor-based UI across industries
 
 ---
 
@@ -254,7 +254,7 @@ ButtonShadow {
 2. **Establish Baselines**: Select benchmark apps for comparison
 3. **Prototype Rendering System**: Start 3D pipeline implementation
 4. **Documentation Draft**: Write architecture overview
-5. **Validate Zag Capabilities**: Confirm language features match assumptions
+5. **Validate Sylor Capabilities**: Confirm language features match assumptions
 
 ---
 
@@ -262,11 +262,11 @@ ButtonShadow {
 
 1. **Memory Management Strategy**: Manual, GC, or hybrid approach?
 2. **Initial Platform Priority**: macOS/iOS first, or cross-platform simultaneously?
-3. **Zag Compiler Status**: What features are implemented vs. planned?
+3. **Sylor Compiler Status**: What features are implemented vs. planned?
 4. **Graphics API Abstraction**: Single backend or multi-backend from start?
 5. **Licensing Model**: Open source, commercial, or hybrid?
 
 ---
 
-*Plan Reference: `/Users/Shared/micah/Documents/Zagkit/UI_Toolkit_Plan.md`*  
+*Plan Reference: `/Users/Shared/micah/Documents/Kintsura/UI_Toolkit_Plan.md`*
 *Version: 1.1 | Updated: 2026 | Status: **Draft - Requires Review & Approval***

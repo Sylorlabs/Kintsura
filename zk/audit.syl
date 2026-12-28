@@ -1,0 +1,704 @@
+// zk/audit.syl — the runtime audit (docs/w7/API.md §6.3).
+//
+// Runs on every settled frame. Each distinct problem prints once, naming the
+// node by its path and label and the exact fix, so a model can repair the
+// screen from the message alone:
+//
+//   AUDIT overflow  screen>glass>row "AirPods Max": text overflows by 12pt -> ...
+//
+// Structural checks (no pixels): unclosed / extra close, overflow (a stack's
+// children, a text run wider than its frame, a child outside its parent's
+// cross extent), overlap of siblings, off-grid frame edges, touch / pointer
+// targets below the device minimum, widgets sharing one identity (missing
+// zk.key in a loop), dropped nodes. Contrast samples the composited RGB8
+// frame under each text run (and button label): ink against its backdrop,
+// >= 4.5:1 (3:1 for the title role).
+
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../ui/stack.syl") as stk
+@import("../ui/type.syl") as tp
+@import("rec.syl") as rec
+@import("state.syl") as state
+@import("theme.syl") as th
+@import("host.syl") as hst
+
+pub fn F_DUP() i64 { return 4; }
+
+// ── printing ───────────────────────────────────────────────────────────────
+
+fn print_i(v: i64) void {
+    let t: []u8 = _zag_i64_to_str(v);
+    _zag_print(t);
+    _zag_str_free(t);
+}
+
+// One decimal, rounded.
+fn print_f1(v: f64) void {
+    let neg: bool = v < 0.0;
+    let a: f64 = v;
+    if (neg) { a = 0.0 - v; _zag_print("-"); }
+    let tenths: i64 = (a * 10.0 + 0.5) as i64;
+    print_i(tenths / 10);
+    _zag_print(".");
+    print_i(tenths - (tenths / 10) * 10);
+}
+
+fn kind_name(st: @borrows *stk.Stack, rc: @borrows *rec.Recs, id: i32) void {
+    let k: i64 = rec.kind(rc, id);
+    if (k == rec.K_SCREEN()) { _zag_print("screen"); return; }
+    if (k == rec.K_GLASS()) { _zag_print("glass"); return; }
+    if (k == rec.K_SECTION()) { _zag_print("section"); return; }
+    if (k == rec.K_GROUP()) { _zag_print("group"); return; }
+    if (k == rec.K_TEXT()) { _zag_print("text"); return; }
+    if (k == rec.K_ICON()) { _zag_print("icon"); return; }
+    if (k == rec.K_SEGMENTED()) { _zag_print("segmented"); return; }
+    if (k == rec.K_SLIDER()) { _zag_print("slider_row"); return; }
+    if (k == rec.K_TRACK()) { _zag_print("track"); return; }
+    if (k == rec.K_ROW()) { _zag_print("toggle_row"); return; }
+    if (k == rec.K_SWITCH()) { _zag_print("switch"); return; }
+    if (k == rec.K_BUTTON()) { _zag_print("button"); return; }
+    if (k == rec.K_DIVIDER()) { _zag_print("divider"); return; }
+    if (k == rec.K_SPACER()) { _zag_print("spacer"); return; }
+    if (k == rec.K_SCROLL()) { _zag_print("scroll"); return; }
+    if (k == rec.K_LROW()) { _zag_print("list_row"); return; }
+    if (k == rec.K_BADGE()) { _zag_print("badge"); return; }
+    if (k == rec.K_PILL()) { _zag_print("pill"); return; }
+    if (k == rec.K_AVATAR()) { _zag_print("avatar"); return; }
+    if (k == rec.K_PROGRESS()) { _zag_print("progress"); return; }
+    if (k == rec.K_RING()) { _zag_print("progress_ring"); return; }
+    if (k == rec.K_FIELD()) { _zag_print("text_field"); return; }
+    if (k == rec.K_STEPPER()) { _zag_print("stepper"); return; }
+    if (k == rec.K_CHECKROW()) { _zag_print("checkbox"); return; }
+    if (k == rec.K_SHEET()) { _zag_print("sheet"); return; }
+    if (k == rec.K_TABBAR()) { _zag_print("tab_bar"); return; }
+    if (k == rec.K_NAVBAR()) { _zag_print("nav_bar"); return; }
+    if (k == rec.K_BUBBLE()) { _zag_print("bubble"); return; }
+    if (k == rec.K_MENU()) { _zag_print("menu"); return; }
+    if (k == rec.K_MITEM()) { _zag_print("menu_item"); return; }
+    if (k == rec.K_PICKER()) { _zag_print("picker"); return; }
+    if (k == rec.K_ICONBTN()) { _zag_print("icon_button"); return; }
+    if (k == rec.K_ART()) { _zag_print("artwork"); return; }
+    if (k == rec.K_OVERLAY()) { _zag_print("overlay"); return; }
+    if (k == rec.K_GRID()) { _zag_print("grid"); return; }
+    if (k == rec.K_TOOLBAR()) { _zag_print("toolbar"); return; }
+    if (k == rec.K_DOCK()) { _zag_print("dock"); return; }
+    if (k == rec.K_IMAGE()) { _zag_print("image"); return; }
+    if (k == rec.K_MEDIA()) { _zag_print("now_playing"); return; }
+    if (k == rec.K_LIGHTS()) { _zag_print("lights"); return; }
+    if (k == rec.K_SCRUB()) { _zag_print("scrubber"); return; }
+    if (k == rec.K_GLASS()) { _zag_print("glass"); return; }
+    let n: stk.Node = stk.node_at(st, id);
+    if (stk.is_hrow(n)) { _zag_print("hstack"); return; }
+    if (stk.is_layers(n)) { _zag_print("zstack"); return; }
+    _zag_print("vstack");
+}
+
+// Index of `id` among its parent's children.
+fn child_index(st: @borrows *stk.Stack, id: i32) i64 {
+    let n: stk.Node = stk.node_at(st, id);
+    if (n.parent < 0) { return 0; }
+    let p: stk.Node = stk.node_at(st, n.parent as i32);
+    let c: i32 = p.first as i32;
+    let k: i64 = 0;
+    while (c >= 0 && c != id) {
+        let cn: stk.Node = stk.node_at(st, c);
+        c = cn.next as i32;
+        k = k + 1;
+    }
+    return k;
+}
+
+// The node whose string names `id`: itself, or its first text child (rows,
+// sliders, sections), or -1.
+fn label_node(st: @borrows *stk.Stack, rc: @borrows *rec.Recs, id: i32) i32 {
+    let k: i64 = rec.kind(rc, id);
+    if (k == rec.K_TEXT() || k == rec.K_BUTTON() || k == rec.K_PILL() || k == rec.K_SEGMENTED() || k == rec.K_ICONBTN()
+        || k == rec.K_TABBAR() || k == rec.K_NAVBAR() || k == rec.K_PICKER() || k == rec.K_MITEM()) { return id; }
+    let n: stk.Node = stk.node_at(st, id);
+    if (!stk.is_container(n)) { return 0 - 1; }
+    let c: i32 = n.first as i32;
+    let depth: i32 = 0;
+    while (c >= 0 && depth < 8) {
+        if (rec.kind(rc, c) == rec.K_TEXT()) { return c; }
+        let cn: stk.Node = stk.node_at(st, c);
+        if (stk.is_container(cn) && cn.first >= 0) { c = cn.first as i32; } else { c = cn.next as i32; }
+        depth = depth + 1;
+    }
+    return 0 - 1;
+}
+
+// "screen>glass>section[1]>text "Appearance"".
+fn print_path(st: @borrows *stk.Stack, rc: @borrows *rec.Recs, id: i32) void {
+    if (id < 0) { _zag_print("(top level)"); return; }
+    let chain: *i64 = _zag_malloc(64 * 8) as *i64;
+    let n: i32 = 0;
+    let c: i32 = id;
+    while (c >= 0 && n < 64) {
+        chain[n] = c as i64;
+        let cn: stk.Node = stk.node_at(st, c);
+        c = cn.parent as i32;
+        n = n + 1;
+    }
+    let j: i32 = n - 1;
+    while (j >= 0) {
+        let nid: i32 = chain[j] as i32;
+        kind_name(st, rc, nid);
+        let ci: i64 = child_index(st, nid);
+        if (j < n - 1 && ci > 0) {
+            _zag_print("[");
+            print_i(ci);
+            _zag_print("]");
+        }
+        if (j > 0) { _zag_print(">"); }
+        j = j - 1;
+    }
+    _zag_free(chain as *i8);
+    let ln: i32 = label_node(st, rc, id);
+    if (ln >= 0) {
+        _zag_print(" \"");
+        _zag_print(rc.*.arena[rec.sbeg(rc, ln)..rec.send(rc, ln)]);
+        _zag_print("\"");
+    }
+}
+
+// Print a message only the first time its key is seen.
+fn once(printed: @borrows_mut *i64, np: @borrows_mut *i32, cap: i32, key: i64) bool {
+    let i: i32 = 0;
+    while (i < np.*) {
+        if (printed[i] == key) { return false; }
+        i = i + 1;
+    }
+    if (np.* < cap) {
+        printed[np.*] = key;
+        np.* = np.* + 1;
+    }
+    return true;
+}
+
+fn head(code: @borrows []u8) void {
+    _zag_print("AUDIT ");
+    _zag_print(code);
+}
+
+// ── structural checks ─────────────────────────────────────────────────────
+
+fn interactive(k: i64) bool {
+    return k == rec.K_ROW() || k == rec.K_SLIDER() || k == rec.K_SEGMENTED() || k == rec.K_BUTTON()
+        || k == rec.K_LROW() || k == rec.K_FIELD() || k == rec.K_STEPPER() || k == rec.K_CHECKROW()
+        || k == rec.K_TABBAR() || k == rec.K_PICKER() || k == rec.K_ICONBTN() || k == rec.K_MITEM()
+        || k == rec.K_SCRUB();
+}
+
+fn off_grid(v: f64, scale: f64) bool {
+    let p: f64 = v * scale;
+    let r: f64 = m.floor_d(p + 0.5);
+    return m.abs_d(p - r) > 0.01;
+}
+
+pub fn structural(st: @borrows *stk.Stack, rc: @borrows *rec.Recs, ty: @borrows *tp.Type,
+                  scale: f64, min_target: f64, unclosed: i32, innermost: i32, extra_close: i32,
+                  printed: @borrows_mut *i64, np: @borrows_mut *i32, cap: i32) i32 {
+    let found: i32 = 0;
+    if (unclosed > 0) {
+        found = found + 1;
+        if (once(printed, np, cap, state.mix(11, innermost as i64))) {
+            head("unclosed  ");
+            print_path(st, rc, innermost);
+            _zag_print(": ");
+            print_i(unclosed as i64);
+            _zag_println(" stack(s) never closed -> add zk.close(ui) after its last child");
+        }
+    }
+    if (extra_close > 0) {
+        found = found + 1;
+        if (once(printed, np, cap, state.mix(12, extra_close as i64))) {
+            head("unclosed  ");
+            _zag_print("zk.close(ui) called ");
+            print_i(extra_close as i64);
+            _zag_println(" time(s) with nothing open -> remove the extra zk.close(ui)");
+        }
+    }
+    if (stk.lost(st) > 0) {
+        found = found + 1;
+        if (once(printed, np, cap, 13)) {
+            head("capacity  ");
+            print_i(stk.lost(st) as i64);
+            _zag_println(" node(s) dropped (over 2048 per frame) -> split the screen into pages");
+        }
+    }
+    let n: i32 = stk.count(st);
+    let i: i32 = 0;
+    while (i < n) {
+        let nd: stk.Node = stk.node_at(st, i);
+        let f: stk.Frame = stk.frame(st, i);
+        let k: i64 = rec.kind(rc, i);
+        let hidden: bool = rec.has(rc, i, rec.F_HIDDEN());
+        if (hidden) {
+            i = i + 1;
+            continue;
+        }
+        // Accessibility: an icon button needs its name.
+        if (k == rec.K_ICONBTN() && rec.slen(rc, i) == 0) {
+            found = found + 1;
+            if (once(printed, np, cap, state.mix(28, i as i64))) {
+                head("a11y      ");
+                print_path(st, rc, i);
+                _zag_println(": icon_button with an empty label -> pass a name: zk.icon_button(ui, zk.Icon.xmark, \"Close\", ...)");
+            }
+        }
+        // Overflow: a stack's children do not fit its main axis.
+        if (stk.is_container(nd) && nd.over > 0.5) {
+            found = found + 1;
+            if (once(printed, np, cap, state.mix(21, i as i64))) {
+                head("overflow  ");
+                print_path(st, rc, i);
+                _zag_print(": children overflow by ");
+                print_f1(nd.over);
+                _zag_println("pt -> remove a zk.fixed inside it, use a smaller Space step, or let it hug");
+            }
+        }
+        // Overflow: a text run wider than its frame.
+        if (k == rec.K_TEXT() && rec.lane(rc, i, 2) < 0.5) {
+            // Wrapping text overflows only when a single word does not fit.
+            let want: f64 = rec.lane(rc, i, 6);
+            if (f.w + 0.5 < want) {
+                found = found + 1;
+                if (once(printed, np, cap, state.mix(22, i as i64))) {
+                    head("overflow  ");
+                    print_path(st, rc, i);
+                    _zag_print(": text overflows by ");
+                    print_f1(want - f.w);
+                    _zag_println("pt (a word longer than its column) -> add zk.truncate(ui) after it, or give it room (drop a zk.fixed beside it)");
+                }
+            }
+        }
+        // Measure: body text set wider than ~75 characters a line is hard to
+        // read (the eye loses the next line). Characters per line from the
+        // run's own average advance (its one-line width over its length).
+        if (k == rec.K_TEXT() && rec.lane(rc, i, 2) < 0.5) {
+            let ts: i64 = rec.tstyle(rc, i);
+            let len: i64 = rec.slen(rc, i) as i64;
+            let one: f64 = rec.lane(rc, i, 0);
+            let body: bool = ts == th.T_BODY() || ts == th.T_BODY_STRONG();
+            if (body && len > 75 && one > 0.0) {
+                let cpl: f64 = f.w / (one / (len as f64));
+                if (cpl > 76.0) {
+                    found = found + 1;
+                    if (once(printed, np, cap, state.mix(29, i as i64))) {
+                        head("measure   ");
+                        print_path(st, rc, i);
+                        _zag_print(": lines run ~");
+                        print_i(cpl as i64);
+                        _zag_println(" characters (> 75) -> keep it in a readable column: add zk.max_w(ui, zk.Dim.readable) on its container (or drop zk.full_width)");
+                    }
+                }
+            }
+        }
+        // Overflow: a child outside its parent's cross extent.
+        if (nd.parent >= 0 && !stk.is_scroll(stk.node_at(st, nd.parent as i32))) {
+            let pn: stk.Node = stk.node_at(st, nd.parent as i32);
+            let pf: stk.Frame = stk.frame(st, nd.parent as i32);
+            let out: f64 = 0.0;
+            if (stk.is_hrow(pn)) {
+                out = m.max_d(pf.y - f.y, f.y + f.h - pf.y - pf.h);
+            } else if (!stk.is_layers(pn) && !stk.is_grid(pn)) {
+                out = m.max_d(pf.x - f.x, f.x + f.w - pf.x - pf.w);
+            }
+            if (out > 0.5) {
+                found = found + 1;
+                if (once(printed, np, cap, state.mix(23, i as i64))) {
+                    head("overflow  ");
+                    print_path(st, rc, i);
+                    _zag_print(": sticks out of its parent by ");
+                    print_f1(out);
+                    _zag_println("pt -> drop its zk.fixed or give the parent a larger Dim");
+                }
+            }
+            // Overlap with the next sibling along the main axis.
+            if (nd.next >= 0 && !stk.is_layers(pn) && !stk.is_grid(pn)) {
+                let nf: stk.Frame = stk.frame(st, nd.next as i32);
+                let ov: f64 = f.y + f.h - nf.y;
+                if (stk.is_hrow(pn)) { ov = f.x + f.w - nf.x; }
+                if (ov > 0.5) {
+                    found = found + 1;
+                    if (once(printed, np, cap, state.mix(24, i as i64))) {
+                        head("overlap   ");
+                        print_path(st, rc, i);
+                        _zag_print(" overlaps ");
+                        print_path(st, rc, nd.next as i32);
+                        _zag_print(" by ");
+                        print_f1(ov);
+                        _zag_println("pt -> put a zk.spacer(ui) between them or shorten the text");
+                    }
+                }
+            }
+        }
+        // Off-grid: every edge must sit on the device-pixel grid.
+        if (off_grid(f.x, scale) || off_grid(f.y, scale) || off_grid(f.x + f.w, scale) || off_grid(f.y + f.h, scale)) {
+            found = found + 1;
+            if (once(printed, np, cap, state.mix(25, i as i64))) {
+                head("grid      ");
+                print_path(st, rc, i);
+                _zag_println(": an edge is off the device-pixel grid -> this is a zk bug (layout snaps); report it");
+            }
+        }
+        // Targets: interactive boxes at least the device minimum.
+        if (interactive(k) && (f.w + 0.01 < min_target || f.h + 0.01 < min_target)) {
+            found = found + 1;
+            if (once(printed, np, cap, state.mix(26, i as i64))) {
+                head("target    ");
+                print_path(st, rc, i);
+                _zag_print(": ");
+                print_f1(f.w);
+                _zag_print("x");
+                print_f1(f.h);
+                _zag_print("pt < ");
+                print_f1(min_target);
+                _zag_println("pt target for this Device -> remove zk.fixed on it, or give it a larger Dim");
+            }
+        }
+        // Identity: two widgets declared with one id.
+        if (rec.has(rc, i, F_DUP())) {
+            found = found + 1;
+            if (once(printed, np, cap, state.mix(27, i as i64))) {
+                head("key       ");
+                print_path(st, rc, i);
+                _zag_println(": shares its id with an earlier widget (same kind and label) -> call zk.key(ui, i) first in the loop body");
+            }
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+// ── contrast on real pixels ────────────────────────────────────────────────
+
+// Contrast of the ink in a box against its backdrop: the box's median
+// luminance is the backdrop (text covers well under half its cap band); the
+// ink is the 1.5% tail on the side that strays further from it.
+// Contrast of the ink in a box against its backdrop. `pol` is the ink's
+// polarity when known (1 light ink, -1 dark ink, 0 guess). The backdrop is
+// the median of the pixels on the far side of the midpoint between the ink
+// and the opposite extreme, so bold labels (ink over half the box) measure
+// the same as thin ones.
+fn box_contrast_p(hs: @borrows *hst.Host, x: f64, y: f64, w: f64, h: f64, scale: f64, pol: i32,
+                  lut: @borrows *f64, cache: @borrows_mut *i64, bint: @borrows *i64) f64 {
+    let x0: i32 = (x * scale) as i32;
+    let y0: i32 = (y * scale) as i32;
+    let x1: i32 = ((x + w) * scale) as i32;
+    let y1: i32 = ((y + h) * scale) as i32;
+    let bins: i32 = 512;
+    let hist: *i64 = _zag_malloc(bins * 8) as *i64;
+    let b: i32 = 0;
+    while (b < bins) { hist[b] = 0; b = b + 1; }
+    let total: i64 = 0;
+    let pw: i32 = hs.*.pw;
+    let ph: i32 = hs.*.ph;
+    let py: i32 = y0;
+    while (py < y1) {
+        let px: i32 = x0;
+        let row: bool = py >= 0 && py < ph;
+        while (px < x1) {
+            let bi: i32 = 0;   // outside the frame: luminance 0 (hst.lum_at)
+            if (row && px >= 0 && px < pw) {
+                let o: i32 = (py * pw + px) * 3;
+                let r: i64 = hs.*.buf[o] as i64;
+                let g: i64 = hs.*.buf[o + 1] as i64;
+                let bl: i64 = hs.*.buf[o + 2] as i64;
+                // Neighbouring pixels of a backdrop repeat: memoise the bin
+                // per exact colour (the bin is a pure function of the bytes).
+                let key: i64 = (r << 16) | (g << 8) | bl;
+                let sl: i32 = (((r * 31 + g * 97 + bl * 13) & 4095) as i32) * 2;
+                if (cache[sl] == key) {
+                    bi = cache[sl + 1] as i32;
+                } else {
+                    let l: f64 = 0.2126 * lut[r as i32] + 0.7152 * lut[g as i32] + 0.0722 * lut[bl as i32];
+                    let sl2: f64 = m.saturate(l);
+                    // The bin is floor(sqrt(l) * 511 + 0.5): read it off the
+                    // table (host_new) unless the cell straddles a bin edge.
+                    let ci: i32 = (sl2 * 65536.0) as i32;
+                    bi = bint[ci] as i32;
+                    if (bi != (bint[ci + 1] as i32)) {
+                        bi = (m.sqrt_d(sl2) * ((bins - 1) as f64) + 0.5) as i32;
+                    }
+                    cache[sl] = key;
+                    cache[sl + 1] = bi as i64;
+                }
+            }
+            hist[bi] = hist[bi] + 1;
+            total = total + 1;
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+    let c: f64 = eval_hist(hist, 0, total, pol);
+    _zag_free(hist as *i8);
+    return c;
+}
+
+// The contrast of the ink against its backdrop, from the 512-bin luminance
+// histogram at hist[off ..] of `total` pixels (the percentiles; see
+// box_contrast_p).
+fn eval_hist(hist: @borrows *i64, off: i32, total: i64, pol: i32) f64 {
+    let bins: i32 = 512;
+    let lo: f64 = pct(hist, off, bins, total, 0.015);
+    let md: f64 = pct(hist, off, bins, total, 0.50);
+    let hi: f64 = pct(hist, off, bins, total, 0.985);
+    let light: bool = hi - md >= md - lo;
+    if (pol > 0) { light = true; }
+    if (pol < 0) { light = false; }
+    // The split between ink and backdrop, in the histogram's sqrt space.
+    let mid: f64 = (m.sqrt_d(lo) + m.sqrt_d(hi)) * 0.5;
+    let mb: i32 = (mid * ((bins - 1) as f64)) as i32;
+    let bg: f64 = md;
+    if (pol != 0) { bg = side_median(hist, off, bins, mb, light); }
+    if (total == 0) { return 21.0; }
+    if (light) { return (hi + 0.05) / (bg + 0.05); }
+    return (bg + 0.05) / (lo + 0.05);
+}
+
+// The median luminance of the bins below `mb` (`below`) or above it.
+fn side_median(hist: @borrows *i64, off: i32, bins: i32, mb: i32, below: bool) f64 {
+    let a: i32 = 0;
+    let e: i32 = mb;
+    if (!below) {
+        a = mb + 1;
+        e = bins - 1;
+    }
+    let n: i64 = 0;
+    let i: i32 = a;
+    while (i <= e) { n = n + hist[off + i]; i = i + 1; }
+    if (n == 0) { return 0.0; }
+    let acc: i64 = 0;
+    i = a;
+    while (i <= e) {
+        acc = acc + hist[off + i];
+        if (acc * 2 > n) {
+            let s: f64 = (i as f64) / ((bins - 1) as f64);
+            return s * s;
+        }
+        i = i + 1;
+    }
+    return 0.0;
+}
+
+fn pct(hist: @borrows *i64, off: i32, bins: i32, total: i64, q: f64) f64 {
+    let want: i64 = ((total as f64) * q) as i64;
+    let acc: i64 = 0;
+    let i: i32 = 0;
+    while (i < bins) {
+        acc = acc + hist[off + i];
+        if (acc > want) {
+            let s: f64 = (i as f64) / ((bins - 1) as f64);
+            return s * s;
+        }
+        i = i + 1;
+    }
+    return 1.0;
+}
+
+// Contrast on the composited frame. `report` prints (verbose: every run);
+// otherwise, with a margin, it marks each failing text run on glass with the
+// content-scrim strength it needs (lane 1) for the host to repaint: the scrim
+// appears only where the backdrop under a run demands it, sized to its cap
+// band, and grows on each pass that still fails.
+// `theme` is the shown theme: each run is measured in the polarity its ink is
+// painted in (zk/theme.syl ink_light: its surface's own text crossing), and the
+// raise stops at full-strength ink (th.lv_top: at rest in the dark theme a
+// glyph-shaped shadow may follow); no scrim or band is ever laid behind it.
+pub fn contrast_t(st: @borrows *stk.Stack, rc: @borrows_mut *rec.Recs, hs: @borrows *hst.Host,
+                  printed: @borrows_mut *i64, np: @borrows_mut *i32, cap: i32, verbose: bool,
+                  report: bool, theme: f64, cres: @borrows_mut *f64, memo: bool,
+                  only: @borrows *u8, masked: bool, mode: i32, boxes: @borrows_mut *i64,
+                  hh: @borrows *i64) i32 {
+    // `mode` 0 scans the readback; 1 gathers each run's box (x0 y0 x1 y1 into
+    // `boxes`) and returns how many; 2 takes the histograms the GPU counted for
+    // those boxes (`hh`, 512 per box, same order) instead of scanning.
+    // `cres` holds each run's measured contrast (by node): a pass stores it,
+    // and the final report (`memo`) reads it back instead of scanning the same
+    // pixels again. `masked`: only the nodes `only` flags are measured.
+    let found: i32 = 0;
+    let scale: f64 = hs.*.scale;
+    let n: i32 = stk.count(st);
+    // Scratch for the measurements: sRGB byte -> linear, the colour -> bin
+    // memo (keys start at -1), the histogram.
+    let lut: *f64 = _zag_malloc(256 * 8) as *f64;
+    let cache: *i64 = _zag_malloc(8192 * 8) as *i64;
+    let q: i32 = 0;
+    if (mode == 0) {
+        while (q < 256) { lut[q] = hst.dec((q as f64) / 255.0); q = q + 1; }
+        q = 0;
+        while (q < 8192) { cache[q] = 0 - 1; q = q + 1; }
+    }
+    let gathered: i32 = 0;
+    let i: i32 = 0;
+    while (i < n) {
+        let k: i64 = rec.kind(rc, i);
+        let shown: bool = !rec.has(rc, i, rec.F_HIDDEN() | rec.F_CULLED() | rec.F_PARTIAL());
+        if (masked && only[i] == 0) { shown = false; }
+        if (shown && (k == rec.K_TEXT() || k == rec.K_BUTTON() || k == rec.K_PILL())) {
+            let f: stk.Frame = stk.frame(st, i);
+            let ts: i64 = rec.tstyle(rc, i);
+            let w: f64 = rec.lane(rc, i, 0);
+            let x: f64 = f.x;
+            let band_y: f64 = f.y;
+            let band_h: f64 = f.h;
+            if (k == rec.K_BUTTON()) {
+                ts = th.T_BODY_STRONG();
+                w = rec.lane(rc, i, 3);
+                x = f.x + (f.w - w) * 0.5;
+            } else if (k == rec.K_PILL()) {
+                // The label after the dot (zk/look.syl pill: 22 pt lead, 12 pt tail),
+                // measured over the pill's own wash.
+                ts = th.T_LABEL();
+                x = f.x + 22.0;
+                w = f.w - 22.0 - 12.0;
+            } else {
+                // The first line, where it is drawn (aligned within its frame).
+                let lw: f64 = rec.lane(rc, i, 7);
+                if (lw <= 0.0) { lw = f.w; }
+                w = m.min_d(w, lw);
+                x = f.x + (f.w - m.min_d(w, f.w)) * 0.5 * rec.lane(rc, i, 4);
+                if (rec.lane(rc, i, 5) > 1.5) { band_h = th.type_lh(ts); }
+            }
+            let base: f64 = th.baseline(ts, band_y, band_h);
+            let cap_h: f64 = th.cap_h(ts);
+            // Ink polarity: white on solid buttons; otherwise the theme's.
+            let pol: i32 = 0 - 1;
+            if (th.ink_light(theme, rec.has(rc, i, rec.F_ON_GLASS()))) { pol = 1; }
+            if (k == rec.K_BUTTON()) {
+                let bk: i32 = rec.lane(rc, i, 0) as i32;
+                if (bk == 0 || bk == 4) { pol = 1; }
+            }
+            let c: f64 = 0.0;
+            if (memo) {
+                c = cres[i];
+            } else if (mode == 0) {
+                c = box_contrast_p(hs, x, base - cap_h, m.min_d(w, f.w), cap_h, scale, pol, lut, cache, hs.*.bint);
+                cres[i] = c;
+            } else {
+                let bx0: i32 = (x * scale) as i32;
+                let by0: i32 = ((base - cap_h) * scale) as i32;
+                let bx1: i32 = ((x + m.min_d(w, f.w)) * scale) as i32;
+                let by1: i32 = ((base - cap_h + cap_h) * scale) as i32;
+                if (mode == 1 || mode == 3) {
+                    if (gathered < 512) {
+                        boxes[gathered * 4] = bx0 as i64;
+                        boxes[gathered * 4 + 1] = by0 as i64;
+                        boxes[gathered * 4 + 2] = bx1 as i64;
+                        boxes[gathered * 4 + 3] = by1 as i64;
+                        if (mode == 3) {
+                            // What the lagged evaluation needs once the counts are in.
+                            let mo: i32 = 2048 + gathered * 8;
+                            let tot3: i64 = 0;
+                            if (bx1 > bx0 && by1 > by0) { tot3 = ((bx1 - bx0) as i64) * ((by1 - by0) as i64); }
+                            let solid3: i64 = 0;
+                            if (k == rec.K_BUTTON()) {
+                                let bk3: i32 = rec.lane(rc, i, 0) as i32;
+                                if (bk3 == 0 || bk3 == 4) { solid3 = 1; }
+                            }
+                            let top3: i64 = th.lv_top(theme) as i64;
+                            boxes[mo] = i as i64;
+                            boxes[mo + 1] = rec.slot(rc, i) as i64;
+                            boxes[mo + 2] = k;
+                            boxes[mo + 3] = tot3;
+                            boxes[mo + 4] = pol as i64;
+                            boxes[mo + 5] = (th.needs_contrast(ts) * 10000.0) as i64;
+                            boxes[mo + 6] = (rec.lane(rc, i, 1) * 1000.0 + 0.5) as i64;
+                            boxes[mo + 7] = top3 * 2 + solid3;
+                        }
+                    }
+                    gathered = gathered + 1;
+                } else {
+                    let tot: i64 = 0;
+                    if (bx1 > bx0 && by1 > by0) { tot = ((bx1 - bx0) as i64) * ((by1 - by0) as i64); }
+                    c = eval_hist(hh, gathered * 512, tot, pol);
+                    cres[i] = c;
+                    gathered = gathered + 1;
+                }
+            }
+            let need: f64 = th.needs_contrast(ts);
+            if (!report && mode != 1 && mode != 3) {
+                // Adapt with a small margin above the bar (antialiasing moves
+                // the measurement by ~0.1 between passes): one legibility
+                // level per pass (zk/theme.syl legible_col). Labels on solid
+                // fills (primary, destructive) are white on a fixed fill and
+                // never need it. Every run stops at full ink (th.lv_top), but at
+                // rest in the dark theme, where a glyph shadow may follow.
+                let solid: bool = false;
+                if (k == rec.K_BUTTON()) {
+                    let bk2: i32 = rec.lane(rc, i, 0) as i32;
+                    solid = bk2 == 0 || bk2 == 4;
+                }
+                let top: f64 = th.lv_top(theme);
+                let a: f64 = rec.lane(rc, i, 1);
+                if (!solid && c < need + 0.2 && a < top - 0.01) {
+                    rec.set_lane(rc, i, 1, a + 1.0);
+                    found = found + 1;
+                }
+            }
+            if (report && verbose) {
+                _zag_print("  contrast ");
+                print_f1(c);
+                _zag_print(":1 (need ");
+                print_f1(need);
+                _zag_print(") ");
+                print_path(st, rc, i);
+                _zag_println("");
+            }
+            if (report && c < need) {
+                found = found + 1;
+                if (once(printed, np, cap, state.mix(31, i as i64))) {
+                    head("contrast  ");
+                    print_path(st, rc, i);
+                    _zag_print(": ");
+                    print_f1(c);
+                    _zag_print(":1 on its backdrop < ");
+                    print_f1(need);
+                    _zag_println(":1 even at full ink -> put it on a zk.card / zk.glass surface, or move it off the bright part of the backdrop");
+                }
+            }
+        }
+        i = i + 1;
+    }
+    _zag_free(lut as *i8);
+    _zag_free(cache as *i8);
+    if (mode == 1 || mode == 3) { return gathered; }
+    return found;
+}
+
+// The lagged measure: the counts of the boxes `contrast_t` mode 3 gathered are in
+// `hh`. For each run, word 6 of its meta becomes the level it now needs (x1000)
+// when it fell short at the level it was painted at, else 0.
+pub fn lag_eval(boxes: @borrows_mut *i64, hh: @borrows *i64, nb: i32) void {
+    let j: i32 = 0;
+    while (j < nb) {
+        let mo: i32 = 2048 + j * 8;
+        let c: f64 = eval_hist(hh, j * 512, boxes[mo + 3], boxes[mo + 4] as i32);
+        let need: f64 = (boxes[mo + 5] as f64) * 0.0001;
+        let a: f64 = (boxes[mo + 6] as f64) * 0.001;
+        let top: f64 = ((boxes[mo + 7] >> 1) as f64);
+        let solid: i64 = boxes[mo + 7] & 1;
+        let nl: i64 = 0;
+        if (solid == 0 && c < need + 0.2 && a < top - 0.01) {
+            nl = boxes[mo + 6] + 1000;
+            // Far short: jump straight to full-strength ink (level 2), never into the glyph shadow.
+            if (c < need * 0.7 && a < 1.01) { nl = 2000; }
+        }
+        boxes[mo + 6] = nl;
+        j = j + 1;
+    }
+}
+
+pub fn summary(found: i32, on_gpu: i32, cpu_frames: i32, path: @borrows []u8) void {
+    _zag_print("zk: wrote ");
+    _zag_print(path);
+    _zag_print(" gpu=");
+    print_i(on_gpu as i64);
+    _zag_print(" cpu_frames=");
+    print_i(cpu_frames as i64);
+    _zag_print(" audit=");
+    print_i(found as i64);
+    if (found == 0) { _zag_println(" (clean)"); } else { _zag_println(" problem(s)"); }
+}

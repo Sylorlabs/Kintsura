@@ -1,10 +1,10 @@
 # Virtual lists for agent history
 
 A run history should cost work proportional to the window height. The app
-provides a count and looks up just the requested indexes. ZagKit handles row
+provides a count and looks up just the requested indexes. Kintsura handles row
 geometry, scrolling, pointer capture, selection paint and keyboard movement.
 
-```zag
+```syl
 let rows: zk.VirtualList = zk.virtual_list(ui, count, selected);
 let j: i32 = rows.first;
 while (j < rows.end) {
@@ -34,7 +34,7 @@ selected = rows.selected;
 
 ## Try it
 
-On Apple Silicon with ZNC pointing to the macOS Zag compiler, run
+On Apple Silicon with ZNC pointing to the macOS Sylor compiler, run
 `./demo/build_zk_live.sh runs` then `out/zk_runs_live`. For an offline frame
 use `out/zk_runs out/runs.png dark 2 verbose desktop`. The demo has 100,000
 synthetic runs and independent All, Running and Review views. The detail card
@@ -42,6 +42,6 @@ shows the last activated run. No agent service is contacted.
 
 The portable tests are virtual_window (bounds and reveal), virtual_slots
 (reuse and input cancellation) and virtual_layout (real stack geometry).
-Build each with `znc tests/virtual_window.zag -o /tmp/window` or the equivalent
+Build each with `znc tests/virtual_window.syl -o /tmp/window` or the equivalent
 path and run the binary. The full virtual_list interaction test links the
-Metal renderer through zk.zag and runs headless in tests/run_w2.sh.
+Metal renderer through zk.syl and runs headless in tests/run_w2.sh.

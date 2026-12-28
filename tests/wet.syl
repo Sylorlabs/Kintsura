@@ -1,0 +1,22 @@
+@import("../core/math.syl") as m
+@import("../zk/wet.syl") as wet
+@import("../zk/material.syl") as mat
+
+fn main() i32 {
+    let red: m.V3 = m.v3(1.0, 0.0, 0.0);
+    let blue: m.V3 = m.v3(0.0, 0.0, 1.0);
+    let paper: wet.Cell = wet.blank(m.v3(1.0, 1.0, 1.0));
+    let first: wet.Contact = wet.deposit(paper, red, red, 0.0, 1.0, 1.0, 0.8, 0.65);
+    if (first.cell.height <= 0.0 || first.cell.pigment.z != 0.0) { return 1; }
+    let skip: wet.Contact = wet.deposit(first.cell, blue, blue, 1.0, 1.0, 1.0, 1.0, 1.0);
+    if (skip.cell.height != first.cell.height || skip.carried.x != 0.0) { return 2; }
+    let cross: wet.Contact = wet.deposit(first.cell, blue, blue, 0.0, 1.0, 1.0, 0.75, 0.6);
+    if (cross.carried.x <= 0.0 || m.abs_d(cross.cell.pigment.z - 0.49) > 0.00001) { return 3; }
+    let dry: wet.Contact = wet.deposit(first.cell, blue, blue, 0.0, 1.0, 0.0, 0.75, 0.6);
+    if (dry.carried.x != 0.0 || dry.cell.pigment.z != 1.0) { return 4; }
+    if (wet.load(0.0, 0.0) != 0.0 || wet.load(81.0, 80.0) != 0.0 || wet.load(0.0, 80.0) != 1.0) { return 5; }
+    let paint: mat.Surface = wet.shade(cross.cell, first.cell, paper, paper, paper);
+    let base: mat.Surface = wet.shade(paper, paper, paper, paper, paper);
+    if (paint.roughness >= base.roughness || paint.normal.x <= 0.0) { return 6; }
+    return 0;
+}

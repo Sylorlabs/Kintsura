@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 ZNC = Path(os.environ.get("ZNC", ROOT.parent / "zag/zag-poc/znc")).resolve()
-FIXTURE = "tests/w3_glass.zag"
-GLASS = "render/glass.zag"
-SDF = "render/sdf.zag"
-SOURCES = ("zag.mod", FIXTURE, GLASS, SDF, "render/hdr.zag", "core/math.zag", "core/alloc.zag")
+FIXTURE = "tests/w3_glass.syl"
+GLASS = "render/glass.syl"
+SDF = "render/sdf.syl"
+SOURCES = ("sylor.mod", FIXTURE, GLASS, SDF, "render/hdr.syl", "core/math.syl", "core/alloc.syl")
 
 
 def check(sources, name, expected=(), edits=()):

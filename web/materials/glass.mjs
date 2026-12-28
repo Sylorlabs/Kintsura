@@ -22,7 +22,7 @@ export function startGlass(canvas,signal){
       face.font='bold '+fs+'px Arial, sans-serif';
       if('letterSpacing' in face)face.letterSpacing=(-fs*.069)+'px';
       face.textAlign='center';face.fillStyle='#fff9ee';face.shadowColor='#44111133';face.shadowBlur=14;
-      face.fillText('ZagKit',W*.49,H*.5+fs*.274,W*.82);face.restore()
+      face.fillText('Kintsura',W*.49,H*.5+fs*.274,W*.82);face.restore()
     }
     ink=face.getImageData(0,0,W,H).data;
     if(mode==='Sea glass'){

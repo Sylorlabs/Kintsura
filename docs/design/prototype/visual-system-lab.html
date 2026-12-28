@@ -3,26 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Zagkit visual system — capability lab</title>
+<title>Kintsura visual system — capability lab</title>
 <!--
-  Zagkit visual-system capability lab.
+  Kintsura visual-system capability lab.
 
-  Purpose: demonstrate the visual bar Zagkit's renderer must hit — real
+  Purpose: demonstrate the visual bar Kintsura's renderer must hit — real
   directional lighting, a shadow map with PCF, hemisphere ambient from the
   color.ambient.cool / color.ambient.warm tokens, GGX-ish specular, fresnel
   glass, ACES tone mapping, additive emissive glow, analytic two-layer
   elevation shadows, backdrop-blur glass, and interruptible springs.
 
-  Everything is hand-written: no three.js, no framework, no CDN. Zagkit's
+  Everything is hand-written: no three.js, no framework, no CDN. Kintsura's
   DEPENDENCIES.md forbids foreign engines, so nothing here is borrowed.
 
-  This proves the TARGET, not the Zag implementation. The real gate is the
+  This proves the TARGET, not the Sylor implementation. The real gate is the
   deterministic CPU oracle + GPU transport producing equivalent evidence.
 -->
 <style>
 /* ---------------------------------------------------------------- tokens
-   Zagkit dark scheme = semantic_color() in src/design/tokens.zag
-   Zagkit light scheme = visual_theme_light() in src/design/theme_v2.zag     */
+   Kintsura dark scheme = semantic_color() in src/design/tokens.syl
+   Kintsura light scheme = visual_theme_light() in src/design/theme_v2.syl     */
 .lab{
   --canvas:#0B0E14; --base:#12161F; --panel:#171C27; --raised:#1E2431; --inset:#0D1018;
   --border:rgba(54,86,140,.27); --border-strong:rgba(125,184,255,.34);
@@ -246,7 +246,7 @@ code{font-family:var(--mono);font-size:.94em;color:var(--text2)}
     <button class="tgl" id="schemeBtn" aria-pressed="false"><span class="dot"></span>Light scheme</button>
     <button class="tgl" id="transBtn" aria-pressed="false"><span class="dot"></span>Reduced transparency</button>
     <button class="tgl" id="motionBtn" aria-pressed="false"><span class="dot"></span>Reduced motion</button>
-    <span class="legend">Zagkit tokens · dark and light schemes are the real values</span>
+    <span class="legend">Kintsura tokens · dark and light schemes are the real values</span>
   </div>
 
   <!-- ============================================================ 3D & light -->

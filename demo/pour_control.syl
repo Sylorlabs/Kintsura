@@ -1,0 +1,39 @@
+// Tiny headless example: a control value doubles syrup viscosity.
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../zk/material.syl") as mat
+@import("../zk/syrup.syl") as syrup
+@import("../zk/controls.syl") as ctl
+
+fn difference(a: mat.Surface, b: mat.Surface) f64 {
+    return m.v3_len(m.v3_sub(a.normal, b.normal))
+        + m.v3_len(m.v3_sub(a.base, b.base))
+        + m.abs_d(a.roughness - b.roughness);
+}
+
+fn main() i32 {
+    // A real relative knob gesture moves the 1x–3x viscosity range from
+    // 1x to 2x. Axis units and travel are the same units as the gesture.
+    let viscosity: ctl.Control = ctl.knob(0.0);
+    if (!ctl.configure(&viscosity, 1.0, 3.0, 1.0, 0.0, false)) { return 1; }
+    if (!ctl.down(&viscosity, 7, 0.0, 200.0, false)) { return 2; }
+    if (!ctl.drag(&viscosity, 7, 100.0, false)) { return 3; }
+    if (!ctl.up(&viscosity, 7) || viscosity.value != 2.0) { return 4; }
+    let params: syrup.Syrup = syrup.defaults();
+    params.viscosity = viscosity.value;
+
+    let x: f64 = 60.0;
+    let y: f64 = 20.0;
+    let bed: mat.Surface = syrup.ribbon(x, y, 0.0, 0.0, 120.0, 0.0, -1.0, params);
+    let undisturbed: mat.Surface = bed;
+    let normal: mat.Surface = syrup.deposit(bed, x, y, 0.0, 0.0, 120.0, 0.0, 4.0, syrup.defaults());
+    let controlled: mat.Surface = syrup.deposit(bed, x, y, 0.0, 0.0, 120.0, 0.0, 4.0, params);
+
+    // At four seconds, doubled viscosity has the same settling state as the
+    // ordinary pour at two seconds, and differs from the undisturbed bed.
+    let same_state: mat.Surface = syrup.deposit(bed, x, y, 0.0, 0.0, 120.0, 0.0, 2.0, syrup.defaults());
+    if (difference(controlled, same_state) > 0.000001) { return 5; }
+    if (difference(controlled, undisturbed) <= 0.000001) { return 6; }
+    if (difference(normal, controlled) <= 0.000001) { return 7; }
+    return 0;
+}

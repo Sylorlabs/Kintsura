@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
     for entry in recipes:
         name = entry['name']
         code = sp.check_output([cli, name, '--live'])
-        src = Path(tmp)/(name+'.zag')
+        src = Path(tmp)/(name+'.syl')
         src.write_bytes(code)
         exe = Path(tmp)/name
         sp.run([compiler, src.relative_to(root), '--no-zagd', '--analyze-strict', '-o', exe], cwd=root,check=True)

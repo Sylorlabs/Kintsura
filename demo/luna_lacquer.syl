@@ -1,0 +1,61 @@
+// Opaque lacquer: deposit and push once, then recolor the same settled field.
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../zk/flow.syl") as flow
+@import("../zk/matter.syl") as matter
+@import("../zk/studio.syl") as studio
+
+fn lacquer(color: m.V3) matter.Recipe {
+    let r: matter.Recipe = matter.enamel();
+    r.surface.base = color;
+    r.surface.roughness = 0.18;
+    r.medium.transmission = 0.0;
+    r.motion.viscosity = 1.4;
+    r.motion.tension = 0.12;
+    r.motion.yield_stress = 0.04;
+    return r;
+}
+
+fn main() i32 {
+    let f: flow.Field = flow.init(96, 72);
+    flow.add(&f, 32.0, 36.0, 7.0, 220.0);
+    let deposited: f64 = flow.volume(&f);
+    flow.push(&f, 32.0, 36.0, 12.0, 0.0, 12.0);
+    let dragged: f64 = flow.volume(&f);
+    let blue: matter.Recipe = lacquer(m.v3(0.025, 0.075, 0.72));
+    let behind: m.V3 = m.v3(0.72, 0.72, 0.72);
+    let sample_x: f64 = 44.0;
+    let sample_y: f64 = 36.0;
+    let blue_lit: m.V3 = studio.sample(blue, &f, sample_x, sample_y, behind);
+    let blue_ok: bool = blue_lit.z > blue_lit.x && blue_lit.z > blue_lit.y;
+
+    let i: i32 = 0;
+    while (i < 120) {
+        flow.step(&f, blue.motion, 1.0 / 60.0);
+        i = i + 1;
+    }
+    let settled: f64 = flow.volume(&f);
+    let settled_lit: m.V3 = studio.sample(blue, &f, sample_x, sample_y, behind);
+    let settled_blue: bool = settled_lit.z > settled_lit.x && settled_lit.z > settled_lit.y;
+
+    // Change only the recipe's color; the deposited and settled field is shared.
+    blue.surface.base = m.v3(0.96, 0.19, 0.025);
+    let orange_lit: m.V3 = studio.sample(blue, &f, sample_x, sample_y, behind);
+    let reshaded: f64 = flow.volume(&f);
+    let orange_ok: bool = orange_lit.x > orange_lit.y && orange_lit.x > orange_lit.z;
+
+    _zag_print("blue lit RGB: ");
+    _zag_print_f64(blue_lit.x); _zag_print(", "); _zag_print_f64(blue_lit.y); _zag_print(", "); _zag_print_f64(blue_lit.z);
+    _zag_print("; orange lit RGB: ");
+    _zag_print_f64(orange_lit.x); _zag_print(", "); _zag_print_f64(orange_lit.y); _zag_print(", "); _zag_print_f64(orange_lit.z);
+    _zag_print("; volume deposited/dragged/settled/reshaded: ");
+    _zag_print_f64(deposited); _zag_print(" / "); _zag_print_f64(dragged); _zag_print(" / ");
+    _zag_print_f64(settled); _zag_print(" / "); _zag_print_f64(reshaded); _zag_println("");
+
+    let rc: i32 = 0;
+    if (!blue_ok || !settled_blue || !orange_ok) { rc = 2; }
+    if (deposited <= 0.0 || m.abs_d(deposited - dragged) > 0.00001 ||
+        m.abs_d(deposited - settled) > 0.00001 || m.abs_d(deposited - reshaded) > 0.00001) { rc = 3; }
+    flow.destroy(&f);
+    return rc;
+}

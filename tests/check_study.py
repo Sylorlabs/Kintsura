@@ -9,7 +9,7 @@ import zlib
 
 root = Path(__file__).resolve().parents[1]
 compiler = os.environ.get("ZNC", root.parent / "zag/zag-poc/znc")
-example = (root / "docs/MESH.md").read_text().split("```zag\n", 1)[1].split("```")[0]
+example = (root / "docs/MESH.md").read_text().split("```syl\n", 1)[1].split("```")[0]
 # Use an axis-aligned case with an independently predictable screen footprint.
 example = (example.replace("480,400", "100,80").replace("-0.67", "0.0")
            .replace("0.22", "0.0").replace("0.47", "0.5")
@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for folder in ["core", "render", "zk"]:
         shutil.copytree(root / folder, work / folder)
     (work / "out").mkdir()
-    src = work / "out/study.zag"
+    src = work / "out/study.syl"
     src.write_text(example)
     exe = work / "study"
     subprocess.run([compiler, src, "--no-zagd", "--analyze-strict", "-o", exe], cwd=work, check=True)

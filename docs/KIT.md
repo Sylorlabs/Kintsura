@@ -1,22 +1,22 @@
-# ZagKit kit — cheatsheet
+# Kintsura kit — cheatsheet
 
-ZagKit's app-facing toolkit lives in `kit/` (widgets), `gfx/` (rasterizer, fonts, motion, window) and `platform/` (fs, net). It is pure Zag: no HTML, JS, C or AppKit widgets. The only host calls are the window/present path.
+Kintsura's app-facing toolkit lives in `kit/` (widgets), `gfx/` (rasterizer, fonts, motion, window) and `platform/` (fs, net). It is pure Sylor: no HTML, JS, C or AppKit widgets. The only host calls are the window/present path.
 
 ## Using it from an app
 
 ```
 my-app/
-  zag.mod          # edition = "2026"  (required: the kit fails the 2027 checker today)
-  zagkit -> /path/to/Zagkit            # symlink
-  appkit.zag       # @import("zagkit/kit/kit.zag") + your tabs, actions, assets
-  main.zag
+  sylor.mod          # edition = "2026"  (required: the kit fails the 2027 checker today)
+  kintsura -> /path/to/Kintsura            # symlink
+  appkit.syl       # @import("kintsura/kit/kit.syl") + your tabs, actions, assets
+  main.syl
 ```
 
-Imports are textual and resolved relative to the importing file. Always import kit files through the `zagkit/` symlink, so every path normalizes to the same file. Build and run from the app directory; fonts are found at `zagkit/gfx/fonts/`.
+Imports are textual and resolved relative to the importing file. Always import kit files through the `kintsura/` symlink, so every path normalizes to the same file. Build and run from the app directory; fonts are found at `kintsura/gfx/fonts/`.
 
 ## Frame model
 
-```zag
+```syl
 let fc: *Faces = faces_new(); faces_load(fc);
 let ui: *Ui = ui_new(DEV_IPHONE, theme_kintsugi(), fc);   // DEV_SMALL / DEV_IPAD
 ui_begin(ui);                 // clears hits + surface
@@ -28,7 +28,7 @@ Every interactive widget records `{rect, id, role, state, act, arg, label}`. Tha
 
 ## Assets: PNG and SVG images and icons (no per-app loaders)
 
-```zag
+```syl
 let LOGO: i32 = asset_add(ui.assets, "assets/logo.png");  // once; idempotent
 k_image(ui, LOGO, x, y, 40, 40, FIT_CONTAIN);           // FIT_FILL / FIT_COVER
 k_image_tint(ui, MONO, x, y, 20, 20, ui.th.accent);     // alpha mask, any colour
@@ -43,18 +43,18 @@ if (k_image(...) != PNG_OK) { /* draw a fallback */ }   // missing files draw no
 - Decoding happens on first draw. The scaled, premultiplied copy is cached per asset, so steady frames only blend.
 - `ui.assets.root` prefixes relative paths, for example an iOS bundle's resource dir.
 - PNG support covers 8-bit gray, RGB, palette, gray+alpha and RGBA, non-interlaced. 16-bit and interlaced files return typed errors.
-- SVG: register a path ending in `.svg` and every call above works unchanged. `kit/svg.zag` rasterizes it once at `SVG_ASSET_PX` (160 px on the longer side), and the asset cache scales that copy. To decode an SVG directly, call `svg_decode(bytes, size_px)` or `svg_decode_file(path, size_px)`. Both return a `PngImg` (RGBA8 straight alpha) with `err`/`msg` set on malformed input.
+- SVG: register a path ending in `.svg` and every call above works unchanged. `kit/svg.syl` rasterizes it once at `SVG_ASSET_PX` (160 px on the longer side), and the asset cache scales that copy. To decode an SVG directly, call `svg_decode(bytes, size_px)` or `svg_decode_file(path, size_px)`. Both return a `PngImg` (RGBA8 straight alpha) with `err`/`msg` set on malformed input.
   - Supported elements: `viewBox` (or pixel `width`/`height`), `g`, `path` (all commands, relative forms, arcs), `circle`, `ellipse`, `rect` (with `rx`/`ry`), `polygon`, `polyline`.
   - Paint: `fill` as `#rgb[a]`, `#rrggbb[aa]`, `rgb()`/`rgba()`, CSS named colours, `none`, `currentColor` and `url(#gradient)`. Also `fill-opacity`, `opacity`, `fill-rule` (nonzero/evenodd), `transform`, `style="fill:..."`, and inheritance through groups.
   - Gradients: linear and radial (no focal point), in user-space or bounding-box units, with `gradientTransform` and href'd stops.
   - `currentColor` decodes as black; `k_image` then paints it `th.text1` and `k_image_tint` any colour. `img.mono == 1` means every fill was `currentColor`.
   - Not drawn: strokes, `clip-path`, `mask`, `filter`, text and `<use>`. Clipped or filtered groups draw unclipped and unfiltered.
   - Speed: a 24-unit logo decodes in 1–3 ms at 128 px, and all 861 Lobehub provider logos decode without error.
-- Line icons: `k_icon(ui, IC_*, cx, cy, size, rgb)` uses 72 bundled Lucide glyphs (`kit/icons_gen.zag`). To add more, put names in `tools/gen_icons.ts`, run `bun tools/gen_icons.ts`, then add the `IC_*` constants in `kit/kit.zag`.
+- Line icons: `k_icon(ui, IC_*, cx, cy, size, rgb)` uses 72 bundled Lucide glyphs (`kit/icons_gen.syl`). To add more, put names in `tools/gen_icons.ts`, run `bun tools/gen_icons.ts`, then add the `IC_*` constants in `kit/kit.syl`.
 
-## Effects: motion and light, one call each (`kit/fx.zag`)
+## Effects: motion and light, one call each (`kit/fx.syl`)
 
-```zag
+```syl
 k_activity(ui, ACTV_THINKING, cx, cy, 18.0, ui.th.accent);    // live status glyph
 k_shimmer(ui, ui.fm, "Thinking", x, base, TY_SM, text3, text1); // light sweep over text
 k_ping(ui, cx, cy, 16.0, ui.th.error);        // expanding ring ("live", Stop)
@@ -81,7 +81,7 @@ k_icon_fx(ui, IC_WRENCH, cx, cy, 18.0, rgb, alpha, rot_deg, scale);
 
 ## Styles: shading without hand-stacked draw calls
 
-```zag
+```syl
 k_box(ui, x, y, w, h, st_card(ui));                     // fill + hairline + ELEV_1
 let s: Style = st_elevated(ui); s.shadow = ELEV_4;      // tweak a preset
 k_box(ui, x, y, w, h, st_grad_v(top, bottom, R_XL));    // vertical gradient
@@ -98,7 +98,7 @@ k_box(ui, x, y, w, h, st_grad_h(left, right, R_FULL));  // capsule gradient
 
 ## Brand + tabs (data, not code)
 
-```zag
+```syl
 ui_tab(ui, 0, "Home", IC_HOUSE);  ui_tab(ui, 1, "Chats", IC_CHATS);   // up to 8
 ui_tab_png(ui, 0, MY_PNG_ICON);   // optional: PNG tab icon, tinted per state
 ui.brand = LOGO; ui.brand_mono = "K";   // k_logo / rail header; tile fallback
@@ -139,7 +139,7 @@ k_tabbar(ui, sel, badge_tab);  k_rail(ui, sel, badge_tab, ok);
 
 ## Action codes
 
-The kit owns action codes 0..63. Apps define their own as `ACT_APP + n`. The legacy Koryphaios codes in that range are declared in the app's `appkit.zag`.
+The kit owns action codes 0..63. Apps define their own as `ACT_APP + n`. The legacy Koryphaios codes in that range are declared in the app's `appkit.syl`.
 
 ## Tests
 

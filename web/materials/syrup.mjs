@@ -1,4 +1,4 @@
-// The browser consumes the Zag-generated solver and preintegrated optical
+// The browser consumes the Sylor-generated solver and preintegrated optical
 // response. This file contains the scene, camera, input and reconstruction.
 import {Field} from './flow.mjs';
 import {finishRenderer} from './finish.mjs';
@@ -14,7 +14,7 @@ function readFinish(bytes){
  return {bytes,table,offset,motion:{viscosity:param(270400),tension:param(270402),yield_stress:param(270404)}};
 }
 function fetchFinish(name,cache,signal){
- if(!cache.has(name))cache.set(name,fetch(new URL('./assets/'+name+'.zkt',import.meta.url).href,{signal}).then(r=>{
+ if(!cache.has(name))cache.set(name,fetch(new URL('./assets/'+name+'.kmt',import.meta.url).href,{signal}).then(r=>{
   if(!r.ok)throw Error(name);return r.arrayBuffer()
  }).then(b=>readFinish(new Uint8Array(b))).catch(err=>{cache.delete(name);throw err}));
  return cache.get(name)

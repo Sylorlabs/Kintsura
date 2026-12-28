@@ -1,4 +1,4 @@
-# Zag UI Toolkit Master Plan — Complete & Executable
+# Sylor UI Toolkit Master Plan — Complete & Executable
 
 **Date**: 2026-10-05  
 **Version**: 2.0  
@@ -8,9 +8,9 @@
 
 ## Executive Summary
 
-This document consolidates all work into a single definitive master plan for the **Zag UI Toolkit**. The plan targets a **superior, native-rendering UI framework** that exceeds current web/electron toolkits in performance, aesthetics, and 3D capability.
+This document consolidates all work into a single definitive master plan for the **Sylor UI Toolkit**. The plan targets a **superior, native-rendering UI framework** that exceeds current web/electron toolkits in performance, aesthetics, and 3D capability.
 
-**Core Promise**: Build the most beautiful, fastest, and most capable UI toolkit humanity has ever created using the **Zag** programming language.
+**Core Promise**: Build the most beautiful, fastest, and most capable UI toolkit humanity has ever created using the **Sylor** programming language.
 
 ---
 
@@ -18,7 +18,7 @@ This document consolidates all work into a single definitive master plan for the
 
 ### What "Superior" Means
 
-| Dimension | Current State (React/Svelte) | Zag Target |
+| Dimension | Current State (React/Svelte) | Sylor Target |
 |-----------|-----------------------------|------------|
 | **Performance** | DOM re-renders, JS overhead, GC pauses | Instant, zero-overhead, native compiled |
 | **Visual Quality** | Generic components, CSS hacks, "good enough" | AAA game-quality shaders, photoreal shadows, perfect typography |
@@ -43,7 +43,7 @@ This document consolidates all work into a single definitive master plan for the
 ### Core Modules
 
 ```
-Zag Toolkit
+Sylor Toolkit
 ├── Runtime (0.5KB target)
 │   ├── Component Registry
 │   ├── Lifecycle Manager
@@ -165,7 +165,7 @@ Zag Toolkit
 
 | Question | Decision | Notes |
 |----------|----------|-------|
-| Language bindings | `Zag` native | UI components are first-class Zag types |
+| Language bindings | `Sylor` native | UI components are first-class Sylor types |
 | Media queries | ✅ Yes | Full responsive system |
 | Shadow bands | ✅ Fixed-point distance occlusion | Per-surface occlusion bands |
 | Environment maps | ✅ YES | HDRI support, dynamic probes |

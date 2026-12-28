@@ -1,6 +1,6 @@
 // render/metal/png.metal — the PNG byte stream, built on the GPU.
 //
-// render/png.zag already writes dependency-free PNGs: 8-bit RGB, filter 0, and
+// render/png.syl already writes dependency-free PNGs: 8-bit RGB, filter 0, and
 // a zlib stream made of DEFLATE *stored* blocks (no entropy coder). That is byte
 // exact and needs no zlib — but it costs ~330 ms for a 1100x720 frame, because
 // the CRC-32 is bit-wise over 2.4 M bytes and the Adler-32 walks them again,
@@ -18,8 +18,8 @@
 // CRC-32 combines with crc32_combine. A few hundred block partials then fold on
 // the host in microseconds.
 //
-// The output layout is identical to render/png.zag's, so the two encoders must
-// produce byte-identical files (tests/w5_png.zag checks that).
+// The output layout is identical to render/png.syl's, so the two encoders must
+// produce byte-identical files (tests/w5_png.syl checks that).
 
 #include <metal_stdlib>
 using namespace metal;
@@ -143,8 +143,8 @@ kernel void png_adler(device const uchar *src [[buffer(0)]],
 // ms of a 193 ms PNG.
 //
 // The reflected register r corresponds to the non-reflected one rev32(r); the
-// two forms are checked against each other in tests/w5_png.zag, which compares
-// whole files byte for byte against render/png.zag's independent bitwise CRC.
+// two forms are checked against each other in tests/w5_png.syl, which compares
+// whole files byte for byte against render/png.syl's independent bitwise CRC.
 
 // One zero bit through the reflected register (poly 0xEDB88320).
 static inline uint crc_bit_step(uint x) {

@@ -1,20 +1,20 @@
-# W7: the ZagKit public API (`zk`)
+# W7: the Kintsura public API (`zk`)
 
-**Goal.** A cheap model writes a correct, premium-looking screen on the first try, the way it does with HTML + Tailwind or SwiftUI. Everything stays 100% Zag; the only host calls are window and present.
+**Goal.** A cheap model writes a correct, premium-looking screen on the first try, the way it does with HTML + Tailwind or SwiftUI. Everything stays 100% Sylor; the only host calls are window and present.
 
 **Evidence.**
 - [AUDIT.md](AUDIT.md): 15 spacing errors in the Control Centre, 7 in the kit gallery, and about 1,250 raw numbers.
-- `ui/stack.zag` and `tests/w7_stack.zag`: the layout core, compiling and passing.
-- `tools/zagkit_lint.py`: the lint prototype. All three examples in §9 lint clean (0 findings).
+- `ui/stack.syl` and `tests/w7_stack.syl`: the layout core, compiling and passing.
+- `tools/kintsura_lint.py`: the lint prototype. All three examples in §9 lint clean (0 findings).
 
 ## 0. Decisions
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **One import, one prefix:** `@import("zagkit/zk.zag") as zk`. Apps never import `render/`, `ui/`, `kit/` or `gfx/` directly. | The model sees one vocabulary. Two stacks today means two answers to every question. |
-| D2 | **Declare, then lay out, then draw** (Clay-style immediate declaration with deferred layout). Each frame the app calls `open … close` in order; `zk` measures, arranges and draws at the end of the frame. | There is no hand-placed coordinate anywhere, so the C1–C15 class of bug cannot be written. It needs no closures (Zag has none), no retained-tree diffing and no ids for static UI. Proven in `ui/stack.zag`: two linear passes, no recursion, no per-frame allocation. |
+| D1 | **One import, one prefix:** `@import("kintsura/zk.syl") as zk`. Apps never import `render/`, `ui/`, `kit/` or `gfx/` directly. | The model sees one vocabulary. Two stacks today means two answers to every question. |
+| D2 | **Declare, then lay out, then draw** (Clay-style immediate declaration with deferred layout). Each frame the app calls `open … close` in order; `zk` measures, arranges and draws at the end of the frame. | There is no hand-placed coordinate anywhere, so the C1–C15 class of bug cannot be written. It needs no closures (Sylor has none), no retained-tree diffing and no ids for static UI. Proven in `ui/stack.syl`: two linear passes, no recursion, no per-frame allocation. |
 | D3 | **Spacing, sizes, radii, type and colour are enum tokens.** There is no numeric parameter in the public layout API. | A model cannot invent 14 or 23 pt. Tailwind-aligned names (`Space.sp4` = Tailwind `gap-4` = 16 pt) reuse what the model already knows. |
-| D4 | **Value in, value out:** `s.night = zk.toggle(ui, "Night Shift", s.night)`. `zk.Ui` owns all widget state (springs, scroll, text buffers). | Taking `&app.*.field` through a borrow is a shared borrow in edition 2027 (centre.zag already works around this). With value in, value out, app code never handles a pointer. It is React's controlled-component shape. |
+| D4 | **Value in, value out:** `s.night = zk.toggle(ui, "Night Shift", s.night)`. `zk.Ui` owns all widget state (springs, scroll, text buffers). | Taking `&app.*.field` through a borrow is a shared borrow in edition 2027 (centre.syl already works around this). With value in, value out, app code never handles a pointer. It is React's controlled-component shape. |
 | D5 | **Modifiers act on the node just opened, added or closed** (`zk.fill_w(ui)`, `zk.align(ui, …)`). There are no options structs. | znc ignores struct field defaults: `S{ .a = 1 }` leaves the other fields at 0 or garbage (repro below), so `Stk{ .gap = … }` is unsafe. Trailing modifiers read like SwiftUI. |
 | D6 | **The guard rail is a lint plus a runtime audit, not the type checker alone.** | znc type-checks enums on `let` and struct fields, but **not on call arguments**: `zk.vstack(ui, 5, …)` compiles (repro below). |
 | D7 | **One engine:** `zk` draws through `render/` (GPU, with its bit-exact CPU fallback). `kit/` freezes, then migrates (§8). | `render/` has the glass, HDR, dithering and 2x text. `kit/` has the breadth (rows, composer, markdown, text edit, scroll), and those algorithms move across. |
@@ -26,14 +26,14 @@
 |---|---|
 | A struct literal ignores field defaults: `O{ .f = 9.0 }` gives `a..e = 0` (they should be 1..5), and sometimes garbage. | No options structs (D5). File it as a znc bug. |
 | `let s: Space = 3` is E0203, but `f(3)` with an enum parameter compiles (as variant #3), and so does a struct parameter given an int. | The lint is mandatory (Z002). File it as a znc bug. When fixed, the tokens become fully compile-checked with no API change. |
-| Every non-byte pointer element is 8 bytes. | Arena nodes are all `i64`/`f64` (`ui/stack.zag` `Node`). |
+| Every non-byte pointer element is 8 bytes. | Arena nodes are all `i64`/`f64` (`ui/stack.syl` `Node`). |
 | No closures, no generics. Fn pointers exist. | `open … close` pairs; the app loop is a plain `while`. |
 | An empty `{ }` fn body is dropped; `as` is reserved; a shadowed parameter reads garbage. | These go in the cheatsheet's "compiler gotchas" (5 lines). |
 
 ## 1. App shape (the whole skeleton)
 
-```zag
-@import("zagkit/zk.zag") as zk
+```syl
+@import("kintsura/zk.syl") as zk
 
 struct State { night: bool, brightness: f64, tab: i32, }
 
@@ -82,7 +82,7 @@ fn main() i32 {
 - If the children do not fit, the stack overflows, and the audit names it (§6).
 - Frames snap to device pixels, so there are no fractional hairlines (K4).
 
-**Implementation** (`ui/stack.zag` today, extended in Phase 1):
+**Implementation** (`ui/stack.syl` today, extended in Phase 1):
 - Nodes are appended in pre-order to a fixed arena owned by `zk.Ui` (an `@resource` with `@owned` arrays, freed once).
 - Measure walks the indices from high to low, so children come before parents.
 - Arrange walks from low to high, so a parent's frame is set before its children are visited.
@@ -90,7 +90,7 @@ fn main() i32 {
 - Each node carries a draw record (kind + payload index into a per-frame byte arena, with strings copied in). The draw pass emits `render/` commands in declaration order. Painter's order is depth order, so glass samples whatever was declared before it.
 
 **Why not the alternatives?**
-- **A retained tree** (`core/widget.zag`): ids, descriptors and patching for every node. That is ceremony a weak model gets wrong, and nothing in this UI needs it.
+- **A retained tree** (`core/widget.syl`): ids, descriptors and patching for every node. That is ceremony a weak model gets wrong, and nothing in this UI needs it.
 - **Pure immediate placement** (today): every widget needs a rect before its siblings are known, so models compute coordinates by hand. That is exactly the bug class in AUDIT.md.
 
 ## 3. Tokens
@@ -142,21 +142,21 @@ These are the 28 a typical app needs. Each has one call shape; defaults are the 
 | Nav bar / tab bar | `zk.nav_bar(ui, "Settings")`, `zk.nav_back(ui, "Back")` → `bool`; `s.tab = zk.tab_bar(ui, "Home\|Chats\|Settings", s.tab)` with `zk.tab_icons(ui, …)` | new tab |
 | Toolbar | `zk.toolbar(ui)` … `close` (glass capsule, hstack sp2) | — |
 | Chat | `zk.bubble(ui, str, zk.Side.me)`, `zk.typing_dots(ui)`, `let c: zk.Field = zk.composer(ui, "Message")` | handle |
-| Markdown | `zk.markdown(ui, str)` (ported from kit/markdown.zag) | — |
+| Markdown | `zk.markdown(ui, str)` (ported from kit/markdown.syl) | — |
 | Canvas (escape hatch) | `let f: zk.Frame = zk.canvas(ui, zk.Dim.d88, zk.Dim.d88)`, then raw draw calls *relative to `f`*. Only files under `art/` may do this (lint Z004 exempt). | frame |
 
 The Control Centre's custom pieces (the liquid segmented thumb, dock magnification) become the default behaviour of `segmented` and a `zk.dock` component, not app code.
 
 ## 5. Liquid glass as a material
 
-- `zk.glass(ui, preset)` is a container, and `zk.button(…, zk.Btn.glass)` is a control. The roughly 35 fields of `render/glass.zag`'s `Glass` (bevel, ior, vib, gain, milk, legibility …) are set by the preset × theme × state (hover specular, press swell, merge for segmented thumbs). The app never sees them.
+- `zk.glass(ui, preset)` is a container, and `zk.button(…, zk.Btn.glass)` is a control. The roughly 35 fields of `render/glass.syl`'s `Glass` (bevel, ior, vib, gain, milk, legibility …) are set by the preset × theme × state (hover specular, press swell, merge for segmented thumbs). The app never sees them.
 - The presets carry their own text contrast. `regular` keeps `Role.text` ≥ 4.5:1 on the darkest and lightest wallpapers in the test set (what loop 3 measured by hand). The audit re-checks it on real pixels in debug builds (§6).
 - A preset changes only through the theme file. A model asking for "more blur" gets `Glass.thick`, not a number.
 
 ## 6. Guard rails
 
 1. **Types.** All tokens are enums. `let g: zk.Space = 12.0` and `.gap = 3` are E0203 today. Call arguments become checked when znc fixes argument checking.
-2. **`tools/zagkit_lint`** (pure Zag; build `tools/build_lint.sh` -> `out/zagkit_lint`, fixtures `tests/run_lint.sh`) runs on app files (not on `render/`, `ui/`, `kit/`, `gfx/`, `core/`, `zk/`, `host/`). Output: `file:line:col Z00x message — fix: ...`; exit 1 on findings. Suppress one finding with a trailing `// lint:allow Z00x`. Files under `art/` get only Z005 and Z006. `tools/zagkit_lint.py` is kept as a parity oracle for Z001-Z004.
+2. **`tools/kintsura_lint`** (pure Sylor; build `tools/build_lint.sh` -> `out/kintsura_lint`, fixtures `tests/run_lint.sh`) runs on app files (not on `render/`, `ui/`, `kit/`, `gfx/`, `core/`, `zk/`, `host/`). Output: `file:line:col Z00x message — fix: ...`; exit 1 on findings. Suppress one finding with a trailing `// lint:allow Z00x`. Files under `art/` get only Z005 and Z006. `tools/kintsura_lint.py` is kept as a parity oracle for Z001-Z004.
    - Z001: raw float literal other than `0.0`/`1.0`/`0.5` → "use a Space./Dim. token, a type role, or let the component size itself". A struct-literal field initialiser (`.level = 0.62`) is data and is allowed.
    - Z002: token parameter given a number or variable → "vstack() argument 2 is `3`: pass a Space.<token> (e.g. Space.sp4)".
    - Z003: raw colour (`srgb(`, `m.v3(`, `0xRRGGBB`) → "use a colour role".
@@ -164,8 +164,8 @@ The Control Centre's custom pieces (the liquid segmented thumb, dock magnificati
    - Z005: `zk.close` unbalanced against the openers (`screen vstack hstack zstack glass section group scroll card grid sheet ...`) per function.
    - Z006: a zk component declared inside a loop before `zk.key(ui, i)` (the `while (zk.frame(...))` app loop is exempt).
    - Z007: other colour literals: `0xRRGGBBAA`, `"#rrggbb"` strings, `rgb(`/`rgba(`/`hsl(`/`hsla(`/`oklch(`.
-   - Z008: app code importing `render/ ui/ kit/ gfx/ core/ zk/ host/` (apps import only `zk.zag`, plus `std:*`).
-   - Today it reports 855 findings in centre.zag, 332 in ui/kit.zag and 0 in `demo/zk_display.zag`.
+   - Z008: app code importing `render/ ui/ kit/ gfx/ core/ zk/ host/` (apps import only `zk.syl`, plus `std:*`).
+   - Today it reports 855 findings in centre.syl, 332 in ui/kit.syl and 0 in `demo/zk_display.syl`.
 3. **Runtime audit:** `zk.audit(ui)`, on by default in debug builds and with `--audit`. It prints once per distinct problem, naming the node by path and label:
    ```
    AUDIT overflow  screen>scroll>group>row[3] "AirPods Max": subtitle overflows by 12pt -> add zk.truncate(ui) or zk.lines(ui, zk.Lines.l2)
@@ -176,17 +176,17 @@ The Control Centre's custom pieces (the liquid segmented thumb, dock magnificati
    AUDIT key       screen>scroll: 12 rows share one id -> call zk.key(ui, i) first in the loop
    AUDIT a11y      icon_button with empty label -> pass a label: zk.icon_button(ui, zk.Icon.x, "Close", ...)
    ```
-   - Overflow and unclosed checks exist in `ui/stack.zag` now (`layout()` returns the count; `overflow(st, id)` gives the points).
+   - Overflow and unclosed checks exist in `ui/stack.syl` now (`layout()` returns the count; `overflow(st, id)` gives the points).
    - Off-grid cannot happen by construction, so the audit asserts it instead: every frame edge lies on the device-pixel grid.
    - The touch-target minimum follows `Device`: 44 on phone and tablet, 28 on desktop pointers.
    - Contrast uses the role pair on solid surfaces. On glass it samples the resolved backdrop (debug readback).
-4. **Docs examples are tests.** `tests/zk_recipes.zag` builds all ten cheatsheet screens and asserts audit = 0 and lint = 0. A doc that compiles is the strongest prompt there is for a weak model.
+4. **Docs examples are tests.** `tests/zk_recipes.syl` builds all ten cheatsheet screens and asserts audit = 0 and lint = 0. A doc that compiles is the strongest prompt there is for a weak model.
 
 ## 7. Docs strategy
 
 - **`docs/ZK.md` is the only app-facing doc**, under 300 lines, replacing KIT.md for new code. Its order:
   1. **Eight rules**, the first thing a model reads:
-     1. Import only `zagkit/zk.zag as zk`.
+     1. Import only `kintsura/zk.syl as zk`.
      2. Every `open` has a `zk.close(ui)`.
      3. Never type a number for layout: use `zk.Space`, `zk.Dim` or `zk.Radius`.
      4. Never pick a colour: use `zk.Role`.
@@ -205,9 +205,9 @@ The Control Centre's custom pieces (the liquid segmented thumb, dock magnificati
 
 | Phase | Work | Gate |
 |---|---|---|
-| **0 (this pass)** | Audit, this spec, `ui/stack.zag` + `tests/w7_stack.zag`, lint prototype | w7_stack PASS; all existing gates PASS |
-| **1: zk core** | `zk.zag` = stack (axis-split passes + text wrap + pixel snap) + `ui.Ctx` input/springs keyed by path id + `ui/type.zag` roles + `Pal` → `Role` + draw records → `render/` (GPU, CPU fallback). Host loop `zk.frame` over the existing `app.zag`/`live.zag` hosts. Port the Display panel only. | Display panel via zk: audit 0, lint 0; still within w5_bake tolerance of today's panel *except* the intended fixes C7/C8/C10/C12 |
-| **2: components** | The 28 components (the anatomy from `ui/kit.zag` + `kit/kit.zag`), gallery + goldens per component, `zk.audit`, lint in Zag (if required). Port the whole Control Centre: centre.zag goes from about 1,200 lines to about 300, with the wallpaper and artwork under `art/`. | Control Centre: audit 0, lint 0 outside `art/`; run_w4_gpu / run_w3_glass / w5 frames pass |
+| **0 (this pass)** | Audit, this spec, `ui/stack.syl` + `tests/w7_stack.syl`, lint prototype | w7_stack PASS; all existing gates PASS |
+| **1: zk core** | `zk.syl` = stack (axis-split passes + text wrap + pixel snap) + `ui.Ctx` input/springs keyed by path id + `ui/type.syl` roles + `Pal` → `Role` + draw records → `render/` (GPU, CPU fallback). Host loop `zk.frame` over the existing `app.syl`/`live.syl` hosts. Port the Display panel only. | Display panel via zk: audit 0, lint 0; still within w5_bake tolerance of today's panel *except* the intended fixes C7/C8/C10/C12 |
+| **2: components** | The 28 components (the anatomy from `ui/kit.syl` + `kit/kit.syl`), gallery + goldens per component, `zk.audit`, lint in Sylor (if required). Port the whole Control Centre: centre.syl goes from about 1,200 lines to about 300, with the wallpaper and artwork under `art/`. | Control Centre: audit 0, lint 0 outside `art/`; run_w4_gpu / run_w3_glass / w5 frames pass |
 | **3: kit migration** | Move renderer-agnostic kit modules (png_decode, svg, markdown, textedit, scroll physics, Lucide icons) to a shared `lib/` drawn through zk. Port each Koryphaios screen to zk, newest first. `kit/` is frozen (bug fixes only); KIT.md gets a deprecation banner. Kit apps move from edition 2026 to 2027. | Each ported screen: its golden passes and audit 0 |
 | **4: retire** | Delete the `kit/` public API and `gfx/raster` (the `render/` CPU path plus `x11_cpu` cover the fallback). One doc, `docs/ZK.md`. | All gates; `rg 'k_[a-z]+\(' apps/` is empty |
 
@@ -215,7 +215,7 @@ The Control Centre's custom pieces (the liquid segmented thumb, dock magnificati
 
 ### 9.1 Control Centre: the Display panel (26 lines)
 
-```zag
+```syl
 fn display_panel(ui: @borrows_mut *zk.Ui, s: Settings) Settings {
     let n: Settings = s;
     zk.glass(ui, zk.Glass.regular);
@@ -251,7 +251,7 @@ This removes C7, C8 and C10–C12 by construction:
 
 ### 9.2 Settings screen (33 lines)
 
-```zag
+```syl
 fn settings(ui: @borrows_mut *zk.Ui, s: Prefs) Prefs {
     let n: Prefs = s;
     zk.screen(ui);
@@ -289,7 +289,7 @@ fn settings(ui: @borrows_mut *zk.Ui, s: Prefs) Prefs {
 
 ### 9.3 Chat screen (28 lines)
 
-```zag
+```syl
 fn chat(ui: @borrows_mut *zk.Ui, s: Chat) Chat {
     let n: Chat = s;
     zk.screen(ui);                                    // keyboard inset handled here
@@ -328,11 +328,11 @@ fn chat(ui: @borrows_mut *zk.Ui, s: Chat) Chat {
 2. **Default look.** Should `zk`'s default theme be the Control Centre's liquid glass (aurora, smoky glass) or the kit's quiet graphite + periwinkle? (Both can exist; one must be the zero-tuning default.)
 3. **Koryphaios during migration.** Must the kit app keep shipping through Phase 3 (screen-by-screen ports, kit frozen but alive)? Or can it pause and be ported in one go (faster, no dual maintenance)?
 4. **znc fixes.** Fix (or file) the two compiler holes: enum and struct types are not checked on call arguments, and struct field defaults are ignored. With them fixed, the token API is fully compile-checked; without them, the lint is load-bearing.
-5. **Lint language.** Decided: Zag (see Decisions taken). The Python prototype remains only as a parity oracle.
+5. **Lint language.** Decided: Sylor (see Decisions taken). The Python prototype remains only as a parity oracle.
 
 ## Decisions taken (user, 2026-12-04)
 - **Density:** per device. `zk.ui_new(Device.desktop)` uses desktop metrics (36 pt controls, 28 pt minimum target, web-like); `.phone` and `.tablet` use touch metrics (44 pt).
 - **Default look:** liquid glass. Clear refractive glass over a colourful backdrop, Inter, system blue. The kit's graphite theme stays available as a theme.
 - **Koryphaios:** keeps shipping. `kit/` freezes, and Koryphaios moves to `zk` screen by screen.
 - **znc bugs** (struct field defaults ignored; enum/struct call arguments not type-checked): fix them in zag-poc with regression tests. The lint stays as the safety net until that lands.
-- **Lint language:** Zag (pure-Zag goal). Done: `tools/zagkit_lint.zag` is canonical; `tools/zagkit_lint.py` is the parity oracle.
+- **Lint language:** Sylor (pure-Sylor goal). Done: `tools/kintsura_lint.syl` is canonical; `tools/kintsura_lint.py` is the parity oracle.

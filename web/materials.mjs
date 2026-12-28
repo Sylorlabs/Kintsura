@@ -116,7 +116,7 @@ async function start(id, canvas, signal, ui, options) {
     const api=mod.startSyrup(canvas,signal);
     const initial=await api.material('molasses');
     signal.throwIfAborted();
-    if (initial===undefined) throw Error('Could not load molasses.zkt');
+    if (initial===undefined) throw Error('Could not load molasses.kmt');
     const viscosity=ui.range('Viscosity',.12,5,initial,.01,api.viscosity);
     ui.choice('Finish',['Molasses','Gel','Enamel','Emerald','Coral','Graphite'],'Molasses',async name=>{
       const v=await api.material(name.toLowerCase());
@@ -140,7 +140,7 @@ async function start(id, canvas, signal, ui, options) {
 const active=new WeakMap();
 export function mountMaterial(parent,id,options={}) {
   const item=materials.find(entry=>entry.id===id);
-  if (!item) throw RangeError('Unknown ZagKit material: '+id);
+  if (!item) throw RangeError('Unknown Kintsura material: '+id);
   active.get(parent)?.destroy();
   const host=document.createElement('div');
   const shadow=host.attachShadow({mode:'open'});

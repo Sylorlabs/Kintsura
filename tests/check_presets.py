@@ -1,4 +1,4 @@
-"""Compile the actual suggested Zag from every catalog entry in a clean directory."""
+"""Compile the actual suggested Sylor from every catalog entry in a clean directory."""
 import json
 import os
 from pathlib import Path
@@ -17,20 +17,20 @@ with TemporaryDirectory() as tmp:
     for folder in ['core', 'render', 'zk']:
         shutil.copytree(ROOT / folder, work / folder)
     (work / 'demo').mkdir()
-    code = ['@import("../core/math.zag") as m', '@import("../zk/material.zag") as mat',
-            '@import("../render/glass.zag") as glass', '@import("../zk/presets.zag") as p',
-            '@import("../render/hdr.zag") as hdr']
+    code = ['@import("../core/math.syl") as m', '@import("../zk/material.syl") as mat',
+            '@import("../render/glass.syl") as glass', '@import("../zk/presets.syl") as p',
+            '@import("../render/hdr.syl") as hdr']
     for item in items:
         name = item['name']
         example = subprocess.check_output([cli, name, '--example'], text=True)
-        (work / f'demo/{name}.zag').write_text(example)
-        code.append(f'@import("{name}.zag") as e_{name}')
+        (work / f'demo/{name}.syl').write_text(example)
+        code.append(f'@import("{name}.syl") as e_{name}')
         if 'controls' in item:
             assert item['controls']['radius']['default'] > 0
             custom = subprocess.check_output([cli, name, '--example', '--advanced'], text=True)
-            (work / f'demo/advanced_{name}.zag').write_text(custom)
-            code.append(f'@import("advanced_{name}.zag") as advanced_{name}')
-    code.append('@import("../zk/terrain.zag") as terrain')
+            (work / f'demo/advanced_{name}.syl').write_text(custom)
+            code.append(f'@import("advanced_{name}.syl") as advanced_{name}')
+    code.append('@import("../zk/terrain.syl") as terrain')
     code.append('fn main() i32 {')
     for i, item in enumerate(items):
         name = item['name']
@@ -100,7 +100,7 @@ with TemporaryDirectory() as tmp:
     return 0;
 }
 """)
-    (work / 'demo/check.zag').write_text(chr(10).join(code))
-    subprocess.run([ZNC, 'demo/check.zag', '--no-zagd', '-o', 'check'], cwd=work, check=True)
+    (work / 'demo/check.syl').write_text(chr(10).join(code))
+    subprocess.run([ZNC, 'demo/check.syl', '--no-zagd', '-o', 'check'], cwd=work, check=True)
     subprocess.run([work / 'check'], cwd=work, check=True)
     print(f'PASS {len(items)} generated examples and native material checks')

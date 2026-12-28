@@ -1,0 +1,1030 @@
+// ui/stack.syl — the W7 layout primitive: flex-style stacks on spacing tokens.
+//
+// Proof of feasibility for docs/w7/API.md. Isolated: nothing in the app uses it
+// yet. Pure Sylor, edition 2027, no recursion, no per-frame allocation.
+//
+// MODEL (Clay-style immediate declaration, deferred layout)
+// ---------------------------------------------------------
+// Each frame the app *declares* a tree by calling open/close functions in
+// order; nothing is positioned while it declares. `layout()` then runs two
+// linear passes over the node arena and every node has an exact frame:
+//
+//   declare   vstack(st, Space.sp4, Space.sp6);        // gap, padding
+//                 leaf(st, 120.0, 20.0);              // component intrinsic size
+//                 hstack(st, Space.sp2, Space.none); align(st, Align.center);
+//                     ...
+//                 close(st); fill_w(st);
+//             close(st);
+//   layout    layout(st);                             // measure + arrange
+//   read      frame(st, id) -> Frame                  // draw / hit-test with it
+//
+// Nodes are appended in pre-order, so a parent's index is always lower than
+// its children's. That gives both passes without recursion:
+//   measure  (hug sizes)  : walk indices high -> low; children are done first.
+//   arrange  (frames)     : walk indices low -> high; the parent's frame is set.
+//
+// Spacing (gap, padding) is typed as `Space` tokens. CAUTION, znc today:
+// enum types are enforced on `let` bindings and struct-literal fields (E0203),
+// but NOT on call arguments — `vstack(st, 5, ...)` compiles and silently
+// means variant #5 (sp5, 20 pt); `vstack(st, 12.0, ...)` means Space.none;
+// a struct argument accepts an int. Until znc
+// checks arguments, tools/kintsura_lint is the guard: every Space/Dim/Align/
+// Justify argument in app code must be a `Space.x`-style token. Sizes come
+// from components (intrinsic, measured text) or from `Dim` tokens.
+//
+// MODIFIERS apply to the node most recently opened, added or closed (SwiftUI's
+// trailing modifiers): `fill_w`, `fill_h`, `fixed`, `align`, `justify`,
+// `pad_xy`. No options struct: znc ignores struct field defaults in literals
+// (unset fields read 0 or garbage), so a `Stk{ .gap = ... }` API is unsafe.
+//
+// Every Node field is 8 bytes (i64/f64), so the `*Node` arena has no stride
+// surprises under the backend's 8-byte word rule (see core/alloc.syl).
+
+@import("std:rt")
+@import("../core/alloc.syl") as al
+
+// ── tokens ─────────────────────────────────────────────────────────────────
+
+// The spacing scale: 4 pt steps, named by multiple (sp3 = 12 pt). The only
+// values gap / padding accept.
+pub enum Space { none, sp1, sp2, sp3, sp4, sp5, sp6, sp8, sp10, sp12, sp16 }
+
+pub fn space_pt(s: Space) f64 {
+    switch (s) {
+        .none => { return 0.0; }
+        .sp1 => { return 4.0; }
+        .sp2 => { return 8.0; }
+        .sp3 => { return 12.0; }
+        .sp4 => { return 16.0; }
+        .sp5 => { return 20.0; }
+        .sp6 => { return 24.0; }
+        .sp8 => { return 32.0; }
+        .sp10 => { return 40.0; }
+        .sp12 => { return 48.0; }
+        .sp16 => { return 64.0; }
+    }
+    return 0.0;
+}
+
+// Fixed sizes an app may name (icons, controls, art). `auto` = not fixed.
+pub enum Dim { auto, d16, d20, d24, d28, d32, d36, d40, d44, d48, d56, d64, d88, d120, d240, d320 }
+
+pub fn dim_pt(d: Dim) f64 {
+    switch (d) {
+        .auto => { return 0.0; }
+        .d16 => { return 16.0; }
+        .d20 => { return 20.0; }
+        .d24 => { return 24.0; }
+        .d28 => { return 28.0; }
+        .d32 => { return 32.0; }
+        .d36 => { return 36.0; }
+        .d40 => { return 40.0; }
+        .d44 => { return 44.0; }
+        .d48 => { return 48.0; }
+        .d56 => { return 56.0; }
+        .d64 => { return 64.0; }
+        .d88 => { return 88.0; }
+        .d120 => { return 120.0; }
+        .d240 => { return 240.0; }
+        .d320 => { return 320.0; }
+    }
+    return 0.0;
+}
+
+// Sizing per axis: hug (default: as big as the content), fill (`fill_w`,
+// `fill_h`: take the free space, shared by weight), fixed (`fixed`: a Dim).
+// Cross-axis placement of children. `stretch` (the default) is CSS's.
+pub enum Align { stretch, start, center, end }
+
+// Main-axis distribution when no child fills.
+pub enum Justify { start, center, end, between }
+
+// ── node arena ─────────────────────────────────────────────────────────────
+
+fn AX_V() i64 { return 0; }
+fn AX_H() i64 { return 1; }
+fn AX_Z() i64 { return 2; }
+fn AX_LEAF() i64 { return 3; }
+fn AX_G() i64 { return 4; }      // grid: children in rows of `cols` equal columns
+
+fn SZ_HUG() i64 { return 0; }
+fn SZ_FILL() i64 { return 1; }
+fn SZ_FIXED() i64 { return 2; }
+
+pub struct Node {
+    parent: i64,
+    first: i64,
+    last: i64,
+    next: i64,
+    kids: i64,
+    axis: i64,
+    align: i64,
+    justify: i64,
+    wmode: i64,
+    hmode: i64,
+    gap: f64,
+    pt: f64,
+    pr: f64,
+    pb: f64,
+    pl: f64,
+    fw: f64,      // fixed / intrinsic width
+    fh: f64,      // fixed / intrinsic height
+    weight: f64,  // fill weight
+    mw: f64,      // measured (hug) width, padding included
+    mh: f64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    over: f64,    // main-axis overflow found by arrange (pt), 0 = fits
+    minw: f64,    // leaf: min-content width (wrapping text: its longest word;
+                  // truncating text: 0); < 0 = not shrinkable (= fw)
+    mnw: f64,     // measured min-content width, padding included
+    scroll: i64,  // 0 none, 1 vertical, 2 horizontal: a scroll viewport
+    soff: f64,    // scroll offset in (pt); after arrange, the offset applied
+    stick: i64,   // 1: scroll pinned to the end (chat transcripts)
+    cext: f64,    // scroll content extent along its axis (out, padding included)
+    ret: i64,     // overlay root: the container to return to on close (-2 = parent)
+    cols: i64,    // grid: columns
+    maxw: f64,    // max width (pt), 0 = none: clamps the width it would get and
+                  // centres it in the space it was offered (CSS max-width + mx-auto)
+    selfal: i64,  // own cross-axis align in a stretching parent (CSS align-self):
+                  // 0 = the parent's, else 1 start 2 center 3 end (hug, placed)
+}
+
+pub struct Frame {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+@resource
+pub struct Stack {
+    nodes: @owned(_zag_free) *Node,
+    cap: i32,
+    count: i32,
+    open: i32,        // innermost open container, -1 at top level
+    depth: i32,
+    overflowed: i32,  // nodes that could not fit their content (audit)
+    lost: i32,        // declarations dropped because the arena was full
+    last: i32,        // target of the next modifier
+    root_w: f64,
+    root_h: f64,
+}
+
+pub fn stack_new(cap: i32) Stack {
+    let c: i32 = cap;
+    if (c < 1) { c = 1; }
+    return Stack{
+        .nodes = _zag_malloc(al.round8(c * @sizeOf[Node]())) as *Node,
+        .cap = c,
+        .count = 0,
+        .open = 0 - 1,
+        .depth = 0,
+        .overflowed = 0,
+        .lost = 0,
+        .last = 0 - 1,
+        .root_w = 0.0,
+        .root_h = 0.0,
+    };
+}
+
+pub fn stack_free(st: @consumes *Stack) void {
+    _zag_free(st.*.nodes as *i8);
+}
+
+// Start a frame's declaration inside a `w` x `h` viewport (the safe area).
+pub fn begin(st: @borrows_mut *Stack, w: f64, h: f64) void {
+    st.*.count = 0;
+    st.*.open = 0 - 1;
+    st.*.depth = 0;
+    st.*.overflowed = 0;
+    st.*.lost = 0;
+    st.*.last = 0 - 1;
+    st.*.root_w = w;
+    st.*.root_h = h;
+}
+
+fn blank() Node {
+    return Node{
+        .parent = 0 - 1, .first = 0 - 1, .last = 0 - 1, .next = 0 - 1, .kids = 0,
+        .axis = AX_LEAF(), .align = 0, .justify = 0, .wmode = SZ_HUG(), .hmode = SZ_HUG(),
+        .gap = 0.0, .pt = 0.0, .pr = 0.0, .pb = 0.0, .pl = 0.0,
+        .fw = 0.0, .fh = 0.0, .weight = 1.0, .mw = 0.0, .mh = 0.0,
+        .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0, .over = 0.0,
+        .minw = 0.0 - 1.0, .mnw = 0.0, .scroll = 0, .soff = 0.0, .stick = 0, .cext = 0.0,
+        .ret = 0 - 2, .cols = 1, .maxw = 0.0, .selfal = 0,
+    };
+}
+
+fn align_code(a: Align) i64 {
+    switch (a) {
+        .stretch => { return 0; }
+        .start => { return 1; }
+        .center => { return 2; }
+        .end => { return 3; }
+    }
+    return 0;
+}
+
+fn justify_code(j: Justify) i64 {
+    switch (j) {
+        .start => { return 0; }
+        .center => { return 1; }
+        .end => { return 2; }
+        .between => { return 3; }
+    }
+    return 0;
+}
+
+// Append a node under the open container; returns its id (or -1 when full).
+fn push(st: @borrows_mut *Stack, n: Node) i32 {
+    if (st.*.count >= st.*.cap) {
+        st.*.lost = st.*.lost + 1;
+        return 0 - 1;
+    }
+    let id: i32 = st.*.count;
+    let nn: Node = n;
+    nn.parent = st.*.open as i64;
+    st.*.nodes[id] = nn;
+    st.*.count = id + 1;
+    st.*.last = id;
+    let p: i32 = st.*.open;
+    if (p >= 0) {
+        let pn: Node = st.*.nodes[p];
+        if (pn.first < 0) { pn.first = id as i64; }
+        if (pn.last >= 0) {
+            let prev: i32 = pn.last as i32;
+            let pv: Node = st.*.nodes[prev];
+            pv.next = id as i64;
+            st.*.nodes[prev] = pv;
+        }
+        pn.last = id as i64;
+        pn.kids = pn.kids + 1;
+        st.*.nodes[p] = pn;
+    }
+    return id;
+}
+
+fn open_stack(st: @borrows_mut *Stack, axis: i64, gap: Space, pad: Space) i32 {
+    let n: Node = blank();
+    n.axis = axis;
+    n.gap = space_pt(gap);
+    let pa: f64 = space_pt(pad);
+    n.pt = pa;
+    n.pb = pa;
+    n.pl = pa;
+    n.pr = pa;
+    let id: i32 = push(st, n);
+    if (id >= 0) {
+        st.*.open = id;
+        st.*.depth = st.*.depth + 1;
+    }
+    return id;
+}
+
+// Column: children top to bottom, `gap` between them, `pad` inside the edge.
+pub fn vstack(st: @borrows_mut *Stack, gap: Space, pad: Space) i32 { return open_stack(st, AX_V(), gap, pad); }
+// Row: children left to right.
+pub fn hstack(st: @borrows_mut *Stack, gap: Space, pad: Space) i32 { return open_stack(st, AX_H(), gap, pad); }
+// Layers: children on top of each other, placed by align (x) and justify (y).
+pub fn zstack(st: @borrows_mut *Stack, pad: Space) i32 { return open_stack(st, AX_Z(), Space.none, pad); }
+
+// Close the innermost open stack. The closed stack becomes the modifier target.
+pub fn close(st: @borrows_mut *Stack) void {
+    let p: i32 = st.*.open;
+    if (p < 0) { return; }
+    let n: Node = st.*.nodes[p];
+    st.*.open = n.parent as i32;
+    if (n.ret >= 0 - 1) { st.*.open = n.ret as i32; }
+    st.*.depth = st.*.depth - 1;
+    st.*.last = p;
+}
+
+// Overlay roots (zk's tab bar, sheets, menus): `detach` makes the next open
+// a top-level node and returns the container that was open; `set_ret` makes
+// closing that node return there instead of to its (absent) parent.
+pub fn detach(st: @borrows_mut *Stack) i32 {
+    let o: i32 = st.*.open;
+    st.*.open = 0 - 1;
+    return o;
+}
+
+pub fn set_ret(st: @borrows_mut *Stack, id: i32, back: i32) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    n.ret = back as i64;
+    st.*.nodes[id] = n;
+}
+
+// A grid: children fill rows of `cols` equal columns, `gap` between columns
+// and rows, `pad` inside. Children stretch to their cell (cards line up).
+pub fn grid_pt(st: @borrows_mut *Stack, cols: i32, gap: f64, pad: f64) i32 {
+    let n: Node = blank();
+    n.axis = AX_G();
+    n.cols = cols as i64;
+    if (n.cols < 1) { n.cols = 1; }
+    n.gap = gap;
+    n.pt = pad;
+    n.pb = pad;
+    n.pl = pad;
+    n.pr = pad;
+    let id: i32 = push(st, n);
+    if (id >= 0) {
+        st.*.open = id;
+        st.*.depth = st.*.depth + 1;
+    }
+    return id;
+}
+
+// Extra bottom padding (zk: room under a floating tab bar).
+pub fn add_pad_b(st: @borrows_mut *Stack, id: i32, v: f64) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    n.pb = n.pb + v;
+    st.*.nodes[id] = n;
+}
+
+// Move node `id` and its whole subtree by (dx, dy) after layout (overlays:
+// a menu to its anchor, a sheet sliding in).
+pub fn translate(st: @borrows_mut *Stack, id: i32, dx: f64, dy: f64) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let e: i32 = subtree_end(st, id);
+    let i: i32 = id;
+    while (i <= e) {
+        let n: Node = st.*.nodes[i];
+        n.x = n.x + dx;
+        n.y = n.y + dy;
+        st.*.nodes[i] = n;
+        i = i + 1;
+    }
+}
+
+// A leaf with an intrinsic size (what a component measured: text width, the
+// control's standard height). Components call this; app code calls components.
+pub fn leaf(st: @borrows_mut *Stack, w: f64, h: f64) i32 {
+    let n: Node = blank();
+    n.fw = w;
+    n.fh = h;
+    return push(st, n);
+}
+
+// A leaf that takes all free space along its parent's main axis (and its
+// cross axis too, as CSS `flex: 1` with stretch). SwiftUI's Spacer().
+pub fn spacer(st: @borrows_mut *Stack) i32 {
+    let n: Node = blank();
+    n.wmode = SZ_FILL();
+    n.hmode = SZ_FILL();
+    return push(st, n);
+}
+
+// ── modifiers: act on the node just opened, added or closed ───────────────
+
+fn target(st: @borrows *Stack) i32 {
+    let t: i32 = st.*.last;
+    if (t < 0 || t >= st.*.count) { return 0 - 1; }
+    return t;
+}
+
+// Take the free width (in a row: share the row's free space; in a column:
+// span the column).
+pub fn fill_w(st: @borrows_mut *Stack) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.wmode = SZ_FILL();
+    st.*.nodes[t] = n;
+}
+
+pub fn fill_h(st: @borrows_mut *Stack) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.hmode = SZ_FILL();
+    st.*.nodes[t] = n;
+}
+
+pub fn fill(st: @borrows_mut *Stack) void {
+    fill_w(st);
+    fill_h(st);
+}
+
+// A fixed size from the Dim scale; `Dim.auto` leaves that axis as it was.
+pub fn fixed(st: @borrows_mut *Stack, w: Dim, h: Dim) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    if (w != Dim.auto) { n.wmode = SZ_FIXED(); n.fw = dim_pt(w); }
+    if (h != Dim.auto) { n.hmode = SZ_FIXED(); n.fh = dim_pt(h); }
+    st.*.nodes[t] = n;
+}
+
+// Cross-axis placement of a stack's children (zstack: horizontal).
+pub fn align(st: @borrows_mut *Stack, a: Align) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.align = align_code(a);
+    st.*.nodes[t] = n;
+}
+
+// Main-axis distribution of a stack's children (zstack: vertical).
+pub fn justify(st: @borrows_mut *Stack, j: Justify) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.justify = justify_code(j);
+    st.*.nodes[t] = n;
+}
+
+// Different horizontal and vertical padding (replaces the stack's `pad`).
+pub fn pad_xy(st: @borrows_mut *Stack, x: Space, y: Space) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.pl = space_pt(x);
+    n.pr = space_pt(x);
+    n.pt = space_pt(y);
+    n.pb = space_pt(y);
+    st.*.nodes[t] = n;
+}
+
+// ── layout ─────────────────────────────────────────────────────────────────
+
+
+// Layout runs per axis (as Clay does): widths first (measure, arrange), then
+// heights. Between the two a component whose height depends on its width
+// (wrapping text) is told its final width and sets its height
+// (`set_leaf_h`). `layout()` runs both passes back to back.
+//
+// SHRINK. Hug sizes are max-content (text on one line). When a row's
+// children do not fit, children that can shrink (min-content < hug: wrapping
+// or truncating text, and stacks holding it) give up width in proportion to
+// how much they can, down to their min-content; only what is left is
+// overflow. In a column (and a layer stack) a child hugging wider than the
+// column is clamped to it, down to its min-content (CSS fit-content).
+//
+// SCROLL. A scroll viewport contributes nothing along its scroll axis to its
+// parent's hug size (its content scrolls), lays its children out at their hug
+// size along that axis (never overflow), offsets them by `soff`, and records
+// the content extent in `cext` (zk clamps, flings and draws the indicator).
+
+fn along_axis(axis: i64, hx: bool) bool {
+    return (hx && axis == AX_H()) || (!hx && axis == AX_V());
+}
+
+fn scrolls(n: Node, hx: bool) bool {
+    return (hx && n.scroll == 2) || (!hx && n.scroll == 1);
+}
+
+// Hug sizes along one axis (x when `hx`), indices high -> low.
+fn measure_axis(st: @borrows_mut *Stack, hx: bool) void {
+    let i: i32 = st.*.count - 1;
+    while (i >= 0) {
+        let n: Node = st.*.nodes[i];
+        let mode: i64 = n.hmode;
+        let fsz: f64 = n.fh;
+        if (hx) { mode = n.wmode; fsz = n.fw; n.over = 0.0; }
+        let sz: f64 = fsz;
+        let mn: f64 = fsz;
+        if (n.axis == AX_LEAF()) {
+            if (hx && n.minw >= 0.0 && n.minw < fsz) { mn = n.minw; }
+        } else {
+            let along: bool = along_axis(n.axis, hx);
+            let sum: f64 = 0.0;
+            let msum: f64 = 0.0;
+            let mx: f64 = 0.0;
+            let mmx: f64 = 0.0;
+            let seen: i32 = 0;
+            let k: i32 = n.first as i32;
+            while (k >= 0) {
+                let c: Node = st.*.nodes[k];
+                let cs: f64 = c.mh;
+                let cm: f64 = c.mh;
+                if (hx) { cs = c.mw; cm = c.mnw; }
+                if (along) {
+                    sum = sum + cs;
+                    msum = msum + cm;
+                    if (seen > 0) { sum = sum + n.gap; msum = msum + n.gap; }
+                } else {
+                    if (cs > mx) { mx = cs; }
+                    if (cm > mmx) { mmx = cm; }
+                }
+                seen = seen + 1;
+                k = c.next as i32;
+            }
+            let content: f64 = mx;
+            let cmin: f64 = mmx;
+            if (along) { content = sum; cmin = msum; }
+            if (n.axis == AX_G()) {
+                let gc: Node = grid_hug(st, n, hx);
+                content = gc.mw;
+                cmin = gc.mnw;
+            }
+            if (scrolls(n, hx)) { content = 0.0; cmin = 0.0; }
+            let pads: f64 = n.pt + n.pb;
+            if (hx) { pads = n.pl + n.pr; }
+            sz = content + pads;
+            mn = cmin + pads;
+            if (mode == SZ_FIXED()) { sz = fsz; }
+        }
+        if (mode == SZ_FIXED()) { mn = sz; }
+        // A fill leaf hugs its intrinsic size (flex-basis: content) and may
+        // shrink to nothing.
+        if (n.axis == AX_LEAF() && mode == SZ_FILL()) { mn = 0.0; }
+        if (hx && n.maxw > 0.0) {
+            if (sz > n.maxw) { sz = n.maxw; }
+            if (mn > n.maxw) { mn = n.maxw; }
+        }
+        if (mn > sz) { mn = sz; }
+        if (hx) { n.mw = sz; n.mnw = mn; } else { n.mh = sz; }
+        st.*.nodes[i] = n;
+        i = i - 1;
+    }
+}
+
+// A grid's content hug along one axis (returned in mw, min in mnw): x is
+// cols x the widest child (+ gaps); y is the sum of each row's tallest.
+fn grid_hug(st: @borrows *Stack, n: Node, hx: bool) Node {
+    let r: Node = blank();
+    let cols: i64 = n.cols;
+    let widest: f64 = 0.0;
+    let wmin: f64 = 0.0;
+    let rows_h: f64 = 0.0;
+    let row_max: f64 = 0.0;
+    let col: i64 = 0;
+    let nrows: i64 = 0;
+    let k: i32 = n.first as i32;
+    while (k >= 0) {
+        let c: Node = st.*.nodes[k];
+        if (c.mw > widest) { widest = c.mw; }
+        if (c.mnw > wmin) { wmin = c.mnw; }
+        if (c.mh > row_max) { row_max = c.mh; }
+        col = col + 1;
+        if (col == cols) {
+            rows_h = rows_h + row_max;
+            nrows = nrows + 1;
+            row_max = 0.0;
+            col = 0;
+        }
+        k = c.next as i32;
+    }
+    if (col > 0) { rows_h = rows_h + row_max; nrows = nrows + 1; }
+    let gaps_x: f64 = n.gap * ((cols - 1) as f64);
+    if (hx) {
+        r.mw = widest * (cols as f64) + gaps_x;
+        r.mnw = wmin * (cols as f64) + gaps_x;
+    } else {
+        let gy: f64 = 0.0;
+        if (nrows > 1) { gy = n.gap * ((nrows - 1) as f64); }
+        r.mw = rows_h + gy;
+        r.mnw = r.mw;
+    }
+    return r;
+}
+
+// Size of child `c` on the cross axis (x when `hx`) of a parent whose content
+// cross extent is `avail`.
+fn cross_size(c: Node, hx: bool, avail: f64, align: i64) f64 {
+    let mode: i64 = c.hmode;
+    let hug: f64 = c.mh;
+    if (hx) { mode = c.wmode; hug = c.mw; }
+    if (mode == SZ_FILL()) { return avail; }
+    if (mode == SZ_FIXED()) { return hug; }
+    if (align == 0 && c.axis != AX_LEAF()) { return avail; }   // stretch containers
+    if (hx && hug > avail && c.mnw < hug) { return m_max(c.mnw, avail); }   // fit-content
+    return hug;
+}
+
+fn m_max(a: f64, b: f64) f64 {
+    if (a > b) { return a; }
+    return b;
+}
+
+fn place(free: f64, align: i64) f64 {
+    if (align == 2) { return free * 0.5; }
+    if (align == 3) { return free; }
+    return 0.0;
+}
+
+fn set_pos(n: Node, hx: bool, pos: f64, size: f64) Node {
+    let o: Node = n;
+    if (hx) { o.x = pos; o.w = size; } else { o.y = pos; o.h = size; }
+    return o;
+}
+
+// Grid cells: equal columns along x; rows as tall as their tallest child.
+fn arrange_grid(st: @borrows_mut *Stack, n: Node, hx: bool, o0: f64, avail: f64) void {
+    let cols: i64 = n.cols;
+    let colw: f64 = (avail - n.gap * ((cols - 1) as f64)) / (cols as f64);
+    if (colw < 0.0) { colw = 0.0; }
+    let k: i32 = n.first as i32;
+    let col: i64 = 0;
+    let y: f64 = o0;
+    while (k >= 0) {
+        // This row's height: its tallest child.
+        let row_h: f64 = 0.0;
+        let j: i32 = k;
+        let cnt: i64 = 0;
+        while (j >= 0 && cnt < cols) {
+            let cj: Node = st.*.nodes[j];
+            if (cj.mh > row_h) { row_h = cj.mh; }
+            cnt = cnt + 1;
+            j = cj.next as i32;
+        }
+        col = 0;
+        while (k >= 0 && col < cols) {
+            let c: Node = st.*.nodes[k];
+            if (hx) {
+                let w: f64 = colw;
+                if (c.wmode == SZ_FIXED() || (c.axis == AX_LEAF() && c.wmode != SZ_FILL())) { w = m_min(c.mw, colw); }
+                st.*.nodes[k] = set_pos(c, true, o0 + (colw + n.gap) * (col as f64), w);
+            } else {
+                let h: f64 = row_h;
+                if (c.hmode == SZ_FIXED() || (c.axis == AX_LEAF() && c.hmode != SZ_FILL())) { h = c.mh; }
+                st.*.nodes[k] = set_pos(c, false, y, h);
+            }
+            col = col + 1;
+            k = c.next as i32;
+        }
+        y = y + row_h + n.gap;
+    }
+}
+
+fn m_min(a: f64, b: f64) f64 {
+    if (a < b) { return a; }
+    return b;
+}
+
+// Frames along one axis, indices low -> high: every container hands its
+// children their position and size on that axis.
+fn arrange_axis(st: @borrows_mut *Stack, hx: bool) void {
+    // Top-level nodes sit at the viewport origin: hug, or the viewport if fill.
+    let t: i32 = 0;
+    while (t < st.*.count) {
+        let r: Node = st.*.nodes[t];
+        if (r.parent < 0) {
+            if (hx) {
+                r.x = 0.0;
+                r.w = r.mw;
+                if (r.wmode == SZ_FILL()) { r.w = st.*.root_w; }
+                if (r.maxw > 0.0 && r.w > r.maxw) {
+                    r.x = (st.*.root_w - r.maxw) * 0.5;
+                    r.w = r.maxw;
+                }
+            } else {
+                r.y = 0.0;
+                r.h = r.mh;
+                if (r.hmode == SZ_FILL()) { r.h = st.*.root_h; }
+            }
+            st.*.nodes[t] = r;
+        }
+        t = t + 1;
+    }
+
+    let i: i32 = 0;
+    while (i < st.*.count) {
+        let n: Node = st.*.nodes[i];
+        if (n.axis != AX_LEAF() && n.kids > 0) {
+            let o0: f64 = n.y + n.pt;
+            let avail: f64 = n.h - n.pt - n.pb;
+            let pads: f64 = n.pt + n.pb;
+            let extent: f64 = n.h;
+            if (hx) {
+                o0 = n.x + n.pl;
+                avail = n.w - n.pl - n.pr;
+                pads = n.pl + n.pr;
+                extent = n.w;
+            }
+            if (n.axis == AX_G()) {
+                arrange_grid(st, n, hx, o0, avail);
+            } else if (n.axis == AX_Z()) {
+                let k: i32 = n.first as i32;
+                while (k >= 0) {
+                    let c: Node = st.*.nodes[k];
+                    let mode: i64 = c.hmode;
+                    let sz: f64 = c.mh;
+                    if (hx) { mode = c.wmode; sz = c.mw; }
+                    if (mode == SZ_FILL() || (n.align == 0 && mode != SZ_FIXED())) {
+                        sz = avail;
+                    } else if (hx && sz > avail && c.mnw < sz) {
+                        sz = m_max(c.mnw, avail);
+                    }
+                    // justify start/center/end/between -> place codes 1/2/3/1
+                    let code: i64 = n.justify + 1;
+                    if (code == 4) { code = 1; }
+                    if (hx) { code = n.align; }
+                    if (hx && c.maxw > 0.0 && sz > c.maxw - 0.01) {
+                        sz = m_min(sz, c.maxw);
+                        code = 2;
+                    }
+                    st.*.nodes[k] = set_pos(c, hx, o0 + place(avail - sz, code), sz);
+                    k = c.next as i32;
+                }
+            } else if (!along_axis(n.axis, hx)) {
+                let k: i32 = n.first as i32;
+                while (k >= 0) {
+                    let c: Node = st.*.nodes[k];
+                    let al: i64 = n.align;
+                    if (al == 0 && c.selfal > 0) { al = c.selfal; }
+                    let cs: f64 = cross_size(c, hx, avail, al);
+                    if (hx && c.maxw > 0.0 && cs > c.maxw - 0.01) {
+                        cs = m_min(cs, c.maxw);
+                        al = 2;   // a capped child centres (mx-auto)
+                    }
+                    st.*.nodes[k] = set_pos(c, hx, o0 + place(avail - cs, al), cs);
+                    k = c.next as i32;
+                }
+            } else {
+                let sc: bool = scrolls(n, hx);
+                // Free space after every child's hug size and the gaps.
+                let used: f64 = n.gap * ((n.kids - 1) as f64);
+                let weights: f64 = 0.0;
+                let shrinkable: f64 = 0.0;
+                let k: i32 = n.first as i32;
+                while (k >= 0) {
+                    let c: Node = st.*.nodes[k];
+                    let mode: i64 = c.hmode;
+                    let hug: f64 = c.mh;
+                    if (hx) { mode = c.wmode; hug = c.mw; }
+                    if (mode == SZ_FILL()) { weights = weights + c.weight; }
+                    if (hx && mode != SZ_FIXED()) { shrinkable = shrinkable + (c.mw - c.mnw); }
+                    used = used + hug;
+                    k = c.next as i32;
+                }
+                let free: f64 = avail - used;
+                let shrink: f64 = 0.0;     // fraction of each child's shrinkable width given up
+                if (free < 0.0 && !sc && hx && shrinkable > 0.0) {
+                    shrink = (0.0 - free) / shrinkable;
+                    if (shrink > 1.0) { shrink = 1.0; }
+                    free = free + shrinkable * shrink;
+                }
+                if (free < 0.0 - 0.01 && !sc) {
+                    n.over = 0.0 - free;
+                    st.*.overflowed = st.*.overflowed + 1;
+                }
+                let off: f64 = 0.0;
+                if (sc) {
+                    let cext: f64 = used + pads;
+                    let maxo: f64 = cext - extent;
+                    if (maxo < 0.0) { maxo = 0.0; }
+                    off = n.soff;
+                    if (n.stick != 0) { off = maxo; }
+                    n.soff = off;
+                    n.cext = cext;
+                    if (free < 0.0) { free = 0.0; }
+                }
+                st.*.nodes[i] = n;
+                let lead: f64 = 0.0;
+                let between: f64 = 0.0;
+                if (weights <= 0.0 && free > 0.0) {
+                    if (n.justify == 1) { lead = free * 0.5; }
+                    if (n.justify == 2) { lead = free; }
+                    if (n.justify == 3 && n.kids > 1) { between = free / ((n.kids - 1) as f64); }
+                }
+                let pos: f64 = lead - off;
+                k = n.first as i32;
+                while (k >= 0) {
+                    let c: Node = st.*.nodes[k];
+                    let mode: i64 = c.hmode;
+                    let main: f64 = c.mh;
+                    if (hx) {
+                        mode = c.wmode;
+                        main = c.mw;
+                        if (mode != SZ_FIXED()) { main = main - (c.mw - c.mnw) * shrink; }
+                    }
+                    if (mode == SZ_FILL() && weights > 0.0 && free > 0.0) {
+                        main = main + free * c.weight / weights;
+                    }
+                    if (hx && c.maxw > 0.0 && main > c.maxw) { main = c.maxw; }
+                    st.*.nodes[k] = set_pos(c, hx, o0 + pos, main);
+                    pos = pos + main + n.gap + between;
+                    k = c.next as i32;
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+// Widths only (measure + arrange along x). Call `layout_h` after it.
+pub fn layout_w(st: @borrows_mut *Stack) void {
+    st.*.overflowed = 0;
+    measure_axis(st, true);
+    arrange_axis(st, true);
+}
+
+// Heights (measure + arrange along y), after `layout_w` and any `set_leaf_h`.
+// Returns the number of audit problems (overflowing stacks + dropped nodes +
+// unclosed stacks).
+pub fn layout_h(st: @borrows_mut *Stack) i32 {
+    measure_axis(st, false);
+    arrange_axis(st, false);
+    let bad: i32 = st.*.overflowed + st.*.lost;
+    if (st.*.depth != 0) { bad = bad + 1; }
+    return bad;
+}
+
+// Measure and arrange everything declared since `begin` (both axes). Returns
+// the number of audit problems.
+pub fn layout(st: @borrows_mut *Stack) i32 {
+    layout_w(st);
+    return layout_h(st);
+}
+
+// A leaf's intrinsic height, set between `layout_w` and `layout_h` (wrapped
+// text: lines x line height at its final width).
+pub fn set_leaf_h(st: @borrows_mut *Stack, id: i32, h: f64) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    if (n.hmode != SZ_FIXED()) { n.fh = h; }
+    st.*.nodes[id] = n;
+}
+
+// A leaf's min-content width (see SHRINK): what it can shrink to in a row.
+pub fn set_min_w(st: @borrows_mut *Stack, id: i32, w: f64) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    n.minw = w;
+    st.*.nodes[id] = n;
+}
+
+// Make the open container `id` a scroll viewport: axis 1 vertical, 2
+// horizontal; `off` is the offset to apply (pt), `stick` pins it to the end.
+pub fn set_scroll(st: @borrows_mut *Stack, id: i32, axis: i64, off: f64, stick: bool) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    n.scroll = axis;
+    n.soff = off;
+    n.stick = 0;
+    if (stick) { n.stick = 1; }
+    st.*.nodes[id] = n;
+}
+
+// After layout: the offset applied (stick resolved) and the content extent.
+pub fn scroll_off(st: @borrows *Stack, id: i32) f64 {
+    if (id < 0 || id >= st.*.count) { return 0.0; }
+    let n: Node = st.*.nodes[id];
+    return n.soff;
+}
+
+pub fn scroll_ext(st: @borrows *Stack, id: i32) f64 {
+    if (id < 0 || id >= st.*.count) { return 0.0; }
+    let n: Node = st.*.nodes[id];
+    return n.cext;
+}
+
+// The last node of `id`'s subtree (pre-order: the subtree is id..end).
+pub fn subtree_end(st: @borrows *Stack, id: i32) i32 {
+    if (id < 0 || id >= st.*.count) { return id; }
+    let e: i32 = id;
+    let n: Node = st.*.nodes[e];
+    while (n.last >= 0) {
+        e = n.last as i32;
+        n = st.*.nodes[e];
+    }
+    return e;
+}
+
+pub fn frame(st: @borrows *Stack, id: i32) Frame {
+    if (id < 0 || id >= st.*.count) { return Frame{ .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0 }; }
+    let n: Node = st.*.nodes[id];
+    return Frame{ .x = n.x, .y = n.y, .w = n.w, .h = n.h };
+}
+
+// Main-axis overflow of stack `id` in points (0 = its children fit).
+pub fn overflow(st: @borrows *Stack, id: i32) f64 {
+    if (id < 0 || id >= st.*.count) { return 0.0; }
+    let n: Node = st.*.nodes[id];
+    return n.over;
+}
+
+pub fn count(st: @borrows *Stack) i32 { return st.*.count; }
+
+// ── point-level entry points (for zk.syl) ──────────────────────────────────
+//
+// zk.syl owns the public token enums (an app imports only zk), so it maps its
+// tokens to points and calls these. App code never sees them: the lint rejects
+// raw numbers in app files, and these take numbers.
+
+pub fn open_pt(st: @borrows_mut *Stack, axis: i32, gap: f64, pad: f64) i32 {
+    let n: Node = blank();
+    n.axis = AX_V();
+    if (axis == 1) { n.axis = AX_H(); }
+    if (axis == 2) { n.axis = AX_Z(); }
+    n.gap = gap;
+    n.pt = pad;
+    n.pb = pad;
+    n.pl = pad;
+    n.pr = pad;
+    let id: i32 = push(st, n);
+    if (id >= 0) {
+        st.*.open = id;
+        st.*.depth = st.*.depth + 1;
+    }
+    return id;
+}
+
+// Fixed size in points; 0 leaves that axis as it was.
+pub fn fixed_pt(st: @borrows_mut *Stack, w: f64, h: f64) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    if (w > 0.0) { n.wmode = SZ_FIXED(); n.fw = w; }
+    if (h > 0.0) { n.hmode = SZ_FIXED(); n.fh = h; }
+    st.*.nodes[t] = n;
+}
+
+// align / justify by code: align 0 stretch 1 start 2 center 3 end;
+// justify 0 start 1 center 2 end 3 between.
+pub fn align_i(st: @borrows_mut *Stack, code: i32) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.align = code as i64;
+    st.*.nodes[t] = n;
+}
+
+pub fn justify_i(st: @borrows_mut *Stack, code: i32) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.justify = code as i64;
+    st.*.nodes[t] = n;
+}
+
+pub fn pad_pt(st: @borrows_mut *Stack, x: f64, y: f64) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    let n: Node = st.*.nodes[t];
+    n.pl = x;
+    n.pr = x;
+    n.pt = y;
+    n.pb = y;
+    st.*.nodes[t] = n;
+}
+
+// Snap every frame edge to the device-pixel grid (`scale` px per pt), so no
+// hairline lands on a fractional pixel (AUDIT K4). Edges round, not sizes, so
+// adjacent frames stay adjacent.
+pub fn snap(st: @borrows_mut *Stack, scale: f64) void {
+    let i: i32 = 0;
+    while (i < st.*.count) {
+        let n: Node = st.*.nodes[i];
+        let x0: f64 = rnd(n.x * scale) / scale;
+        let y0: f64 = rnd(n.y * scale) / scale;
+        let x1: f64 = rnd((n.x + n.w) * scale) / scale;
+        let y1: f64 = rnd((n.y + n.h) * scale) / scale;
+        n.x = x0;
+        n.y = y0;
+        n.w = x1 - x0;
+        n.h = y1 - y0;
+        st.*.nodes[i] = n;
+        i = i + 1;
+    }
+}
+
+fn rnd(v: f64) f64 {
+    let t: i64 = (v + 0.5) as i64;
+    let f: f64 = t as f64;
+    if (f > v + 0.5) { f = f - 1.0; }   // truncation toward zero for negatives
+    return f;
+}
+
+// A max width in points for the modifier target (0 clears it).
+pub fn max_w_pt(st: @borrows_mut *Stack, w: f64) void {
+    let t: i32 = target(st);
+    if (t < 0) { return; }
+    set_max_w(st, t, w);
+}
+
+pub fn set_max_w(st: @borrows_mut *Stack, id: i32, w: f64) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    n.maxw = w;
+    st.*.nodes[id] = n;
+}
+
+// Node `id`'s own cross-axis align (0 = follow the parent; 1 start, 2 center,
+// 3 end). Only a stretching parent defers to it; an explicit parent align wins.
+pub fn set_self_align(st: @borrows_mut *Stack, id: i32, code: i32) void {
+    if (id < 0 || id >= st.*.count) { return; }
+    let n: Node = st.*.nodes[id];
+    n.selfal = code as i64;
+    st.*.nodes[id] = n;
+}
+
+// Read access for the draw pass and the audit.
+pub fn node_at(st: @borrows *Stack, id: i32) Node { return st.*.nodes[id]; }
+pub fn open_id(st: @borrows *Stack) i32 { return st.*.open; }
+pub fn depth(st: @borrows *Stack) i32 { return st.*.depth; }
+pub fn lost(st: @borrows *Stack) i32 { return st.*.lost; }
+pub fn last_id(st: @borrows *Stack) i32 { return st.*.last; }
+// Point `last` (the node modifiers act on) at an earlier node.
+pub fn set_last(st: @borrows_mut *Stack, id: i32) void { st.*.last = id; }
+pub fn is_container(n: Node) bool { return n.axis != AX_LEAF(); }
+pub fn is_hrow(n: Node) bool { return n.axis == AX_H(); }
+pub fn is_layers(n: Node) bool { return n.axis == AX_Z(); }
+pub fn is_scroll(n: Node) bool { return n.scroll != 0; }
+pub fn is_grid(n: Node) bool { return n.axis == AX_G(); }

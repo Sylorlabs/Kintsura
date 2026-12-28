@@ -1,6 +1,6 @@
 # Build a material
 
-Start with `tools/materials.py gel --live > demo/my_finish.zag`. Edit the recipe in `scene` and keep `matter.run` in main. The starter handles cleanup on early returns. See [matter.zag](../demo/matter.zag) for a larger rendering example. Run `tools/run_matter.sh` from the repository root to draw three finishes on the same geometry into `out/matter.png`. Python is optional. You can substitute `clear`, `molasses` or `enamel`. Use `tools/materials.py --live --json` for discovery. Compile files in demo/ with `../zag/zag-poc/znc demo/name.zag --no-zagd --analyze-strict -o out/name`.
+Start with `tools/materials.py gel --live > demo/my_finish.syl`. Edit the recipe in `scene` and keep `matter.run` in main. The starter handles cleanup on early returns. See [matter.syl](../demo/matter.syl) for a larger rendering example. Run `tools/run_matter.sh` from the repository root to draw three finishes on the same geometry into `out/matter.png`. Python is optional. You can substitute `clear`, `molasses` or `enamel`. Use `tools/materials.py --live --json` for discovery. Compile files in demo/ with `../zag/zag-poc/znc demo/name.syl --no-zagd --analyze-strict -o out/name`.
 
 | To change | Use |
 |---|---|
@@ -17,7 +17,7 @@ Start with `tools/materials.py gel --live > demo/my_finish.zag`. Edit the recipe
 
 Use `tools/materials.py gel --live` to start a single-field program. Edit the body of `scene(f: @borrows_mut *flow.Field) i32`. Pass `f` directly to flow functions. The enclosing `matter.run(width, height, scene)` releases the field even when the scene returns early. It returns the scene status, or -1 on allocation failure. For a multi-field program put checks in a separate function taking borrowed fields and release all owned fields before returning from main.
 
-For optical tests compare actual shader output over a white backdrop with the output over black at the same thickness. That difference isolates transmission. Use 0 and 5 cells to measure attenuation from the surface. Comparing only two thick samples can miss absorption that already occurred near the surface. For a complete example see [violet ink](../demo/luna_ink.zag).
+For optical tests compare actual shader output over a white backdrop with the output over black at the same thickness. That difference isolates transmission. Use 0 and 5 cells to measure attenuation from the surface. Comparing only two thick samples can miss absorption that already occurred near the surface. For a complete example see [violet ink](../demo/luna_ink.syl).
 
 ## One field per moving surface
 

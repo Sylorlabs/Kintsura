@@ -17,8 +17,8 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      REPOSITORY: Sylorlabs/zagkit
-      TARGET_WORKFLOW: zagkit-v2-analytic-shadow-launcher.yml
+      REPOSITORY: Sylorlabs/kintsura
+      TARGET_WORKFLOW: kintsura-v2-analytic-shadow-launcher.yml
     steps:
       - name: Check out diagnostic branch
         uses: actions/checkout@v6
@@ -26,7 +26,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Launch the native Zag v2 implementation run
+      - name: Launch the native Sylor v2 implementation run
         id: launch
         shell: bash
         run: |
@@ -86,8 +86,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name "zagkit-ci-diagnostics"
-          git config user.email "zagkit-ci-diagnostics@users.noreply.github.com"
+          git config user.name "kintsura-ci-diagnostics"
+          git config user.email "kintsura-ci-diagnostics@users.noreply.github.com"
           git add docs/evidence/analytic-shadow-launcher-latest.md
           if git diff --cached --quiet; then
             echo "Diagnostic evidence is unchanged"

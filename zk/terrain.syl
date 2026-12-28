@@ -1,0 +1,86 @@
+// Stateless swept strokes. Screen-local pixels, positive y down, time in seconds.
+@import("../core/math.syl") as m
+@import("material.syl") as mat
+@import("nature.syl") as nature
+
+pub struct Sand {
+    radius: f64,
+    depth: f64,
+    settle: f64,
+    seed: f64,
+}
+
+pub fn sand_defaults() Sand {
+    return Sand{ .radius = 16.0, .depth = 10.0, .settle = 6.0, .seed = 1.0 };
+}
+
+pub struct Grass {
+    radius: f64,
+    bend: f64,
+    recovery: f64,
+    seed: f64,
+}
+
+pub fn grass_defaults() Grass {
+    return Grass{ .radius = 48.0, .bend = 1.0, .recovery = 1.25, .seed = 1.0 };
+}
+
+fn nearest(x: f64, y: f64, ax: f64, ay: f64, vx: f64, vy: f64) f64 {
+    return m.saturate(((x - ax) * vx + (y - ay) * vy) / m.max_d(0.000001, vx * vx + vy * vy));
+}
+
+// Differentiate a hollow and a pair of displaced banks. The loose banks
+// slump outwards first. A zero settling time preserves the groove.
+pub fn rake(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64, seconds: f64, options: Sand) mat.Surface {
+    let s: mat.Surface = nature.sand(x, y, options.seed);
+    if (seconds < 0.0 || options.depth <= 0.0) { return s; }
+    let age: f64 = 0.0;
+    if (options.settle > 0.0) { age = m.saturate(seconds / options.settle); }
+    if (age >= 1.0) { return s; }
+    let t: f64 = nearest(x, y, ax, ay, bx - ax, by - ay);
+    let dx: f64 = x - ax - t * (bx - ax);
+    let dy: f64 = y - ay - t * (by - ay);
+    let r: f64 = m.max_d(1.0, options.radius);
+    let dist: f64 = m.len2(dx, dy);
+    if (dist >= 2.5 * r) { return s; }
+    let grain: f64 = m.value_noise2(x * 0.54 + options.seed, y * 0.54) - 0.5;
+    let d: f64 = dist / r * (1.0 + 0.11 * grain);
+    let bank: f64 = d - 1.19 - age * 0.24;
+    let trough: f64 = m.exp_d(-2.1 * d * d);
+    let rim: f64 = m.exp_d(-8.8 * bank * bank);
+    let pressure: f64 = m.min_d(2.0, options.depth / r) * (1.0 - m.smoothstep(0.0, 1.0, age))
+                      * m.smoothstep(2.5, 2.0, dist / r);
+    let tilt: f64 = pressure * (8.8 * bank * rim - 4.2 * d * trough) / m.max_d(0.001, dist);
+    let compact: f64 = pressure * trough;
+    let normal: m.V3 = m.v3_add(m.v3_lerp(s.normal, m.v3(0.0, 0.0, 1.0), 0.35 * compact),
+                                m.v3(dx * tilt, dy * tilt, 0.0));
+    return mat.surface(m.v3_scale(s.base, 1.0 - 0.26 * compact), normal,
+                       s.roughness - 0.06 * compact, s.metal, s.emission);
+}
+
+// A short release lag along the swipe lets the tail spring back first.
+pub fn brush(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64, seconds: f64, options: Grass) mat.Surface {
+    let duration: f64 = m.max_d(0.05, options.recovery);
+    if (seconds < 0.0 || seconds >= duration || options.bend <= 0.0) {
+        return nature.turf(x, y, options.seed);
+    }
+    let vx: f64 = bx - ax;
+    let vy: f64 = by - ay;
+    let t: f64 = nearest(x, y, ax, ay, vx, vy);
+    let dx: f64 = x - ax - t * vx;
+    let dy: f64 = y - ay - t * vy;
+    let distance: f64 = m.len2(dx, dy);
+    let radius: f64 = m.max_d(1.0, options.radius);
+    if (distance >= radius) { return nature.turf(x, y, options.seed); }
+    let speed: f64 = m.len2(vx, vy);
+    if (speed < 0.001) {
+        vx = dx;
+        vy = dy;
+        speed = m.max_d(1.0, distance);
+    }
+    let age: f64 = seconds / duration;
+    let lag: f64 = m.max_d(0.0, age - 0.085 * t);
+    let weight: f64 = m.smoothstep(radius, 0.18 * radius, distance) * m.min_d(1.0, options.bend)
+                    * m.exp_d(-4.8 * lag) * m.smoothstep(1.0, 0.74, age);
+    return nature.turf_bent(x, y, options.seed, vx * weight / speed, vy * weight / speed, lag);
+}

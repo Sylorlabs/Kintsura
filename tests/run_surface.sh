@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p out
-"${ZNC:-../zag/zag-poc/znc}" tests/cadence.zag --no-zagd --analyze-strict -o out/test-cadence
+"${ZNC:-../zag/zag-poc/znc}" tests/cadence.syl --no-zagd --analyze-strict -o out/test-cadence
 out/test-cadence
 demo/build_gpu.sh --test msaa
 if [ "$#" -gt 0 ]; then

@@ -1,0 +1,168 @@
+// ES3 overlay pass. Borrows a linked program in the current context.
+// See docs/batch.md for GL state, coordinate and shader contracts.
+@import("std:rt")
+@import("gpu.syl") as gpu
+extern fn glVertexAttribDivisor(slot:i32,step:i32) void @cabi @io;
+extern fn glDrawArraysInstanced(mode:i32,first:i32,n:i32,count:i32) void @cabi @io;
+extern fn glBlendFunc(src:i32,dst:i32) void @cabi @io;
+extern fn glBlendEquation(mode:i32) void @cabi @io;
+extern fn glDisable(cap:i32) void @cabi @io;
+extern fn glViewport(x:i32,y:i32,w:i32,h:i32) void @cabi @io;
+extern fn glGetError() i32 @cabi @io;
+extern fn glUseProgram(p:i32) void @cabi @io;
+extern fn glEnable(cap:i32) void @cabi @io;
+extern fn glGenBuffers(n:i32,id:@borrows_mut *i32) void @cabi @io;
+extern fn glBindBuffer(t:i32,id:i32) void @cabi @io;
+extern fn glBufferData(t:i32,len:i64,data:@borrows *i8,usage:i32) void @cabi @io;
+extern fn glBufferSubData(t:i32,offset:i64,len:i64,data:@borrows *i8) void @cabi @io;
+extern fn glDeleteBuffers(n:i32,id:@borrows *i32) void @cabi @io;
+extern fn glGenVertexArrays(n:i32,id:@borrows_mut *i32) void @cabi @io;
+extern fn glBindVertexArray(id:i32) void @cabi @io;
+extern fn glDeleteVertexArrays(n:i32,id:@borrows *i32) void @cabi @io;
+extern fn glVertexAttribPointer(slot:i32,n:i32,t:i32,norm:i32,stride:i32,offset:i64) void @cabi @io;
+extern fn glEnableVertexAttribArray(slot:i32) void @cabi @io;
+
+@resource
+pub struct Batch {
+    program:i32, frame:i32, vao:i32, buffer:i32, data:@owned(_zag_free) *i64,
+    capacity:i32, count:i32, culled:i32, w:i32, h:i32, dirty:bool, first:i32, end:i32, uploaded:i32,
+}
+
+pub struct Effect {
+    x:f64, y:f64, rx:f64, ry:f64,
+    red:f64, green:f64, blue:f64, alpha:f64,
+    phase:f64, speed:f64, thickness:f64, distortion:f64,
+}
+
+pub fn ring(x:f64,y:f64,r:f64) Effect {
+    return Effect{.x=x,.y=y,.rx=r,.ry=r,.red=0.10,.green=0.74,.blue=1.0,.alpha=1.0,
+        .phase=0.0,.speed=2.0,.thickness=0.055,.distortion=0.095};
+}
+
+pub fn release(b:@consumes *Batch) void {
+    unsafe {
+        if (b.*.vao!=0) { glDeleteVertexArrays(1,&b.*.vao); }
+        if (b.*.buffer!=0) { glDeleteBuffers(1,&b.*.buffer); }
+    }
+    _zag_free(b.*.data as *i8);
+}
+
+// Use with gpu.open / gpu.attach, or pass a host program and uniform location directly.
+pub fn create(program:i32,frame:i32,capacity:i32) Batch {
+    let n:i32=capacity;
+    if (program==0 || frame<0 || capacity<=0 || capacity>44739242) { n=0; }
+    let bytes:i32=n*48;
+    if (n==0) { bytes=8; }
+    let storage:*i64=_zag_malloc(bytes) as *i64;
+    let vao:i32=0;
+    let buffer:i32=0;
+    if (storage==0 as *i64) { n=0; }
+    if (n>0) {
+        unsafe {
+            glGenVertexArrays(1,&vao);
+            glGenBuffers(1,&buffer);
+            glBindVertexArray(vao);
+            glBindBuffer(0x8892,buffer);
+            let i:i32=0;
+            while (i<3) {
+                glVertexAttribPointer(i,4,0x1406,0,48,(16*i) as i64);
+                glEnableVertexAttribArray(i);
+                glVertexAttribDivisor(i,1);
+                i=i+1;
+            }
+            glBindVertexArray(0);
+            glBindBuffer(0x8892,0);
+            if (glGetError()!=0 || vao==0 || buffer==0) { n=0; }
+        }
+    }
+    return Batch{.program=program,.frame=frame,.vao=vao,.buffer=buffer,.data=storage,
+        .capacity=n,.count=0,.culled=0,.w=0,.h=0,.dirty=false,.first=0,.end=0,.uploaded=0};
+}
+
+pub fn begin(b:@borrows_mut *Batch,w:i32,h:i32) bool {
+    b.*.count=0; b.*.culled=0; b.*.first=0; b.*.end=0; b.*.w=w; b.*.h=h; b.*.dirty=true;
+    return b.*.capacity>0 && w>0 && h>0;
+}
+
+fn lane(v:f64) i64 {
+    let d:f64=v;
+    let p:*f64=&d;
+    let bits:*i64=p as *i64;
+    let b:i64=bits[0];
+    let e:i64=(b>>52)&2047;
+    if (e<897) { return 0; }
+    let sign:i64=((b>>63)&1)<<31;
+    if (e>1150) { return sign|0x7F7FFFFF; }
+    let frac:i64=b&4503599627370495;
+    let mantissa:i64=(frac+268435455+((frac>>29)&1))>>29;
+    return sign|(((e-896)<<23)+mantissa);
+}
+
+fn pack(x:f64,y:f64) i64 { return lane(x)|(lane(y)<<32); }
+
+fn write_slot(b:@borrows_mut *Batch,slot:i32,e:Effect) void {
+    let p:*i64=b.*.data;
+    let i:i32=slot*6;
+    p[i]=pack(e.x,e.y); p[i+1]=pack(e.rx,e.ry);
+    p[i+2]=pack(e.red,e.green); p[i+3]=pack(e.blue,e.alpha);
+    p[i+4]=pack(e.phase,e.speed); p[i+5]=pack(e.thickness,e.distortion);
+    if (!b.*.dirty || slot<b.*.first) { b.*.first=slot; }
+    if (!b.*.dirty || slot>=b.*.end) { b.*.end=slot+1; }
+    b.*.dirty=true;
+}
+
+// Slots are compacted by push. A patch preserves both slot and painter order,
+// including when the new bounds move offscreen. Begin a new list to compact.
+pub fn update(b:@borrows_mut *Batch,slot:i32,e:Effect) bool {
+    if (slot<0 || slot>=b.*.count || !(e.rx>0.0 && e.ry>0.0)) { return false; }
+    write_slot(b,slot,e);
+    return true;
+}
+
+// Reject invalid bounds and overflow. A fully clipped quad uses no capacity.
+pub fn push(b:@borrows_mut *Batch,e:Effect) bool {
+    if (b.*.capacity==0 || b.*.w<=0 || b.*.h<=0 || !(e.rx>0.0 && e.ry>0.0)) { return false; }
+    if (e.x+e.rx<=0.0 || e.y+e.ry<=0.0 || e.x-e.rx>=b.*.w as f64 || e.y-e.ry>=b.*.h as f64) {
+        b.*.culled=b.*.culled+1;
+        return true;
+    }
+    if (b.*.count>=b.*.capacity) { return false; }
+    write_slot(b,b.*.count,e);
+    b.*.first=0;
+    b.*.count=b.*.count+1;
+    return true;
+}
+
+// Redraw a retained list at a new time without re-uploading unchanged instances.
+pub fn draw(b:@borrows_mut *Batch,seconds:f64) bool {
+    if (b.*.capacity==0 || b.*.w<=0 || b.*.h<=0) { return false; }
+    b.*.uploaded=0;
+    if (b.*.count==0) { return true; }
+    unsafe {
+        glViewport(0,0,b.*.w,b.*.h);
+        glDisable(0x0B71); glDisable(0x0B44); glDisable(0x0C11); glDisable(0x0B90);
+        glEnable(0x0BE2);
+        glBlendEquation(0x8006);
+        glBlendFunc(1,0x0303);
+        glUseProgram(b.*.program);
+        gpu.uniform(b.*.frame,2.0/(b.*.w as f64),2.0/(b.*.h as f64),seconds,0.0);
+        glBindVertexArray(b.*.vao);
+        if (b.*.dirty) {
+            glBindBuffer(0x8892,b.*.buffer);
+            let size:i32=(b.*.end-b.*.first)*48;
+            if (b.*.first==0 && b.*.end==b.*.count) {
+                glBufferData(0x8892,size as i64,b.*.data as *i8,0x88E0);
+            } else {
+                let data:*i64=b.*.data;
+                glBufferSubData(0x8892,(b.*.first*48) as i64,size as i64,((data as i64)+((b.*.first*48) as i64)) as *i8);
+            }
+            glBindBuffer(0x8892,0);
+            if (glGetError()!=0) { glBindVertexArray(0); return false; }
+            b.*.uploaded=size;
+            b.*.dirty=false;
+        }
+        glDrawArraysInstanced(5,0,4,b.*.count);
+        glBindVertexArray(0);
+        return glGetError()==0;
+    }
+}

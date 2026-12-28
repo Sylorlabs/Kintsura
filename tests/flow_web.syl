@@ -1,0 +1,46 @@
+// Native oracle for tests/flow_web.js. Print the IEEE-754 words directly so
+// text formatting cannot hide small differences in the depth or sampling.
+@import("../zk/flow.syl") as flow
+
+fn emit(value: f64) void {
+    let word: *i64 = (&value) as *i64;
+    print_i64(word[0]);
+}
+
+fn snapshot(f: *flow.Field) void {
+    let i: i32 = 0;
+    while (i < f.*.w * f.*.h) {
+        emit(f.*.depth[i]);
+        i = i + 1;
+    }
+    emit(flow.volume(f));
+    emit(flow.sample(f, 3.25, 1.875));
+    emit(flow.sample(f, -1.25, 9.0));
+}
+
+fn main() i32 {
+    let f: flow.Field = flow.init(11, 7);
+    flow.add(&f, 0.125, 0.25, 2.25, 3.5);
+    flow.add(&f, 5.5, 2.5, 3.75, 12.0);
+    snapshot(&f);
+    flow.push(&f, 4.25, 2.75, 1.5, -0.5, 3.75);
+    snapshot(&f);
+    let d: flow.Dynamics = flow.Dynamics{ .viscosity = 0.25, .tension = 0.375, .yield_stress = 0.0 };
+    let i: i32 = 0;
+    while (i < 20) {
+        flow.step(&f, d, 0.015625);
+        i = i + 1;
+    }
+    snapshot(&f);
+    flow.push(&f, 0.25, 0.5, -2.0, 1.5, 4.0);
+    d.viscosity = 0.875;
+    d.tension = 0.75;
+    d.yield_stress = 0.125;
+    flow.step(&f, d, 0.125);
+    snapshot(&f);
+    flow.add(&f, 9.875, 5.125, 0.375, 4.0);
+    flow.step(&f, flow.defaults(), 0.5);
+    snapshot(&f);
+    flow.destroy(&f);
+    return 0;
+}

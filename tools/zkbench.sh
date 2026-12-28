@@ -6,20 +6,20 @@
 #   ./tools/zkbench.sh out/zk_gallery p2     # one app, one page
 #
 # Any zk app prints the table itself when given `--bench` after its output path
-# (zk.zag `prof_report`): it runs 41 frames of the app's first screen, drops the
+# (zk.syl `prof_report`): it runs 41 frames of the app's first screen, drops the
 # first, and reports milliseconds per frame by phase. The clock is the runtime's
 # millisecond clock, so a phase is the average over the 40 frames (an interval
 # shorter than a millisecond still adds up correctly, it just carries noise).
 #
 # Phases (ms/frame):
 #   declare       the app's view function (between two settles)
-#   layout        ui/stack.zag passes, text wrap, snap, hit rects, structural audit
+#   layout        ui/stack.syl passes, text wrap, snap, hit rects, structural audit
 #   record        paint: the widgets walked into the command list (CPU)
 #   encode        the command list encoded into a Metal command buffer (CPU)
 #   gpu           the GPU resolve of that buffer, waited on (glass, fills, glyphs)
 #   readback      resolve + encode RGB8 + copy the frame to the host (what a measure needed)
 #   contrast      the audit's scan of every text band on that readback (CPU)
-#   hist          the same on the GPU: counts the bands' luminance histograms (zk/legible.zag)
+#   hist          the same on the GPU: counts the bands' luminance histograms (zk/legible.syl)
 #
 # Three runs per screen:
 #   offline   `--bench`                      the offline host: every run measured on every frame

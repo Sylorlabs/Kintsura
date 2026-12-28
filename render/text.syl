@@ -1,0 +1,587 @@
+// render/text.syl — native typography for the HDR compositor.
+//
+// 100% Sylor: glyph outlines come from gfx/font.syl (the same pure-Sylor TrueType
+// reader the kit uses, Inter Regular/Medium/SemiBold) and are rasterized here
+// with an exact-area coverage accumulator. No CoreText, no Core Graphics, no C.
+//
+// WHAT IT PRODUCES
+// ----------------
+// One atlas per (family, size, scale): an 8-bit coverage bitmap plus per-glyph
+// metrics, in the layout the GPU glyph kernel consumes (`dx dy gw gh sx sy
+// atlas_offset` per glyph, integer rects). The CPU blit and the GPU kernel read
+// the very same bytes, so the two paths agree.
+//
+//   * Exact-area antialiasing (signed-area accumulation, 256 coverage levels)
+//     instead of point sampling, then a small stem-darkening curve so light
+//     text on dark keeps its weight.
+//   * Subpixel positioning: each glyph is baked at up to four horizontal
+//     phases (0, 1/4, 1/2, 3/4 px); the pen position picks the nearest one.
+//     The atlas keeps as many phases as fit (4, then 2, then 1).
+//   * Cells are ink-tight with a 1 px transparent gutter between neighbours and
+//     the atlas is zero-initialised, so no glyph can sample another's pixels.
+//
+// SCALE. `atlas_new_scaled(family, px_size, scale)` bakes at px_size*scale
+// device pixels; `scale` must equal hdr.fb_scale of the framebuffer drawn to.
+// The public API is in POINTS: draw* take a pen position in points and return
+// the advanced pen in points; width/ascent/descent/line_height/pixel_size are
+// points. Placement converts to device pixels internally.
+
+@import("std:rt")
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("../render/cmds.syl") as cmds
+@import("../render/ttf.syl") as ft
+@import("../core/alloc.syl") as al
+
+fn atlas_w() i32 { return 1024; }
+fn atlas_h() i32 { return 640; }
+// Lanes per glyph: [0] advance (device px, tracking included), [1] unused, then
+// four phases of six lanes: sx, sy, w, h, offset-x from the pen, offset-y from
+// the baseline (negative = above, y down).
+fn metric_stride() i32 { return 26; }
+fn max_phases() i32 { return 4; }
+
+@resource
+pub struct Atlas {
+    data: @owned(_zag_free) *u8,
+    met: @owned(_zag_free) *f64,
+    // count x count pair kerning in device px (GPOS 'kern'), row = left glyph.
+    kern: @owned(_zag_free) *f64,
+    first: i32,
+    count: i32,
+    size: f64,        // logical px size as requested
+    scale: f64,       // device pixels per logical pixel
+    nph: i32,         // subpixel phases baked (1, 2 or 4)
+    // Which slot this atlas takes in the GPU's contiguous atlas blob. Assigned
+    // by the app (0, 1, 2); the CPU path never reads it.
+    slot: i32,
+    ascent: f64,      // device px
+    descent: f64,
+    leading: f64,
+    ok: i32,
+}
+
+pub fn glyph_index(a: @borrows *Atlas, c: i32) i32 {
+    let i: i32 = c - a.*.first;
+    if (i < 0 || i >= a.*.count) { return 0 - 1; }
+    return i;
+}
+
+// Vertical metrics and widths are in points (device px / scale).
+pub fn ascent(a: @borrows *Atlas) f64 { return a.*.ascent / a.*.scale; }
+pub fn descent(a: @borrows *Atlas) f64 { return a.*.descent / a.*.scale; }
+pub fn line_height(a: @borrows *Atlas) f64 { return (a.*.ascent + a.*.descent + a.*.leading) / a.*.scale; }
+// Logical px size as requested (not multiplied by scale).
+pub fn pixel_size(a: @borrows *Atlas) f64 { return a.*.size; }
+pub fn scale(a: @borrows *Atlas) f64 { return a.*.scale; }
+// Subpixel phases baked per glyph (1, 2 or 4).
+pub fn phases(a: @borrows *Atlas) i32 { return a.*.nph; }
+pub fn is_ok(a: @borrows *Atlas) bool { return a.*.ok != 0; }
+// Kerning between two ASCII bytes in points (0 outside the atlas).
+pub fn kern_pts(a: @borrows *Atlas, c1: i32, c2: i32) f64 {
+    let g1: i32 = glyph_index(a, c1);
+    let g2: i32 = glyph_index(a, c2);
+    if (g1 < 0 || g2 < 0) { return 0.0; }
+    return a.*.kern[g1 * a.*.count + g2] / a.*.scale;
+}
+
+// The atlas bitmap, so the GPU executor can upload it once and blit from it.
+pub fn atlas_data(a: @borrows *Atlas) i64 { return a.*.data as i64; }
+pub fn atlas_width() i32 { return atlas_w(); }
+pub fn atlas_height() i32 { return atlas_h(); }
+pub fn metrics(a: @borrows *Atlas) i64 { return a.*.met as i64; }
+pub fn set_slot(a: @borrows_mut *Atlas, slot: i32) void { a.*.slot = slot; }
+pub fn atlas_bytes_per_atlas() i32 { return atlas_w() * atlas_h(); }
+pub fn metric_lanes() i32 { return metric_stride(); }
+
+pub fn atlas_free(a: @consumes *Atlas) void {
+    _zag_free(a.*.met as *i8);
+    _zag_free(a.*.kern as *i8);
+    _zag_free(a.*.data as *i8);
+}
+
+// ── font lookup ────────────────────────────────────────────────────────────
+
+fn has_sub(s: @borrows []u8, pat: @borrows []u8) bool {
+    let n: i32 = s.len;
+    let k: i32 = pat.len;
+    let i: i32 = 0;
+    while (i + k <= n) {
+        let j: i32 = 0;
+        while (j < k) {
+            let c: i32 = s[i + j] as i32;
+            if (c >= 65 && c <= 90) { c = c + 32; }
+            if (c != (pat[j] as i32)) { break; }
+            j = j + 1;
+        }
+        if (j == k) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// 0 Regular, 1 Medium, 2 SemiBold. "Display"/"Semibold"/"Bold" -> SemiBold.
+fn weight_for(family: @borrows []u8) i32 {
+    if (has_sub(family, "semibold") || has_sub(family, "bold") || has_sub(family, "display")) { return 2; }
+    if (has_sub(family, "medium")) { return 1; }
+    return 0;
+}
+
+// ── rasterizer: exact-area coverage accumulation ──────────────────────────
+//
+// Each edge deposits its signed area/cover into a float grid; a running sum
+// along every row then yields the exact fraction of each pixel the outline
+// covers. |sum| clamped to 1 makes overlapping same-direction contours (which
+// variable-derived fonts like Inter have) come out solid.
+
+fn acc_line(a: @borrows_mut *f64, stride: i32, h: i32, ax: f64, ay: f64, bx: f64, by: f64) void {
+    if (ay == by) { return; }
+    let dir: f64 = 1.0;
+    let x0p: f64 = ax;
+    let y0p: f64 = ay;
+    let x1p: f64 = bx;
+    let y1p: f64 = by;
+    if (ay > by) {
+        dir = 0.0 - 1.0;
+        x0p = bx; y0p = by; x1p = ax; y1p = ay;
+    }
+    let dxdy: f64 = (x1p - x0p) / (y1p - y0p);
+    let x: f64 = x0p;
+    let ys: i32 = 0;
+    if (y0p < 0.0) { x = x - y0p * dxdy; } else { ys = y0p as i32; }
+    let ye: i32 = m.ceil_d(y1p) as i32;
+    if (ye > h) { ye = h; }
+    let wmax: f64 = (stride - 3) as f64;
+    let y: i32 = ys;
+    while (y < ye) {
+        let fy: f64 = y as f64;
+        let top: f64 = m.max_d(fy, y0p);
+        let bot: f64 = m.min_d(fy + 1.0, y1p);
+        let dy: f64 = bot - top;
+        let xn: f64 = x + dxdy * dy;
+        let d: f64 = dy * dir;
+        let xa: f64 = m.clamp_d(m.min_d(x, xn), 0.0, wmax);
+        let xb: f64 = m.clamp_d(m.max_d(x, xn), 0.0, wmax);
+        let ls: i32 = y * stride;
+        let x0i: i32 = xa as i32;
+        let x0f: f64 = xa - (x0i as f64);
+        let x1i: i32 = m.ceil_d(xb) as i32;
+        if (x1i <= x0i + 1) {
+            let xmf: f64 = 0.5 * (xa + xb) - (x0i as f64);
+            a[ls + x0i] = a[ls + x0i] + d - d * xmf;
+            a[ls + x0i + 1] = a[ls + x0i + 1] + d * xmf;
+        } else {
+            let s: f64 = 1.0 / (xb - xa);
+            let a0: f64 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
+            let x1f: f64 = xb - (x1i as f64) + 1.0;
+            let am: f64 = 0.5 * s * x1f * x1f;
+            a[ls + x0i] = a[ls + x0i] + d * a0;
+            if (x1i == x0i + 2) {
+                a[ls + x0i + 1] = a[ls + x0i + 1] + d * (1.0 - a0 - am);
+            } else {
+                let a1: f64 = s * (1.5 - x0f);
+                a[ls + x0i + 1] = a[ls + x0i + 1] + d * (a1 - a0);
+                let xi: i32 = x0i + 2;
+                while (xi < x1i - 1) {
+                    a[ls + xi] = a[ls + xi] + d * s;
+                    xi = xi + 1;
+                }
+                let a2: f64 = a1 + ((x1i - x0i - 3) as f64) * s;
+                a[ls + x1i - 1] = a[ls + x1i - 1] + d * (1.0 - a2 - am);
+            }
+            a[ls + x1i] = a[ls + x1i] + d * am;
+        }
+        x = xn;
+        y = y + 1;
+    }
+}
+
+// Stem darkening: lifts mid coverage so light-on-dark strokes keep weight.
+fn shape_cov(c: f64) f64 {
+    return c + 0.30 * c * (1.0 - c);
+}
+
+// Inter's tracking curve in em for a device-pixel size (same as gfx/font.syl).
+fn tracking_for(px: f64) f64 {
+    if (px <= 20.0) { return 0.010; }
+    if (px <= 22.0) { return 0.005; }
+    if (px <= 24.0) { return 0.000; }
+    if (px <= 28.0) { return 0.0 - 0.006; }
+    if (px <= 34.0) { return 0.0 - 0.012; }
+    return 0.0 - 0.020;
+}
+
+// ── layout: shelf-pack every (glyph, phase) cell ──────────────────────────
+//
+// `bb` holds [minx, maxx, miny, maxy] per glyph (device px, y down, baseline 0);
+// glyphs with no ink have minx > maxx. With `met` null this is a dry run that
+// only answers "does everything fit with `nph` phases?"; otherwise it also
+// writes the six lanes of each cell. Cells get a 1 px gutter on every side.
+
+fn cell_dims(bb: @borrows *f64, gi: i32, ph: i32, nph: i32) i64 {
+    // packed as bw * 65536 + bh, plus px0/py0 via cell_org
+    let ox: f64 = (ph as f64) / (nph as f64);
+    let px0: i32 = m.floor_d(bb[gi * 4] + ox) as i32 - 1;
+    let px1: i32 = m.ceil_d(bb[gi * 4 + 1] + ox) as i32 + 1;
+    let py0: i32 = m.floor_d(bb[gi * 4 + 2]) as i32 - 1;
+    let py1: i32 = m.ceil_d(bb[gi * 4 + 3]) as i32 + 1;
+    return ((px1 - px0) as i64) * 65536 + ((py1 - py0) as i64);
+}
+
+fn layout(bb: @borrows *f64, count: i32, nph: i32, met: @borrows_mut *f64, write: bool) bool {
+    let pen_x: i32 = 1;
+    let row_y: i32 = 1;
+    let row_h: i32 = 0;
+    let all: bool = true;
+    let gi: i32 = 0;
+    while (gi < count) {
+        if (bb[gi * 4] <= bb[gi * 4 + 1]) {
+            let ph: i32 = 0;
+            while (ph < nph) {
+                let dims: i64 = cell_dims(bb, gi, ph, nph);
+                let bw: i32 = (dims / 65536) as i32;
+                let bh: i32 = (dims - (bw as i64) * 65536) as i32;
+                if (pen_x + bw + 1 > atlas_w()) {
+                    pen_x = 1;
+                    row_y = row_y + row_h + 1;
+                    row_h = 0;
+                }
+                if (row_y + bh + 1 > atlas_h()) {
+                    all = false;
+                } else {
+                    if (write) {
+                        let ox: f64 = (ph as f64) / (nph as f64);
+                        let base: i32 = gi * metric_stride() + 2 + ph * 6;
+                        met[base] = pen_x as f64;
+                        met[base + 1] = row_y as f64;
+                        met[base + 2] = bw as f64;
+                        met[base + 3] = bh as f64;
+                        met[base + 4] = (m.floor_d(bb[gi * 4] + ox) as i32 - 1) as f64;
+                        met[base + 5] = (m.floor_d(bb[gi * 4 + 2]) as i32 - 1) as f64;
+                    }
+                    if (bh > row_h) { row_h = bh; }
+                    pen_x = pen_x + bw + 1;
+                }
+                ph = ph + 1;
+            }
+        }
+        gi = gi + 1;
+    }
+    return all;
+}
+
+
+// Rasterize one (glyph, phase) cell into the atlas.
+fn bake_cell(tt: @borrows_mut *ft.Ttf, nl: i32, ox: f64, px0: f64, py0: f64,
+             bw: i32, bh: i32, sx: i32, sy: i32, data: @borrows_mut *u8,
+             acc: @borrows_mut *f64) void {
+    let stride: i32 = bw + 3;
+    let z: i32 = 0;
+    while (z < stride * bh) { acc[z] = 0.0; z = z + 1; }
+    let e: i32 = 0;
+    while (e < nl) {
+        acc_line(acc, stride, bh,
+                 ft.ttf_lane(tt, e) + ox - px0,
+                 ft.ttf_lane(tt, e + 1) - py0,
+                 ft.ttf_lane(tt, e + 2) + ox - px0,
+                 ft.ttf_lane(tt, e + 3) - py0);
+        e = e + 4;
+    }
+    let yy: i32 = 0;
+    while (yy < bh) {
+        let run: f64 = 0.0;
+        let xx: i32 = 0;
+        while (xx < bw) {
+            run = run + acc[yy * stride + xx];
+            let c: f64 = m.min_d(m.abs_d(run), 1.0);
+            let v: i32 = (shape_cov(c) * 255.0 + 0.5) as i32;
+            if (v > 255) { v = 255; }
+            data[(sy + yy) * atlas_w() + sx + xx] = v as u8;
+            xx = xx + 1;
+        }
+        yy = yy + 1;
+    }
+}
+
+// Measure, pack and rasterize every glyph; returns the phase count used.
+fn bake(tt: @borrows_mut *ft.Ttf, fs: f64, track: f64, first: i32, count: i32,
+        met: @borrows_mut *f64, data: @borrows_mut *u8, kern: @borrows_mut *f64) i32 {
+    let bb: *f64 = _zag_malloc(count * 4 * 8) as *f64;
+    let gids: *i32 = _zag_malloc(count * 8) as *i32;
+    let acc: *f64 = _zag_malloc((atlas_w() + 3) * atlas_h() * 8) as *f64;
+    // Pass 1: outline extents and advances.
+    let gi: i32 = 0;
+    while (gi < count) {
+        let gid: i32 = ft.ttf_glyph(tt, first + gi);
+        gids[gi] = gid;
+        bb[gi * 4] = 1.0; bb[gi * 4 + 1] = 0.0;
+        bb[gi * 4 + 2] = 0.0; bb[gi * 4 + 3] = 0.0;
+        let nl: i32 = ft.ttf_outline(tt, gid, fs);
+        if (nl >= 4 && gid > 0 && (first + gi) != 32) {
+            let minx: f64 = ft.ttf_lane(tt, 0);
+            let maxx: f64 = minx;
+            let miny: f64 = ft.ttf_lane(tt, 1);
+            let maxy: f64 = miny;
+            let k: i32 = 0;
+            while (k < nl) {
+                let vx: f64 = ft.ttf_lane(tt, k);
+                let vy: f64 = ft.ttf_lane(tt, k + 1);
+                if (vx < minx) { minx = vx; }
+                if (vx > maxx) { maxx = vx; }
+                if (vy < miny) { miny = vy; }
+                if (vy > maxy) { maxy = vy; }
+                k = k + 2;
+            }
+            bb[gi * 4] = minx; bb[gi * 4 + 1] = maxx;
+            bb[gi * 4 + 2] = miny; bb[gi * 4 + 3] = maxy;
+        }
+        let adv: f64 = (ft.ttf_advance(tt, gid) as f64) * fs + track;
+        met[gi * metric_stride()] = adv;
+        gi = gi + 1;
+    }
+    // Pair kerning from GPOS, font units -> device px.
+    let ka: i32 = 0;
+    while (ka < count) {
+        let kb: i32 = 0;
+        while (kb < count) {
+            let g1: i32 = gids[ka];
+            let g2: i32 = gids[kb];
+            kern[ka * count + kb] = (ft.ttf_kern(tt, g1, g2) as f64) * fs;
+            kb = kb + 1;
+        }
+        ka = ka + 1;
+    }
+    // Choose the richest phase count that fits.
+    let nph: i32 = 4;
+    if (!layout(bb, count, nph, met, false)) { nph = 2; }
+    if (!layout(bb, count, nph, met, false)) { nph = 1; }
+    let _fit: bool = layout(bb, count, nph, met, true);
+
+    // Pass 2: rasterize every cell into its slot.
+    gi = 0;
+    while (gi < count) {
+        if (bb[gi * 4] <= bb[gi * 4 + 1]) {
+            let g2: i32 = gids[gi];
+            let nl: i32 = ft.ttf_outline(tt, g2, fs);
+            let ph: i32 = 0;
+            while (ph < nph) {
+                let base: i32 = gi * metric_stride() + 2 + ph * 6;
+                let bw: i32 = met[base + 2] as i32;
+                let bh: i32 = met[base + 3] as i32;
+                if (bw > 0 && bh > 0) {
+                    bake_cell(tt, nl, (ph as f64) / (nph as f64), met[base + 4], met[base + 5],
+                              bw, bh, met[base] as i32, met[base + 1] as i32, data, acc);
+                }
+                ph = ph + 1;
+            }
+        }
+        gi = gi + 1;
+    }
+    _zag_free(bb as *i8);
+    _zag_free(gids as *i8);
+    _zag_free(acc as *i8);
+    return nph;
+}
+
+// Bake every printable ASCII glyph at logical `px_size` for scale 1.
+pub fn atlas_new(family: @borrows []u8, px_size: f64) Atlas {
+    return atlas_new_scaled(family, px_size, 1.0);
+}
+
+// Bake at px_size * scale device pixels (scale 2.0 for a retina framebuffer).
+pub fn atlas_new_scaled(family: @borrows []u8, px_size: f64, scale: f64) Atlas {
+    let first: i32 = 32;
+    let count: i32 = 95;
+    let sc: f64 = scale;
+    if (sc < 0.25) { sc = 1.0; }
+    let dev: f64 = px_size * sc;
+    let nlanes: i32 = count * metric_stride();
+    let met: *f64 = _zag_malloc(nlanes * 8) as *f64;
+    let i: i32 = 0;
+    while (i < nlanes) { met[i] = 0.0; i = i + 1; }
+    // count*count f64 lanes, 8 bytes each (the word stride of a *f64).
+    let kern: *f64 = _zag_malloc(count * count * 8) as *f64;
+    i = 0;
+    while (i < count * count) { kern[i] = 0.0; i = i + 1; }
+    let nbytes: i32 = atlas_w() * atlas_h();
+    let data: *u8 = _zag_malloc(al.round8(nbytes)) as *u8;
+    i = 0;
+    while (i < nbytes) { data[i] = 0; i = i + 1; }
+
+    let ok: i32 = 0;
+    let nph: i32 = 1;
+    let ascent_v: f64 = 0.0;
+    let descent_v: f64 = 0.0;
+    let leading_v: f64 = 0.0;
+
+    let tt: ft.Ttf = ft.ttf_open_inter(weight_for(family));
+    if (ft.ttf_ok(&tt)) {
+        ok = 1;
+        let fs: f64 = dev / (ft.ttf_upem(&tt) as f64);
+        ascent_v = (ft.ttf_ascender(&tt) as f64) * fs;
+        descent_v = (0 - ft.ttf_descender(&tt)) as f64 * fs;
+        leading_v = (ft.ttf_line_gap(&tt) as f64) * fs;
+        let track: f64 = tracking_for(dev) * dev;
+
+        nph = bake(&tt, fs, track, first, count, met, data, kern);
+    }
+    ft.ttf_free(&tt);
+
+    return Atlas{
+        .data = data,
+        .met = met,
+        .kern = kern,
+        .first = first,
+        .count = count,
+        .size = px_size,
+        .scale = sc,
+        .nph = nph,
+        .slot = 0,
+        .ascent = ascent_v,
+        .descent = descent_v,
+        .leading = leading_v,
+        .ok = ok,
+    };
+}
+
+// ── measuring and drawing ─────────────────────────────────────────────────
+
+// Advance width of `s` in points. Unknown bytes (non-ASCII) advance by a third
+// of the em, which keeps a stray byte from collapsing a line.
+pub fn width(a: @borrows *Atlas, s: @borrows []u8) f64 {
+    let w: f64 = 0.0;
+    let prev: i32 = 0 - 1;
+    let i: i32 = 0;
+    while (i < s.len) {
+        let gi: i32 = glyph_index(a, s[i] as i32);
+        if (gi < 0) {
+            w = w + a.*.size * a.*.scale * 0.33;
+        } else {
+            if (prev >= 0) { w = w + a.*.kern[prev * a.*.count + gi]; }
+            w = w + a.*.met[gi * metric_stride()];
+        }
+        prev = gi;
+        i = i + 1;
+    }
+    return w / a.*.scale;
+}
+
+// Draw `s` with its baseline at `y`, starting at `x` (points). Returns the end
+// pen in points. Glyphs sit at the nearest 1/nph pixel horizontally; the baseline
+// is rounded to a whole pixel so stems and x-heights stay crisp.
+pub fn draw(fb: @borrows_mut *hdr.Fb, a: @borrows *Atlas, x: f64, y: f64,
+            s: @borrows []u8, color: m.V3, alpha: f64) f64 {
+    return draw_clipped(fb, a, x, y, s, color, alpha,
+                        0.0 - 1000000.0, 0.0 - 1000000.0, 1000000.0, 1000000.0);
+}
+
+// Pixel coverage of [p, p+1) by the interval [c0, c1): 0..1, fractional at the
+// edges so a clip boundary is antialiased, not a hard cut.
+fn clip_cov(p: f64, c0: f64, c1: f64) f64 {
+    let lo: f64 = m.max_d(p, c0);
+    let hi: f64 = m.min_d(p + 1.0, c1);
+    return m.saturate(hi - lo);
+}
+
+// As `draw`, restricted to the clip rectangle (cx0, cy0)-(cx1, cy1) in points
+// (the same space as x and y). Glyph coverage is multiplied by the pixel's
+// fractional overlap with the rectangle, so the edge is antialiased. CPU and the
+// recorded GPU glyph run apply the identical per-pixel factor. The returned pen
+// is the unclipped end pen, so layout does not depend on the clip.
+pub fn draw_clipped(fb: @borrows_mut *hdr.Fb, a: @borrows *Atlas, x: f64, y: f64,
+                    s: @borrows []u8, color: m.V3, alpha: f64,
+                    cx0: f64, cy0: f64, cx1: f64, cy1: f64) f64 {
+    if (alpha <= 0.0 || a.*.ok == 0) { return x; }
+    let nph: i32 = a.*.nph;
+    let fs: f64 = hdr.fb_scale(fb);
+    let px0: f64 = cx0 * fs;
+    let py0: f64 = cy0 * fs;
+    let px1: f64 = cx1 * fs;
+    let py1: f64 = cy1 * fs;
+    let base_y: i32 = m.floor_d(y * fs + 0.5) as i32;
+    let recording: bool = hdr.fb_recording(fb);
+    let first: i32 = 0;
+    let bx0: i32 = 2000000000;
+    let bx1: i32 = 0 - 2000000000;
+    let by0: i32 = 2000000000;
+    let by1: i32 = 0 - 2000000000;
+    let abase: i32 = a.*.slot * atlas_bytes_per_atlas();
+    if (recording) { first = cmds.glyph_count(fb); }
+    let pen: f64 = x * fs;
+    let prev: i32 = 0 - 1;
+    let i: i32 = 0;
+    while (i < s.len) {
+        let gi: i32 = glyph_index(a, s[i] as i32);
+        if (gi >= 0) {
+            if (prev >= 0) { pen = pen + a.*.kern[prev * a.*.count + gi]; }
+            let ip: i32 = m.floor_d(pen) as i32;
+            let ph: i32 = ((pen - (ip as f64)) * (nph as f64) + 0.5) as i32;
+            if (ph >= nph) { ph = 0; ip = ip + 1; }
+            let mb: i32 = gi * metric_stride() + 2 + ph * 6;
+            let sx: i32 = a.*.met[mb] as i32;
+            let sy: i32 = a.*.met[mb + 1] as i32;
+            let gw: i32 = a.*.met[mb + 2] as i32;
+            let gh: i32 = a.*.met[mb + 3] as i32;
+            if (gw > 0 && gh > 0) {
+                let dx0: i32 = ip + (a.*.met[mb + 4] as i32);
+                let dy0: i32 = base_y + (a.*.met[mb + 5] as i32);
+                let inside: bool = (dx0 as f64) < px1 && ((dx0 + gw) as f64) > px0
+                                   && (dy0 as f64) < py1 && ((dy0 + gh) as f64) > py0;
+                if (!inside) {
+                    // Entirely clipped: nothing to draw or record.
+                } else if (recording) {
+                    let _g: i32 = cmds.glyph_add(fb, dx0 as f64, dy0 as f64,
+                                                 gw as f64, gh as f64,
+                                                 sx as f64, sy as f64, abase);
+                    if (dx0 < bx0) { bx0 = dx0; }
+                    if (dy0 < by0) { by0 = dy0; }
+                    if (dx0 + gw > bx1) { bx1 = dx0 + gw; }
+                    if (dy0 + gh > by1) { by1 = dy0 + gh; }
+                } else {
+                    let yy: i32 = 0;
+                    while (yy < gh) {
+                        let fy: f64 = clip_cov((dy0 + yy) as f64, py0, py1);
+                        let xx: i32 = 0;
+                        while (xx < gw) {
+                            let cov8: u8 = a.*.data[(sy + yy) * atlas_w() + (sx + xx)];
+                            if (cov8 != 0 && fy > 0.0) {
+                                let cov: f64 = (cov8 as f64) / 255.0 * fy
+                                               * clip_cov((dx0 + xx) as f64, px0, px1);
+                                hdr.fb_blend(fb, dx0 + xx, dy0 + yy, color, alpha * cov);
+                            }
+                            xx = xx + 1;
+                        }
+                        yy = yy + 1;
+                    }
+                }
+            }
+            pen = pen + a.*.met[gi * metric_stride()];
+        } else {
+            pen = pen + a.*.size * a.*.scale * 0.33;
+        }
+        prev = gi;
+        i = i + 1;
+    }
+    if (recording) {
+        let n: i32 = cmds.glyph_count(fb) - first;
+        if (n > 0) {
+            cmds.glyph_run(fb, first, n, bx0 as f64, by0 as f64, color, alpha, px0, py0, px1, py1);
+        }
+    }
+    return pen / fs;
+}
+
+// Draw centred in [x, x+w].
+pub fn draw_centered(fb: @borrows_mut *hdr.Fb, a: @borrows *Atlas, x: f64, w: f64,
+                     y: f64, s: @borrows []u8, color: m.V3, alpha: f64) void {
+    let tw: f64 = width(a, s);
+    let start: f64 = x + (w - tw) * 0.5;
+    let _e: f64 = draw(fb, a, start, y, s, color, alpha);
+}
+
+// Draw right-aligned at x+w.
+pub fn draw_right(fb: @borrows_mut *hdr.Fb, a: @borrows *Atlas, x: f64, w: f64,
+                  y: f64, s: @borrows []u8, color: m.V3, alpha: f64) void {
+    let tw: f64 = width(a, s);
+    let _e: f64 = draw(fb, a, x + w - tw, y, s, color, alpha);
+}

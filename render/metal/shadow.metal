@@ -1,6 +1,6 @@
 // render/metal/shadow.metal — a soft analytic drop shadow, one pass.
 //
-// Term for term the CPU shadow (render/glass.zag `shadow_alpha`):
+// Term for term the CPU shadow (render/glass.syl `shadow_alpha`):
 //   * two lobes (ambient, contact) falling off polynomially from the OFFSET
 //     shape — the contact lobe at 40% of the offset — and full strength inside
 //     it, through a C1 soft clamp, so an offset shadow has no unshadowed slab
@@ -13,7 +13,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Field order mirrored by `shadow_params_fill` in render/gpu_glass.zag.
+// Field order mirrored by `shadow_params_fill` in render/gpu_glass.syl.
 struct S {
     int   bx;         // shadow box origin x
     int   by;         // shadow box origin y
@@ -46,7 +46,7 @@ struct S {
 
 static inline float sat(float v) { return clamp(v, 0.0f, 1.0f); }
 
-// Exact rounded-box distance, matching render/sdf.zag's round_box (radius
+// Exact rounded-box distance, matching render/sdf.syl's round_box (radius
 // clamped to the half extent).
 static inline float round_box(float cx, float cy, float hw, float hh, float r0,
                               float px, float py) {
@@ -82,14 +82,14 @@ static inline float union_d(constant S &s, float px, float py) {
     return mix(db, da, hm) - k * hm * (1.0f - hm);
 }
 
-// The panel's own outline (render/glass.zag `outline`, distance only).
+// The panel's own outline (render/glass.syl `outline`, distance only).
 static inline float cast_d(constant S &s, float px, float py) {
     if (s.uk > 0.0f) return union_d(s, px, py);
     if (s.radius > 0.0f) return round_box(s.cx, s.cy, s.hw, s.hh, s.radius, px, py);
     return squircle(s.cx, s.cy, s.hw, s.hh, s.expn, px, py);
 }
 
-// render/glass.zag `shadow_dist`.
+// render/glass.syl `shadow_dist`.
 static inline float lobe_d(constant S &s, float px, float py, float ox, float oy) {
     if (s.uk > 0.0f) return union_d(s, px - ox, py - oy);
     return round_box(s.cx + ox, s.cy + oy, s.hw, s.hh, s.rr, px, py);

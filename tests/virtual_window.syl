@@ -1,0 +1,27 @@
+@import("std:rt")
+@import("../zk/window.syl") as win
+
+fn main() i32 {
+    let n: i32 = 100000;
+    let r: win.Range = win.visible(0, 56.0, 224.0, 224.0, 999.0, 0);
+    if (r.first != 0 || r.end != 0 || r.offset != 0.0) { return 1; }
+    if (win.bound(0, 0) >= 0 || win.bound(2, 40) != 1) { return 2; }
+    if (win.move_by(8, 7, 4) != 7 || win.move_by(8, 0, 0 - 1) != 0) { return 3; }
+    if (win.move_by(2147483647, 2147483646, 20) != 2147483646) { return 4; }
+    let j: i32 = 0;
+    while (j < n) {
+        let top: f64 = (j as f64) * 56.0;
+        r = win.visible(n, 56.0, 301.0, 800.0, top + 0.25, 0 - 1);
+        if (r.first > j || r.end <= j || r.end > n || r.end - r.first > 18) { return 5; }
+        if (r.end < n && (r.end as f64) * 56.0 < r.offset + 800.0) { return 6; }
+        r = win.visible(n, 56.0, 301.0, 301.0, 0.0, j);
+        if (r.offset > top || r.offset + 301.0 < top + 56.0) { return 7; }
+        j = j + 1;
+    }
+    r = win.visible(3, 64.0, 500.0, 500.0, 5000000.0, 0 - 1);
+    if (r.first != 0 || r.end != 3 || r.offset != 0.0) { return 8; }
+    r = win.visible(n, 64.0, 128.0, 128.0, 500.0, 2);
+    if (r.offset != 128.0) { return 9; }
+    _zag_println("100000 virtual row positions PASS");
+    return 0;
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List material signatures or emit copyable Zag for a file in demo/."""
+"""List material signatures or emit copyable Sylor for a file in demo/."""
 import argparse
 import difflib
 import json
@@ -22,7 +22,7 @@ STROKES = {
 def controls(name):
     # Extract actual defaults rather than maintaining a second set of values.
     module, _, factory, typename, descriptions = STROKES[name]
-    source = (ROOT / f'zk/{module}.zag').read_text()
+    source = (ROOT / f'zk/{module}.syl').read_text()
     body = source.split(f'pub fn {factory}() {typename} {{', 1)[1].split('}', 1)[0]
     fields = re.findall(r'\.(\w+)\s*=\s*([0-9.]+)', body)
     descriptions = dict(descriptions, seed='texture variation')
@@ -32,10 +32,10 @@ def controls(name):
 
 
 def catalog():
-    source = (ROOT / 'zk/presets.zag').read_text()
+    source = (ROOT / 'zk/presets.syl').read_text()
     rules = re.findall(r'^// preset: (.+)\npub fn (\w+)\(([^)]*)\) ([\w.]+) \{', source, re.M)
     if not rules or len(rules) != source.count('// preset: '):
-        raise ValueError('Unrecognized preset signature in zk/presets.zag')
+        raise ValueError('Unrecognized preset signature in zk/presets.syl')
     result = {}
     for help_text, name, args, returns in rules:
         if name in result:
@@ -54,8 +54,8 @@ def example(entry, advanced=False):
     if advanced:
         name = entry['name']
         module, function, factory, typename, _ = STROKES[name]
-        lines = [f'@import("../zk/{module}.zag") as {module}',
-                 '@import("../zk/material.zag") as mat', '',
+        lines = [f'@import("../zk/{module}.syl") as {module}',
+                 '@import("../zk/material.syl") as mat', '',
                  f'pub fn custom({entry["parameters"]}) mat.Surface {{',
                  f'    let options: {module}.{typename} = {module}.{factory}();']
         for field, spec in entry['controls'].items():
@@ -63,10 +63,10 @@ def example(entry, advanced=False):
         lines.append(f'    return {module}.{function}(x, y, from_x, from_y, to_x, to_y, seconds, options);')
         return chr(10).join(lines + ['}', ''])
     pane = entry['reads_backdrop']
-    target = '../render/glass.zag' if pane else '../zk/material.zag'
+    target = '../render/glass.syl' if pane else '../zk/material.syl'
     alias = 'glass' if pane else 'mat'
     args = 'x: f64, y: f64' + (', w: f64, h: f64' if pane else '')
-    return (f'@import("../zk/presets.zag") as presets\n@import("{target}") as {alias}\n\n'
+    return (f'@import("../zk/presets.syl") as presets\n@import("{target}") as {alias}\n\n'
             f'pub fn custom({args}) {entry["returns"]} {{\n'
             f'    let material: {entry["returns"]} = {entry["expression"]};\n'
             '    return material;\n}\n')
@@ -82,7 +82,7 @@ def main():
     parser.add_argument('--live', action='store_true', help='stateful material recipes and runnable examples (docs/MATTER.md)')
     args = parser.parse_args()
     if args.live:
-        source = (ROOT / 'zk/matter.zag').read_text()
+        source = (ROOT / 'zk/matter.syl').read_text()
         names = re.findall(r'^pub fn (\w+)\(\) Recipe', source, re.M)
         if args.advanced or args.example:
             parser.error('--live emits a complete editable program by default')
@@ -96,7 +96,7 @@ def main():
         if args.json:
             print(json.dumps(entries, indent=2))
         elif args.name:
-            print((ROOT / 'tools/live_example.zag.txt').read_text().replace('PRESET',args.name), end='')
+            print((ROOT / 'tools/live_example.syl.txt').read_text().replace('PRESET',args.name), end='')
         else:
             for e in entries:
                 print(e['example'])

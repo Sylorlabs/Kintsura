@@ -1,10 +1,10 @@
-# Zag UI Toolkit: Scope & Constraints V1.0
+# Sylor UI Toolkit: Scope & Constraints V1.0
 
 Generated: 2026-10-05
 
 ## Purpose
 
-This scope document defines the exact feature set, performance targets, and architectural constraints for the Zag UI Toolkit. It is the source of truth for all implementation decisions.
+This scope document defines the exact feature set, performance targets, and architectural constraints for the Sylor UI Toolkit. It is the source of truth for all implementation decisions.
 
 **Status**: Under active scoping
 
@@ -16,7 +16,7 @@ This scope document defines the exact feature set, performance targets, and arch
 
 | Capable of                                                       | Not required yet                           |
 |------------------------------------------------------------------|--------------------------------------------|
-| Instant native rendering via Zag                               | Generic DOM/layout engine                  |
+| Instant native rendering via Sylor                               | Generic DOM/layout engine                  |
 | Real-time photorealistic shadows with environmental lighting    | Generic shadow filters                     |
 | Physics-based lighting simulation                                | Basic drop shadows                         |
 | Real-time 3D scene construction                                   | Immediate mode                          |
@@ -122,7 +122,7 @@ This scope document defines the exact feature set, performance targets, and arch
 
 | Question | Pending Resolution |
 |----------|--------------------|
-| **Language Bindings**: Should the UI toolkit expose a `.zag` interface or be used strictly from Zig code? | Awaiting internal decision |
+| **Language Bindings**: Should the UI toolkit expose a `.syl` interface or be used strictly from Zig code? | Awaiting internal decision |
 | **Media Scaling**: Should the toolkit provide media query support for responsive UIs? | To be decided |
 | **Shadow Banding**: Is the required feature `ambient_shadow_bands` or `distance-based occlusion`? | To be decided |
 | **Environment Maps**: Explicit environment map support added, or is simple HDRI sufficient? | To be decided |
@@ -135,7 +135,7 @@ This scope document defines the exact feature set, performance targets, and arch
 
 ## 7. Next Steps
 
-1. Define Zag component API and component lifecycle conventions  
+1. Define Sylor component API and component lifecycle conventions
 2. Draft the rendering pipeline (GPU shoupass: light shading, occlusion culling)  
 3. Establish foundation for shadow/lighting engine  
 4. Define input/event handling model  

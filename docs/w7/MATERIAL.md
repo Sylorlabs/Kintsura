@@ -4,8 +4,8 @@
 
 On Linux x86-64, install the SDL2 runtime version 2.0.12 or later
 (`libSDL2-2.0.so.0`). By default
-the build uses a sibling Zag checkout. Set `ZNC` to an absolute compiler
-path to override it. Run from the ZagKit root.
+the build uses a sibling Sylor checkout. Set `ZNC` to an absolute compiler
+path to override it. Run from the Kintsura root.
 
 ```sh
 ./demo/build_material_live.sh --run
@@ -49,30 +49,30 @@ display synchronization, event latency and PNG readback.
 
 ## Render static reference images
 
-Run from the ZagKit root with a sibling Zag checkout.
+Run from the Kintsura root with a sibling Sylor checkout.
 
 ```sh
-../zag/zag-poc/znc tests/material.zag --no-zagd -o /tmp/test-material
+../zag/zag-poc/znc tests/material.syl --no-zagd -o /tmp/test-material
 /tmp/test-material
-../zag/zag-poc/znc demo/material_bench.zag --no-zagd -o /tmp/material_bench
+../zag/zag-poc/znc demo/material_bench.syl --no-zagd -o /tmp/material_bench
 /tmp/material_bench off /tmp/off.png
 /tmp/material_bench on /tmp/on.png
 ```
 
 The bench renders a deterministic 1200 × 560 RGB image entirely on the CPU.
-The PNG encoder is ZagKit's own writer. The headless executable needs no SDL,
+The PNG encoder is Kintsura's own writer. The headless executable needs no SDL,
 GPU, image assets or window. Both frames use drive 0.67 so power is the only
 variable. Check the hot reflection on the left side of the dial, the switch
 thumb position and the shape of the dark rock in the off state.
 
 ## Add a material
 
-Import `core/math.zag` as `m` and `zk/material.zag` as `mat`. Write any Zag
+Import `core/math.syl` as `m` and `zk/material.syl` as `mat`. Write any Sylor
 function that returns a `mat.Surface`. Its arguments can include local
 coordinates, time, widget state or a texture sample. For example, this
 indicator changes its emission with the caller's level.
 
-```zag
+```syl
 fn indicator(n: m.V3, level: f64) mat.Surface {
     let base: m.V3 = m.v3(0.02, 0.04, 0.06);
     let glow: m.V3 = m.v3_scale(m.v3(0.0, 0.9, 2.1), m.saturate(level));
@@ -107,7 +107,7 @@ secondary rays or solve general scene visibility.
 
 ## Reuse the pixels
 
-The five frame functions in `demo/material_bench.zag` borrow a writable, tightly
+The five frame functions in `demo/material_bench.syl` borrow a writable, tightly
 packed RGB8 buffer of at least 2,016,000 bytes, top-left origin. The caller
 owns the buffer. Drive is clamped to [0,1] across a 270° sweep.
 

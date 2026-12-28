@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Zagkit visual system — capability lab</title>
+<title>Kintsura visual system — capability lab</title>
 <style>
   html,body{background:transparent}
   body{margin:0;font-family:var(--font-sans);color:var(--foreground);-webkit-font-smoothing:antialiased}
@@ -21,11 +21,11 @@
 <body>
 
 <p class="lead">
-  The visual bar Zagkit is aiming at, running as real GPU code — one key light, a depth-buffer
+  The visual bar Kintsura is aiming at, running as real GPU code — one key light, a depth-buffer
   shadow map with PCF, hemisphere ambient from <b>color.ambient.cool</b> and
   <b>color.ambient.warm</b>, fresnel glass with two-sided normals, ACES tone mapping and additive
   emissive glow. Hand-written GLSL: no three.js, no framework, nothing from a CDN, because your
-  own DEPENDENCIES.md forbids a foreign renderer. Every colour is a Zagkit token.
+  own DEPENDENCIES.md forbids a foreign renderer. Every colour is a Kintsura token.
 </p>
 
 <img src="shots-lab/hero.jpg" alt="Photonic scene, dark scheme, key light at 40 degrees">
@@ -33,7 +33,7 @@
   <b>The scene.</b> Analytic two-layer shadows on the substrate, contact occlusion at each footprint,
   fresnel glass on the chamber, emissive lenses on the emitters, cyan waveguide runs, procedural
   grid on the receiver. Under it: one 1024² shadow map, one 45° camera, and ray/AABB picking — the
-  same three jobs your renderer will have to do in Zag.
+  same three jobs your renderer will have to do in Sylor.
 </p>
 
 <h2>One light, and it is actually one light</h2>
