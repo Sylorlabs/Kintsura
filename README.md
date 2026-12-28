@@ -2,6 +2,7 @@
 
 ## Where to start
 
+- [Web materials and widgets](docs/WEB_MATERIALS.md) · Export all nine interactive scenes, wet paint and instruments with `python3 tools/export_web.py path/to/models out/kit`. Import `mountMaterial` from `kit/materials.mjs`.
 - [Many effects at once](docs/EFFECTS.md) · Share one fur skin across 1,000 controls and redraw a single press. For moving game effects, start with the [ES 3 instancing demo](demo/batch.zag) and [shader contract](docs/batch.md).
 - [Browser 3D](docs/WEB_SURFACE.md) · Export an interactive, rotatable skull, brain and cutaway with the same shaders and full geometry as the native viewer. Use this for websites. Run `python3 tools/export_surface.py path/to/models out/study` to get a standalone page and an embeddable module.
 - [Native 3D](docs/GPU.md) · Load a mesh once, choose a material, rotate and deform it, and test frame times. [Live demo](demo/live_gpu.zag) · [Surface shaders](docs/SURFACE.md).

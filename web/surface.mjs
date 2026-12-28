@@ -72,7 +72,7 @@ function renderer(gl, sources, meshes) {
       throw Error('ZagKit program: ' + gl.getProgramInfoLog(program));
     gl.useProgram(program);
     const u = {};
-    for (const name of ['spin', 'frame', 'part', 'wave', 'poke']) {
+    for (const name of ['spin', 'frame', 'part', 'wave', 'poke', 'albedo', 'finish']) {
       u[name] = gl.getUniformLocation(program, name);
       if (u[name] === null) throw Error('Missing surface uniform ' + name);
     }
@@ -100,7 +100,7 @@ function renderer(gl, sources, meshes) {
     const error = gl.getError();
     if (error !== gl.NO_ERROR) throw Error('WebGL initialization failed: ' + error);
 
-    function draw({yaw, pitch, layer, cut, opening, zoom, wave, poke}) {
+    function draw({yaw, pitch, layer, cut, opening, zoom, wave, poke, alloy}) {
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
       const span = layer === 'open' ? 392 : layer === 'cast' ? 300 : 250;
       const scale = zoom * Math.min(w, h) / span;
@@ -110,13 +110,17 @@ function renderer(gl, sources, meshes) {
       gl.uniform4f(u.spin, Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch));
       gl.uniform4f(u.frame, 2 * scale / w, 2 * scale / h, 0, 0);
       gl.uniform4fv(u.wave, wave);
-      gl.uniform4fv(u.poke, poke);
+      if (alloy) {
+        gl.uniform4f(u.albedo, .95, .64, .54, .24);
+        gl.uniform4f(u.finish, 1, .04, 0, 0);
+      } else gl.uniform4fv(u.poke, poke);
       for (const [name, material, side = 0] of layers[layer]) {
         if (layer === 'cutaway') {
           const x = Math.round(w * cut);
           gl.scissor(material ? x : 0, 0, material ? w - x : x, h);
         }
-        gl.uniform4f(u.part, material, opening, side, 1);
+        if (alloy) gl.uniform4f(u.poke, poke[0], poke[1], poke[2], material === 1 ? 1 : 0);
+        gl.uniform4f(u.part, alloy ? 3 : material, opening, side, 1);
         gl.bindVertexArray(arrays.get(name));
         const mesh = meshes.get(name);
         gl.drawElements(gl.TRIANGLES, mesh.count, mesh.wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
@@ -145,7 +149,7 @@ function validate(state, enabled) {
 // Owns a dedicated, CSS-sized canvas. No timer, readback or per-frame upload.
 export async function mountStudy(canvas, {
   assets = new URL('./', import.meta.url), layers: selection = Object.keys(layers),
-  drag = true, maxDpr = 2, signal, onError = console.error, ...initial
+  drag = true, maxDpr = 2, signal, onFrame, onError = console.error, ...initial
 } = {}) {
   const enabled = new Set(selection);
   const names = new Set();
@@ -171,7 +175,7 @@ export async function mountStudy(canvas, {
   entries.length = 0;
   let gpu = renderer(gl, sources, meshes);
   let frame = null, pointer = null, visible = true, destroyed = false;
-  function paint() {
+  function paint(time) {
     frame = null;
     if (!gpu || !visible || document.hidden) return;
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -181,6 +185,7 @@ export async function mountStudy(canvas, {
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     gpu.draw(state);
+    onFrame?.(time, state);
   }
   function schedule() {
     if (gpu && visible && !document.hidden && frame === null) frame = requestAnimationFrame(paint);

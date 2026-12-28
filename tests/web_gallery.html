@@ -1,0 +1,57 @@
+<!doctype html><meta charset="utf-8"><title>ZagKit • Browser integration test</title>
+<style>body{color:white;background:#19191f;font:14px system-ui}div{max-width:720px;--zk-height:364px}pre{white-space:pre-wrap}</style>
+<pre>Checking exported modules…</pre><div id="slot"></div><div id="paint"></div><div id="controls"></div>
+<script type=module>
+import {materials,mountMaterial,mountPaint,mountControls} from './kit/materials.mjs';
+const log=s=>document.querySelector('pre').textContent+='\n'+s;
+window.addEventListener('error',e=>log('FAIL '+e.message));
+window.addEventListener('unhandledrejection',e=>log('FAIL '+e.reason));
+const stage=document.querySelector('#slot');
+const frame=()=>new Promise(requestAnimationFrame);
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function check(value,message){if(!value)throw Error(message)}
+const actions={glass:['Sea glass','Lines','Prism'],water:['Drop'],lava:['Erupt'],sand:['Send wind'],turf:['Gust'],molasses:['Pour','Enamel','Emerald','Coral','Graphite','Gel','Molasses'],head:['Cast','Brain','Fluid pulse','Alloy','Cutaway','Fracture','Rejoin','Skull']};
+let current;
+const shots=materials.map(async item=>{const img=new Image();img.src=item.thumbnail;await img.decode()});
+const first=mountMaterial(stage,'head');
+mountMaterial(stage,'water').destroy();
+check(await first.ready===undefined,'stale mount');
+for(const {id} of materials){
+ current=mountMaterial(stage,id);
+ check(await current.ready,'missing API '+id);
+ const root=stage.firstElementChild.shadowRoot;
+ check(stage.childElementCount===1,'leak');
+ const owner=root.querySelector('.touch')?.firstElementChild.shadowRoot||root;
+ const canvas=owner.querySelector('canvas');
+ await frame();await frame();await frame();
+ check(canvas.width>300 && canvas.height>150,'missing size '+id);
+ for(const name of actions[id]||['Keep marks','Restore']){
+   const btn=[...owner.querySelectorAll('button')].find(b=>b.textContent===name);
+   check(btn,'missing '+name);
+   btn.click();await frame();await frame();
+ }
+ if(id==='head'||id==='molasses'){
+   const gl=canvas.getContext('webgl2');
+   if(gl)check(gl.getError()===gl.NO_ERROR,'GL error '+id);
+   else check(id==='molasses','WebGL unavailable');
+ }else{
+   const ctx=canvas.getContext('2d'),p=ctx.getImageData(canvas.width/2,canvas.height/2,32,32).data;
+   check(p.some((v,i)=>i%4!==3&&v>10),'blank '+id);
+ }
+ current.reset();
+ log('PASS '+id+' '+canvas.width+'×'+canvas.height);
+}
+await Promise.all(shots);
+const paintRoot=document.querySelector('#paint'),controlsRoot=document.querySelector('#controls');
+const paint=mountPaint(paintRoot),controls=mountControls(controlsRoot);
+check(paintRoot.firstElementChild.shadowRoot.querySelector('.wp-art canvas'),'paint');
+const rack=controlsRoot.firstElementChild.shadowRoot;
+for(let n=0;n<80&&rack.querySelector('.do').disabled;n++)await wait(100);
+rack.querySelector('.do').click();
+for(let n=0;n<80&&rack.querySelector('.do').disabled;n++)await wait(100);
+check(rack.querySelector('.msg').textContent.includes('7 passed'),'control test');
+log('PASS thumbnails, paint and control sequence');
+paint.destroy();controls.destroy();current.destroy();
+check(!stage.childElementCount&&!paintRoot.childElementCount&&!controlsRoot.childElementCount,'cleanup');
+log('PASS teardown');
+</script>

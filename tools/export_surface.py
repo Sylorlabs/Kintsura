@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('assets', type=Path)
     parser.add_argument('output', type=Path, help='new or empty folder')
+    parser.add_argument('--module-only', action='store_true')
     args = parser.parse_args()
     missing = [name for name in FILES if not (args.assets / name).is_file()]
     if missing:
@@ -30,10 +31,11 @@ def main():
     dest.mkdir(parents=True, exist_ok=True)
     for name in FILES:
         shutil.copyfile(args.assets / name, dest / name)
-    shutil.copyfile(ROOT / 'web/index.html', dest / 'index.html')
+    if not args.module_only:
+        shutil.copyfile(ROOT / 'web/index.html', dest / 'index.html')
     shutil.copyfile(ROOT / 'LICENSE', dest / 'LICENSE')
     (dest / 'surface.mjs').write_text(module, encoding='utf-8')
-    print(f'Prepared {dest}/index.html and {dest}/surface.mjs')
+    print(f'Prepared {dest}/surface.mjs')
 
 
 if __name__ == '__main__':
