@@ -27,7 +27,7 @@
 fn check(cond: bool, code: i32, fails: *i32) void {
     if (!cond) {
         _zag_print("  FAIL ");
-        _zag_println(_zag_i64_to_str(code as i64));
+        _zag_print_i64(code as i64); _zag_println("");
         fails.* = fails.* + 1;
     }
 }
@@ -147,6 +147,14 @@ fn main() i32 {
     let bent_c: m.V3 = glass.eval(lens, &fb, 48.0, 48.0, &cov);
     chk_vec(bent_c, flat_c, 1e-9, 141, fp);
 
+    // A matched index must not bend the backdrop even with nonzero gain.
+    let air: glass.Glass = lens;
+    air.ior = 1.0;
+    let straight: m.V3 = glass.eval(air, &fb, 77.0, 48.0, &cov);
+    chk_vec(straight, flat, 1e-8, 145, fp);
+    check(glass.lens_strength(1.33) < glass.lens_strength(1.5), 148, fp);
+    check(glass.lens_strength(1.5) < glass.lens_strength(1.77), 149, fp);
+
     // ── 4. dispersion splits the channels ──
     let disp: glass.Glass = neutral(16.0, 16.0, 64.0, 64.0);
     disp.refr = 1.05;
@@ -183,6 +191,15 @@ fn main() i32 {
     chk(c_out, 0.0, 1e-9, 171, fp);
     check(c_edge > 0.05 && c_edge < 0.95, 172, fp);
 
+    // A partially covered rim must never shine brighter than its peak.
+    let edge: glass.Glass = g;
+    edge.rim = 1.0;
+    edge.rim_w = 0.1;
+    let faint: m.V3 = glass.eval(edge, &fb, 15.6, 48.0, &c_edge);
+    check(c_edge > 0.0 && c_edge < 0.2 && faint.x < 2.2, 173, fp);
+    edge.refr = -1.0;
+    check(glass.snap_reach(edge) > 6.0, 174, fp);
+
     // ── 7. the shadow reaches exactly zero at its reach ──
     hdr.fb_clear(&fb, 0.5, 0.5, 0.5);
     let sg: glass.Glass = glass.glass_default(32.0, 32.0, 32.0, 32.0);
@@ -215,10 +232,31 @@ fn main() i32 {
     let sd2: sdf.Sd = sdf.squircle(50.0, 50.0, 30.0, 20.0, 4.5, 50.0, 50.0);
     chk(sd2.d, -20.0, 1e-7, 204, fp);
 
+    // Sweep pixel phase, exponent and scale. An axis-aligned cut of
+    // any superellipse has exactly the same box-filter coverage as a line.
+    let group: i32 = 0;
+    while (group < 9) {
+        let scale: f64 = ((group / 3) + 1) as f64;
+        let n: f64 = 2.0;
+        if (group % 3 == 1) { n = 4.5; }
+        if (group % 3 == 2) { n = 8.0; }
+        let i: i32 = -16;
+        while (i <= 16) {
+            let d: f64 = (i as f64) / 16.0;
+            let right: sdf.Sd = sdf.squircle(0.0, 0.0, 48.0 * scale, 21.0 * scale,
+                                             n, 48.0 * scale + d, 0.0);
+            let top: sdf.Sd = sdf.squircle(0.0, 0.0, 48.0 * scale, 21.0 * scale,
+                                           n, 0.0, 0.0 - 21.0 * scale - d);
+            chk(sdf.coverage(right.d), m.saturate(0.5 - d), 0.0001, 210 + group, fp);
+            chk(top.d, d, 0.0001, 220 + group, fp);
+            i = i + 1;
+        }
+        group = group + 1;
+    }
     hdr.fb_free(&fb);
 
     _zag_print("W3-5 GLASS failures=");
-    _zag_println(_zag_i64_to_str(fails as i64));
+    _zag_print_i64(fails as i64); _zag_println("");
     if (fails != 0) {
         _zag_println("W3-5 GLASS: FAIL");
         return 1;

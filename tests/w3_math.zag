@@ -17,7 +17,7 @@ fn close(a: f64, b: f64, tol: f64) bool {
 fn check(cond: bool, code: i32, fails: *i32) void {
     if (!cond) {
         _zag_print("  FAIL ");
-        _zag_println(_zag_i64_to_str(code as i64));
+        _zag_print_i64(code as i64);
         fails.* = fails.* + 1;
     }
 }
@@ -44,6 +44,15 @@ fn main() i32 {
     chk(m.sqrt_d(3.7e-5), 0.006082762530298219, 1e-9, 107, fp);
     chk(m.sqrt_fast(2.0), 1.4142135623730951, 1e-5, 108, fp);
     chk(m.inv_sqrt(4.0), 0.5, 1e-9, 109, fp);
+
+    // Both sides of every power-of-four transition, through large radii.
+    let j: i32 = 0;
+    while (j <= 19) {
+        let scale: f64 = m.pow2i(j - 9);
+        chk(m.sqrt_fast(0.25 * scale * scale), 0.5 * scale, 1e-7 * scale, 301, fp);
+        chk(m.sqrt_fast(3.999996000001 * scale * scale), 1.999999 * scale, 2e-7 * scale, 302, fp);
+        j = j + 1;
+    }
 
     // ── exp / log round trip ──
     chk(m.exp_d(0.0), 1.0, 1e-9, 110, fp);
@@ -162,7 +171,7 @@ fn main() i32 {
     check(m.fresnel_dielectric(0.0, 1.5) > 0.999, 184, fp);
 
     _zag_print("W3-1 MATH failures=");
-    _zag_println(_zag_i64_to_str(fails as i64));
+    _zag_print_i64(fails as i64);
 
     if (fails != 0) {
         _zag_println("W3-1 MATH: FAIL");

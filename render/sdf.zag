@@ -25,8 +25,8 @@
 // the shape's implicit function (1.0 exactly on the outline), so
 // d ~= (F - 1) / |grad F| is a Taylor step in the direction of the gradient.
 // It is exact on the outline, monotone, and *only* accurate within a few tens
-// of pixels of it: far away |grad F| flattens out and d saturates (a point
-// 300px outside a 720px panel reads as ~25px). Everything a *bevel* needs
+// of pixels of it: normals can turn quickly inside elongated shapes.
+// Everything a *bevel* needs
 // (anti-aliasing, slope, normal direction) is near-field, so that is fine — but
 // anything that needs a real far-field distance (a drop shadow that has to fade
 // to nothing, a hit test) must use `round_box`, whose distance is exact.
@@ -47,12 +47,14 @@ fn sd(d: f64, gx: f64, gy: f64) Sd {
 pub fn squircle(cx: f64, cy: f64, hw: f64, hh: f64, n: f64, px: f64, py: f64) Sd {
     let ax: f64 = m.abs_d(px - cx) / hw;
     let ay: f64 = m.abs_d(py - cy) / hh;
-    let an: f64 = m.powi_d(ax, 4) * 0.0 + m.pow_d(ax, n);
+    let an: f64 = m.pow_d(ax, n);
     let bn: f64 = m.pow_d(ay, n);
     let f: f64 = m.pow_d(an + bn, 1.0 / n);
-    // Outward gradient of F with respect to screen x/y.
-    let ex: f64 = n * m.pow_d(ax, n - 1.0) * m.sign_d(px - cx) / hw;
-    let ey: f64 = n * m.pow_d(ay, n - 1.0) * m.sign_d(py - cy) / hh;
+    // The derivative of the outer nth root cancels n and contributes
+    // F^(1-n). Without this factor the AA width at the axis was n pixels.
+    if (f < 1e-9) { return sd(0.0 - m.min_d(hw, hh), 0.0, 0.0); }
+    let ex: f64 = m.pow_d(ax / f, n - 1.0) * m.sign_d(px - cx) / hw;
+    let ey: f64 = m.pow_d(ay / f, n - 1.0) * m.sign_d(py - cy) / hh;
     let gm: f64 = m.len2_fast(ex, ey);
     // Deep interior: the gradient vanishes at the centre, so fall back to the
     // exact interior distance along the minor axis. Any value below the bevel

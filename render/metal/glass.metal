@@ -108,8 +108,8 @@ static inline float squircle_d(float cx, float cy, float hw, float hh, float n,
     float an = pow(ax, n);
     float bn = pow(ay, n);
     float f = pow(an + bn, 1.0f / n);
-    float ex = n * pow(ax, n - 1.0f) * sign(px - cx) / hw;
-    float ey = n * pow(ay, n - 1.0f) * sign(py - cy) / hh;
+    float ex = pow(ax / max(f, 1e-9f), n - 1.0f) * sign(px - cx) / hw;
+    float ey = pow(ay / max(f, 1e-9f), n - 1.0f) * sign(py - cy) / hh;
     float g = sqrt(ex * ex + ey * ey);
     float inr = min(hw, hh);
     if (g < 1e-9f) {
@@ -292,7 +292,7 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
     float bev = max(min(p.bevel, small * 0.85f), 0.5f);
     float thick = p.thickness * bev / max(p.bevel, 0.5f);
 
-    float depth = min(-sd, bev * 8.0f);
+    float depth = min(max(-sd, 0.5f * cov), bev * 8.0f);
     float u = sat(depth / bev);
     // Convex circular fillet: dh/du = q / sqrt(1-q^2).
     float q = 1.0f - u;
@@ -308,15 +308,12 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
     float nz = inv;
 
     // ── refraction (Snell) ──
-    float eta = 1.0f / p.ior;
-    float kk = max(1.0f - eta * eta * (1.0f - nz * nz), 0.0f);
-    float tk = sqrt(kk) - eta * nz;
-    float tlat = tk * sqrt(nx * nx + ny * ny);
-    float tz = eta + tk * nz;
-    float tanr = tlat / max(tz, 0.05f);
-    (void)tanr;
-    // ── the lens: D * (1-u)^3 (1 + 1.5u), C2 into the face (see glass.zag) ──
-    float lens_raw = thick * p.refr * 0.42f;
+    float index_n = max(p.ior, 1.0f);
+    float eta = 1.0f / index_n;
+    // Same bounded, index-sensitive 45 degree lens as render/glass.zag.
+    float sn = sqrt(2.0f * index_n * index_n - 1.0f);
+    float strength = 1.384598441f * (sn - 1.0f) / (sn + 1.0f);
+    float lens_raw = thick * p.refr * strength;
     float lens_cap = bev * 0.50f;
     float lr = lens_raw / lens_cap;
     float lens_d = lens_raw / sqrt(1.0f + lr * lr);
@@ -451,7 +448,7 @@ kernel void glass(device const float *backdrop [[buffer(0)]],
     float fneg = sat(-facing);
     float key_side = fpos * fpos * fpos;
     float far_side = fneg * fneg * fneg * 0.55f;
-    float rim_fall = exp(-depth / p.rimw);
+    float rim_fall = exp(-depth / max(p.rimw, 0.01f));
     float rim_term = p.rim * rim_fall * (0.16f + key_side + far_side) * (1.0f + 2.0f * pg)
                    * (1.0f - 0.35f * light);
     float glow_fall = exp(-depth / (bev * 0.42f));

@@ -154,7 +154,8 @@ pub fn sqrt_d(x: f64) f64 {
     return g4 * pow2i(k);
 }
 
-// Two-step version: ~1e-5 relative. For coverage AA and blur weights.
+// The third Newton step keeps the relative error under 1e-7 near the
+// scale transitions. Two steps can shift a 1000 px arc by 0.3 px.
 pub fn sqrt_fast(x: f64) f64 {
     if (x <= 0.0) { return 0.0; }
     let m: f64 = x;
@@ -164,7 +165,8 @@ pub fn sqrt_fast(x: f64) f64 {
     let g0: f64 = 0.5 * (m + 1.0);
     let g1: f64 = 0.5 * (g0 + m / g0);
     let g2: f64 = 0.5 * (g1 + m / g1);
-    return g2 * pow2i(k);
+    let g3: f64 = 0.5 * (g2 + m / g2);
+    return g3 * pow2i(k);
 }
 
 // 1/sqrt(x); one Newton step on the reciprocal form converges quadratically
@@ -178,9 +180,7 @@ pub fn inv_sqrt(x: f64) f64 {
 pub fn len2(x: f64, y: f64) f64 { return sqrt_d(x * x + y * y); }
 
 // Distance where 1e-4 relative is plenty: anti-aliasing bands, shadow falloff,
-// gradient normalisation. `sqrt_fast` is two Newton steps instead of four and
-// skips the final scale refinement, which on a 500k-pixel shadow pass is the
-// difference between a tenth of a second and half of one.
+// gradient normalisation. `sqrt_fast` uses three Newton steps instead of four.
 pub fn len2_fast(x: f64, y: f64) f64 { return sqrt_fast(x * x + y * y); }
 
 pub fn len3(x: f64, y: f64, z: f64) f64 { return sqrt_d(x * x + y * y + z * z); }
@@ -233,7 +233,7 @@ pub fn exp_d(x: f64) f64 {
     return exp2_d(x * 1.4426950408889634);
 }
 
-// log2 over (0, inf). Mantissa reduced to [1,2), then a degree-7 polynomial in
+// log2 over (0, inf). Mantissa reduced to [1,2), then a degree-15 polynomial in
 // (m-1)/(m+1) — the classic atanh form, accurate to ~1e-9 and well behaved at
 // both ends of the interval.
 pub fn log2_d(x: f64) f64 {
@@ -244,11 +244,12 @@ pub fn log2_d(x: f64) f64 {
     while (m < 1.0) { m = m * 2.0; k = k - 1; }
     let s: f64 = (m - 1.0) / (m + 1.0);
     let s2: f64 = s * s;
-    // ln(m)/ln(2) == (2/ln2) * (s + s^3/3 + s^5/5 + s^7/7)
+    // ln(m)/ln(2) == (2/ln2) * (s + s^3/3 + s^5/5 + ... + s^15/15)
     let inv: f64 = 2.8853900817779268;
     let acc: f64 = s * (1.0 + s2 * (0.3333333333333333 +
                                    s2 * (0.2 + s2 * (0.14285714285714285 +
-                                                     s2 * 0.1111111111111111))));
+                                                     s2 * (0.1111111111111111 + s2 * (0.09090909090909091 +
+                                                     s2 * (0.07692307692307693 + s2 * 0.06666666666666667)))))));
     return (k as f64) + acc * inv;
 }
 

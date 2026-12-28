@@ -72,7 +72,7 @@ pub struct Glass {
 
     // ── optics ──
     ior: f64,
-    // Refraction gain: 1.0 is Snell-correct for a thin lens, >1 exaggerates the
+    // Refraction gain: 1.0 uses the calibrated profile, >1 exaggerates the
     // lens the way a real thick slab with a rounded edge does.
     refr: f64,
     // Chromatic split at the peak bevel slope, as a fraction of the offset.
@@ -493,9 +493,8 @@ pub fn shadow_radius(g: Glass, hw: f64, hh: f64) f64 {
 //      h(u) = sqrt(1-(1-u)^2). Its slope is steepest at the rim and falls to
 //      zero on the face, so the lens is strongest exactly where liquid glass
 //      bends hardest, and it ramps over the whole band rather than a sliver.
-//   3. Snell refraction of the view ray through that surface. The lateral
-//      shift is thickness * tan(θi - θt), bounded (≈1.1 × thickness at the
-//      rim) however steep the surface gets, so there is no singular smear.
+//   3. Index-sensitive lens with a reference incidence angle of 45° and
+//      bounded C2 displacement up to half the bevel width.
 //   4. dispersion: three samples at slightly different shifts.
 //   5. vibrancy (saturation lift) and adaptive contrast on the transmission.
 //   6. Beer-Lambert absorption, Fresnel environment reflection, key + fill
@@ -503,6 +502,15 @@ pub fn shadow_radius(g: Glass, hw: f64, hh: f64) f64 {
 //      light, and the face sheen.
 //
 // Every term is mirrored line for line in render/metal/glass.metal.
+
+// tan(45° - asin(sin(45°)/n)), normalized to 0.42 for n = 1.5.
+// A matched medium has no bend. The gain is independent of local curvature.
+pub fn lens_strength(ior: f64) f64 {
+    if (ior <= 1.0) { return 0.0; }
+    if (ior == 1.5) { return 0.42; }
+    let k: f64 = m.sqrt_d(2.0 * ior * ior - 1.0);
+    return 1.384598440978022 * (k - 1.0) / (k + 1.0);
+}
 
 // Returns the material's linear-light colour at a frame position. `cov` (the
 // anti-aliased coverage) is written through the pointer; the caller blends.
@@ -524,7 +532,9 @@ pub fn eval(g: Glass, fb: @borrows *hdr.Fb, px: f64, py: f64, cov: *f64) m.V3 {
     let bev: f64 = m.max_d(m.min_d(g.bevel, small * 0.85), 0.5);
     let thick: f64 = g.thickness * bev / m.max_d(g.bevel, 0.5);
 
-    let depth: f64 = m.min_d(0.0 - s.d, bev * 8.0);
+    // Partial coverage shades the centroid of the covered interval. A
+    // negative depth used to amplify rim light outside the geometric edge.
+    let depth: f64 = m.min_d(m.max_d(0.0 - s.d, 0.5 * c), bev * 8.0);
     let u: f64 = m.saturate(depth / bev);
     // Convex circular fillet: h(u) = sqrt(1-(1-u)^2), dh/du = q / sqrt(1-q^2).
     // (A squircle fillet, (1-q^4)^1/4, concentrates all its slope in the last
@@ -551,29 +561,11 @@ pub fn eval(g: Glass, fb: @borrows *hdr.Fb, px: f64, py: f64, cov: *f64) m.V3 {
     let ny: f64 = nsy * inv;
     let nz: f64 = inv;
 
-    // ── refraction (Snell) ──
-    // View ray v = (0,0,-1). With eta = 1/ior and cos_i = nz, the refracted
-    // direction is t = eta*v + (eta*cos_i - sqrt(k))*n; its lateral part over
-    // its depth is tan(θi - θt). Positive `refr` shifts the sample toward the
-    // centre (a convex lens magnifies); negative pulls the outside in.
-    let eta: f64 = 1.0 / g.ior;
-    let kk: f64 = m.max_d(1.0 - eta * eta * (1.0 - nz * nz), 0.0);
-    let tk: f64 = m.sqrt_d(kk) - eta * nz;
-    let tlat: f64 = tk * m.len2(nx, ny);
-    let tz: f64 = eta + tk * nz;
-    let tanr: f64 = tlat / m.max_d(tz, 0.05);
-    let _tanr: f64 = tanr;
-    // ── the lens (refraction-first) ──
-    // The backdrop is displaced toward the centre by D * f(u) across the whole
-    // band, f(u) = (1-u)^3 (1 + 1.5u): f(0) = 1 at the rim, and f, f', f'' are
-    // all 0 at u = 1, so the displacement meets the flat face with no ring or
-    // step (C2) and straight lines behind the glass bend on one smooth curve.
-    // The slope peaks at 1.74 / band just inside the rim, so the edge magnifies
-    // the content under it (a thick convex lens) rather than smearing it. D is
-    // thickness * refr * 0.42 (snap_reach's reach), softly held under half
-    // the band: past D = band / 1.74 the mapping folds and the rim would show
-    // a mirrored seam.
-    let lens_raw: f64 = thick * g.refr * 0.42;
+    // Use the Snell displacement at a representative 45 degree incidence
+    // to scale the smooth lens. The bounded profile keeps the sampling
+    // map monotone at grazing angles, even on a narrow bevel.
+    let eta: f64 = 1.0 / m.max_d(g.ior, 1.0);
+    let lens_raw: f64 = thick * g.refr * lens_strength(g.ior);
     let lens_cap: f64 = bev * 0.50;
     let lr: f64 = lens_raw / lens_cap;
     let lens_d: f64 = lens_raw / m.sqrt_d(1.0 + lr * lr);
@@ -744,7 +736,7 @@ pub fn eval(g: Glass, fb: @borrows *hdr.Fb, px: f64, py: f64, cov: *f64) m.V3 {
     let fneg: f64 = m.saturate(0.0 - facing);
     let key_side: f64 = fpos * fpos * fpos;
     let far_side: f64 = fneg * fneg * fneg * 0.55;
-    let rim_fall: f64 = m.exp_d(0.0 - depth / g.rim_w);
+    let rim_fall: f64 = m.exp_d(0.0 - depth / m.max_d(g.rim_w, 0.01));
     let rim_term: f64 = g.rim * rim_fall * (0.16 + key_side + far_side) * (1.0 + 2.0 * pg)
                         * (1.0 - 0.35 * light);
     // Inner glow: the same light spread over the bevel, brighter toward the key.
@@ -999,7 +991,9 @@ pub fn scrim_strength_for(lum: f64, target: f64) f64 {
 // was 0.8 Mpx of snapshot, copy and downsample for nothing. render/gpu.zag's
 // `panel_layout` uses this function, so both paths cut the same region.
 pub fn snap_reach(g: Glass) f64 {
-    return g.thickness * g.refr * 0.42 * 1.9 + g.blur * 2.0 + 6.0;
+    let max_shift: f64 = m.min_d(m.abs_d(g.thickness * g.refr) * lens_strength(g.ior),
+                                    m.max_d(g.bevel, 0.5) * 0.5);
+    return max_shift * (1.0 + m.abs_d(g.dispersion)) + g.blur * 2.0 + 6.0;
 }
 
 pub fn paint(g0: Glass, fb: @borrows_mut *hdr.Fb) void {
