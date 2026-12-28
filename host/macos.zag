@@ -135,6 +135,9 @@ pub struct Window {
     // The event pump (`pump`): scroll accumulated since `take_scroll`, a ring of
     // key events (see `key_at`), the run-loop mode string, and flags.
     evq: @owned(_zag_free) *i64,
+    // UTF-8 for the first scalar of each key event, parallel to evq (up to 4 bytes).
+    textq: @owned(_zag_free) *u8,
+    textn: @owned(_zag_free) *i32,
     nkeys: i32,
     scroll_x: f64,
     scroll_y: f64,
@@ -362,7 +365,8 @@ pub fn open_scaled(title: @borrows []u8, cw: i32, ch: i32, sx: f64, sy: f64,
         .layer = layer, .mlayer = nil(), .ctx = ctx, .px = px, .w = cw, .h = ch,
         .ox = sx, .oy = sy, .scale = 1, .sc = sc, .pw = pw, .ph = ph, .mx = 0.0, .my = 0.0,
         .down = 0, .prev_down = 0, .press = 0, .release = 0, .ok = okv,
-        .evq = _zag_malloc(32 * 8) as *i64, .nkeys = 0, .scroll_x = 0.0, .scroll_y = 0.0,
+        .evq = _zag_malloc(32 * 8) as *i64, .textq = _zag_malloc(32 * 4) as *u8,
+        .textn = _zag_malloc(32 * 4) as *i32, .nkeys = 0, .scroll_x = 0.0, .scroll_y = 0.0,
         .mode = nil(), .launched = 0, .quit = 0, .resized = 0, .inside = 0,
     };
 }
@@ -629,9 +633,22 @@ pub fn set_resizable(w: @borrows_mut *Window, minw: i32, minh: i32, maxw: i32, m
 }
 
 // Push one key event: code | mods << 16 | codepoint << 20 (non-repeat only).
-fn key_push(w: @borrows_mut *Window, code: i64, mods: i64, cp: i64) void {
+fn key_push(w: @borrows_mut *Window, code: i64, mods: i64, cp: i64, utf8: @borrows *u8) void {
     if (w.*.nkeys >= 32) { return; }
-    w.*.evq[w.*.nkeys] = code | (mods << 16) | (cp << 20);
+    let ix: i32 = w.*.nkeys;
+    w.*.evq[ix] = code | (mods << 16) | (cp << 20);
+    let len: i32 = 0;
+    if (utf8 != nil()) {
+        let b: i32 = utf8[0] as i32;
+        if (b < 128) { len = 1; }
+        else if (b < 224) { len = 2; }
+        else if (b < 240) { len = 3; }
+        else { len = 4; }
+        let j: i32 = 0;
+        while (j < len && utf8[j] != 0) { w.*.textq[ix * 4 + j] = utf8[j]; j = j + 1; }
+        len = j;
+    }
+    w.*.textn[ix] = len;
     w.*.nkeys = w.*.nkeys + 1;
 }
 
@@ -698,7 +715,11 @@ pub fn pump(w: @borrows_mut *Window) i32 {
                     if (chars != nil()) { cp = first_scalar(msg0(chars, sel_slot(w, 78, "UTF8String"))); }
                     // cmd-W closes, cmd-Q quits; everything else is the app's.
                     if ((fl & 8) != 0 && (cp == 119 || cp == 113)) { w.*.quit = 1; }
-                    if (rep == 0) { key_push(w, code, fl, cp); }
+                    if (rep == 0) {
+                        let utf8: *u8 = nil();
+                        if (chars != nil()) { utf8 = msg0(chars, sel_slot(w, 78, "UTF8String")); }
+                        key_push(w, code, fl, cp, utf8);
+                    }
                 }
             } else {
                 let _sd: *u8 = send(w.*.win, s_send, ev, nil(), nil(), nil(), nil(), nil());
@@ -782,5 +803,8 @@ pub fn take_scroll_y(w: @borrows_mut *Window) f64 {
 // command 8; code is the hardware key code, codepoint the first character).
 pub fn key_count(w: @borrows *Window) i32 { return w.*.nkeys; }
 pub fn key_at(w: @borrows *Window, i: i32) i64 { return w.*.evq[i]; }
+pub fn key_text_len(w: @borrows *Window, i: i32) i32 { return w.*.textn[i]; }
+pub fn key_text_byte(w: @borrows *Window, i: i32, j: i32) u8 { return w.*.textq[i * 4 + j]; }
+pub fn key_text(w: @borrows *Window, i: i32) []u8 { return w.*.textq[i * 4..i * 4 + w.*.textn[i]]; }
 pub fn keys_clear(w: @borrows_mut *Window) void { w.*.nkeys = 0; }
 pub fn pointer_inside(w: @borrows *Window) i32 { return w.*.inside; }
