@@ -1,0 +1,59 @@
+// Native, headless sample renderer. Run from the repository root.
+@import("std:rt")
+@import("../core/math.zag") as m
+@import("../zk/material.zag") as mat
+@import("../zk/nature.zag") as nature
+@import("../render/png.zag") as png
+
+fn studio(r: m.V3, rough: f64) m.V3 {
+    let blur: f64 = 0.014 + 0.6 * rough * rough;
+    let axis: f64 = r.y + 0.3 * r.x;
+    let main: f64 = m.smoothstep(0.026 + blur, 0.026 - blur, m.abs_d(axis + 0.223))
+                  * m.smoothstep(0.05 + blur, -0.08 - blur, r.x);
+    let strip: f64 = m.smoothstep(0.012 + blur, 0.012 - blur, m.abs_d(r.x - 0.18 - 0.3 * r.y));
+    let fill: f64 = m.smoothstep(-0.11 + blur, -0.34 - blur, axis);
+    return m.v3_add(m.v3_scale(m.v3(1.0, 0.87, 0.75), 29.0 * main + 2.7 * fill),
+                    m.v3_scale(m.v3(1.0, 0.64, 0.24), 15.0 * strip + 0.006));
+}
+
+fn sample(mode: i32, x: f64, y: f64) mat.Surface {
+    if (mode == 0) { return nature.sand(x, y, 1.0); }
+    if (mode == 1) { return nature.turf(x, y, 1.0); }
+    let seconds: f64 = -1.0;
+    if (mode == 3) { seconds = 0.88; }
+    return nature.molasses_at(x, y, 1.0, x - 319.0, y - 158.0, seconds);
+}
+
+fn channel(v: f64) u8 {
+    return (255.0 * m.sqrt_d(m.saturate(v / (0.81 + 0.58 * v))) + 0.5) as u8;
+}
+
+fn frame(rgb: @borrows_mut *u8, mode: i32, path: @borrows []u8) i32 {
+    let view: m.V3 = m.v3(0.0, 0.0, 1.0);
+    let sun: m.V3 = m.v3_norm(m.v3(-0.48, -0.86, 0.66));
+    let i: i32 = 0;
+    while (i < 640 * 320) {
+        let x: f64 = (i % 640) as f64;
+        let y: f64 = (i / 640) as f64;
+        let s: mat.Surface = sample(mode, x, y);
+        let env: m.V3 = m.v3(0.12, 0.13, 0.16);
+        if (mode >= 2) { env = studio(mat.reflection(s, view), s.roughness); }
+        let ambient: m.V3 = mat.indirect(s, view, m.v3(0.48, 0.50, 0.55), env);
+        let c: m.V3 = m.v3_add(ambient, mat.direct(s, view, sun, m.v3(4.6, 4.1, 3.5)));
+        rgb[i * 3] = channel(c.x);
+        rgb[i * 3 + 1] = channel(c.y);
+        rgb[i * 3 + 2] = channel(c.z);
+        i = i + 1;
+    }
+    return png.write_rgb8(path, 640, 320, rgb);
+}
+
+fn main() i32 {
+    let rgb: *u8 = _zag_malloc(640 * 320 * 3) as *u8;
+    let rc: i32 = frame(rgb, 0, "out/sand.png");
+    if (rc == 0) { rc = frame(rgb, 1, "out/turf.png"); }
+    if (rc == 0) { rc = frame(rgb, 2, "out/molasses.png"); }
+    if (rc == 0) { rc = frame(rgb, 3, "out/molasses-ripple.png"); }
+    _zag_free(rgb as *i8);
+    return rc;
+}
