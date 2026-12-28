@@ -1,0 +1,270 @@
+// Orthographic study meshes. Each draw owns its horizontal cut interval.
+// Samples share depth across draws until the caller clears the frame.
+@import("std:rt")
+@import("../core/math.zag") as m
+
+fn word(src: @borrows []u8, p: i32) i32 {
+    return (src[p] as i32) + (src[p+1] as i32)*256;
+}
+
+fn index_at(src: @borrows []u8, p: i32, stride: i32) i32 {
+    let v: i32 = word(src,p);
+    if (stride == 4) {
+        let hi: i32 = word(src,p+2);
+        if (hi >= 32768) { return -1; }
+        v = v + hi*65536;
+    }
+    return v;
+}
+
+// Check the entire stream before changing the target. No alignment required.
+pub fn valid(src: @borrows []u8) bool {
+    if (src.len < 8) { return false; }
+    let n: i32 = index_at(src,0,4);
+    let count: i32 = index_at(src,4,4);
+    if (n <= 0 || n > 300000 || count <= 0 || count % 3 != 0) { return false; }
+    let stride: i32 = 2;
+    if (n >= 65536) { stride = 4; }
+    let p: i32 = 8 + n*10;
+    let end: i64 = (p as i64) + (count as i64)*(stride as i64);
+    if (end > 2147483647 || end != (src.len as i64)) { return false; }
+    while (p < end as i32) {
+        let i: i32 = index_at(src,p,stride);
+        if (i < 0 || i >= n) { return false; }
+        p = p + stride;
+    }
+    return true;
+}
+
+@resource
+pub struct Frame {
+    w: i32, h: i32,
+    depth: @owned(_zag_free) *f64,
+    samples: @owned(_zag_free) *u8,
+    rgb: @owned(_zag_free) *u8,
+}
+
+fn reset(d: @borrows_mut *f64, s: @borrows_mut *u8, pixels: i32, red: u8, green: u8, blue: u8) void {
+    let i: i32 = 0;
+    while (i < pixels*4) {
+        d[i] = -10000000000.0;
+        s[i*3] = red;
+        s[i*3+1] = green;
+        s[i*3+2] = blue;
+        i = i+1;
+    }
+}
+
+pub fn clear(f: @borrows_mut *Frame, red: u8, green: u8, blue: u8) void {
+    reset(f.*.depth,f.*.samples,f.*.w*f.*.h,red,green,blue);
+}
+
+pub fn init(w: i32, h: i32) Frame {
+    let n: i32 = 0;
+    if (w > 0 && h > 0) {
+        if (w <= 8388608 / h) { n = w*h; }
+    }
+    let size: i32 = n;
+    if (size == 0) { size = 1; }
+    let d: *f64 = _zag_malloc(size*32) as *f64;
+    let s: *u8 = _zag_malloc(size*12) as *u8;
+    let r: *u8 = _zag_malloc(size*3) as *u8;
+    let width: i32 = 0;
+    let height: i32 = 0;
+    if (n > 0 && d != 0 as *f64 && s != 0 as *u8 && r != 0 as *u8) {
+        width = w;
+        height = h;
+    }
+    reset(d,s,width*height,0,0,0);
+    return Frame{ .w = width, .h = height, .depth = d, .samples = s, .rgb = r };
+
+}
+
+pub fn destroy(f: @consumes *Frame) void {
+    _zag_free(f.*.depth as *i8);
+    _zag_free(f.*.samples as *i8);
+    _zag_free(f.*.rgb as *i8);
+}
+
+pub struct Layer {
+    cx: f64, cy: f64, scale: f64, yaw: f64, pitch: f64, dz: f64,
+    left: i32, right: i32,
+    red: f64, green: f64, blue: f64, ambient: f64, gloss: f64,
+}
+
+pub fn layer(w: i32, h: i32, scale: f64) Layer {
+    return Layer{ .cx = (w as f64)*0.5, .cy = (h as f64)*0.5, .scale = scale,
+        .yaw = 0.0, .pitch = 0.0, .dz = 0.0, .left = 0, .right = w,
+        .red = 220.0, .green = 163.0, .blue = 136.0, .ambient = 0.38, .gloss = 58.0 };
+}
+
+fn position(q: i32) f64 {
+    if (q >= 32768) { return ((q-65536) as f64)/200.0; }
+    return (q as f64)/200.0;
+}
+
+fn signed(q: u8) f64 {
+    let i: i32 = q as i32;
+    if (i >= 128) { return ((i-256) as f64)/127.0; }
+    return (i as f64)/127.0;
+}
+
+// Store projected XYZ and lit RGB once per vertex.
+fn project(src: @borrows []u8, n: i32, a: Layer, p: @borrows_mut *f64) void {
+    let c: f64 = m.cos_d(a.yaw);
+    let s: f64 = m.sin_d(a.yaw);
+    let ct: f64 = m.cos_d(a.pitch);
+    let st: f64 = m.sin_d(a.pitch);
+    // cos_d uses a truncated series. Keep the identity exact for edge samples.
+    if (a.yaw == 0.0) { c = 1.0; }
+    if (a.pitch == 0.0) { ct = 1.0; }
+    let i: i32 = 0;
+    while (i < n) {
+        let k: i32 = i*6;
+        let x: f64 = position(word(src,8+k));
+        let y: f64 = position(word(src,10+k));
+        let z: f64 = position(word(src,12+k));
+        let rz: f64 = z*c-x*s;
+        p[k] = (a.cx + a.scale*(x*c+z*s))*2.0;
+        p[k+1] = (a.cy - a.scale*(y*ct-rz*st))*2.0;
+        p[k+2] = rz*ct+y*st+a.dz;
+        let j: i32 = 8+n*6+i*4;
+        let nx: f64 = -signed(src[j]);
+        let ny: f64 = -signed(src[j+1]);
+        let nz: f64 = -signed(src[j+2]);
+        let ao: f64 = m.saturate(signed(src[j+3]));
+        let u: f64 = nx*c+nz*s;
+        let t: f64 = nz*c-nx*s;
+        let v: f64 = ny*ct-t*st;
+        let w: f64 = t*ct+ny*st;
+        let key: f64 = m.saturate(-0.46*u+0.71*v+0.52*w);
+        let fill: f64 = m.saturate(0.85*u+0.18*v+0.36*w);
+        let light: f64 = (a.ambient+(1.0-a.ambient)*(key+0.32*fill))*(0.25+0.75*ao);
+        let shine: f64 = a.gloss*ao*m.powi_d(m.saturate(-0.27*u+0.41*v+0.871*w),28);
+        p[k+3] = a.red*light+shine;
+        p[k+4] = a.green*light+shine;
+        p[k+5] = a.blue*light+shine;
+        i = i+1;
+    }
+}
+
+fn triangle(f: @borrows_mut *Frame, p: @borrows *f64, i: i32, j: i32, k: i32, lo: i32, hi: i32) void {
+    let x: f64 = p[i];
+    let y: f64 = p[i+1];
+    let ax: f64 = p[j]-x;
+    let ay: f64 = p[j+1]-y;
+    let bx: f64 = p[k]-x;
+    let by: f64 = p[k+1]-y;
+    let det: f64 = ax*by-bx*ay;
+    if (det <= 0.00000001) { return; }
+    let left: i32 = m.clamp_d(m.min_d(x,m.min_d(p[j],p[k])),lo as f64,hi as f64) as i32;
+    let right: i32 = m.clamp_d(m.max_d(x,m.max_d(p[j],p[k]))+1.0,lo as f64,hi as f64) as i32;
+    let row: i32 = m.clamp_d(m.min_d(y,m.min_d(p[j+1],p[k+1])),0.0,(f.*.h*2) as f64) as i32;
+    let bottom: i32 = m.clamp_d(m.max_d(y,m.max_d(p[j+1],p[k+1]))+1.0,0.0,(f.*.h*2) as f64) as i32;
+    while (row < bottom) {
+        let dy: f64 = (row as f64)+0.5-y;
+        let col: i32 = left;
+        while (col < right) {
+            let dx: f64 = (col as f64)+0.5-x;
+            let u: f64 = (dx*by-dy*bx)/det;
+            let v: f64 = (dy*ax-dx*ay)/det;
+            let w: f64 = 1.0-u-v;
+            if (u >= -0.00000001 && v >= -0.00000001 && w >= -0.00000001) {
+                let z: f64 = w*p[i+2]+u*p[j+2]+v*p[k+2];
+                let at: i32 = row*f.*.w*2+col;
+                if (z > f.*.depth[at]) {
+                    f.*.depth[at] = z;
+                    let ch: i32 = 3;
+                    while (ch < 6) {
+                        let color: f64 = w*p[i+ch]+u*p[j+ch]+v*p[k+ch];
+                        f.*.samples[at*3+ch-3] = (m.clamp_d(color,0.0,255.0)+0.5) as i32 as u8;
+                        ch = ch+1;
+                    }
+                }
+            }
+            col = col+1;
+        }
+        row = row+1;
+    }
+}
+
+pub fn draw(f: @borrows_mut *Frame, src: @borrows []u8, a: Layer) bool {
+    if (f.*.w == 0 || !valid(src)) { return false; }
+    if (a.left < 0 || a.right > f.*.w || a.left > a.right) { return false; }
+    if (a.left == a.right) { return true; }
+    let n: i32 = index_at(src,0,4);
+    let stride: i32 = 2;
+    if (n >= 65536) { stride = 4; }
+    let p: *f64 = _zag_malloc(n*48) as *f64;
+    let ok: bool = p != 0 as *f64;
+    if (ok) {
+        project(src,n,a,p);
+        let t: i32 = 8+n*10;
+        while (t < (src.len as i32)) {
+            triangle(f,p,index_at(src,t,stride)*6,index_at(src,t+stride,stride)*6,
+                     index_at(src,t+2*stride,stride)*6,a.left*2,a.right*2);
+            t = t+3*stride;
+        }
+    }
+    _zag_free(p as *i8);
+    return ok;
+}
+
+// Average the four samples inside each output pixel only.
+pub fn resolve(f: @borrows_mut *Frame) void {
+    let stride: i32 = f.*.w*6;
+    let i: i32 = 0;
+    while (i < f.*.w*f.*.h) {
+        let a: i32 = (i+(i / f.*.w)*f.*.w)*6;
+        let ch: i32 = 0;
+        while (ch < 3) {
+            let k: i32 = a+ch;
+            let sum: i32 = (f.*.samples[k] as i32)+(f.*.samples[k+3] as i32)
+                +(f.*.samples[k+stride] as i32)+(f.*.samples[k+stride+3] as i32);
+            f.*.rgb[i*3+ch] = ((sum+2)/4) as u8;
+            ch = ch+1;
+        }
+        i = i+1;
+    }
+}
+
+// Fit both layers in the same rotated coordinate system, before clipping.
+// A caller with a single mesh supplies an empty second slice.
+pub struct Bounds { xmin: f64, xmax: f64, ymin: f64, ymax: f64, }
+
+fn extend(b: @borrows_mut *Bounds, src: @borrows []u8, yaw: f64, pitch: f64) void {
+    let n: i32 = index_at(src,0,4);
+    let c: f64 = m.cos_d(yaw);
+    let s: f64 = m.sin_d(yaw);
+    let ct: f64 = m.cos_d(pitch);
+    let st: f64 = m.sin_d(pitch);
+    if (yaw == 0.0) { c = 1.0; }
+    if (pitch == 0.0) { ct = 1.0; }
+    let i: i32 = 8;
+    while (i < 8+n*6) {
+        let x: f64 = position(word(src,i));
+        let y: f64 = position(word(src,i+2));
+        let z: f64 = position(word(src,i+4));
+        let u: f64 = x*c+z*s;
+        let v: f64 = y*ct-(z*c-x*s)*st;
+        b.*.xmin = m.min_d(b.*.xmin,u);
+        b.*.xmax = m.max_d(b.*.xmax,u);
+        b.*.ymin = m.min_d(b.*.ymin,v);
+        b.*.ymax = m.max_d(b.*.ymax,v);
+        i = i+6;
+    }
+}
+
+pub fn fit(a: @borrows_mut *Layer, w: i32, h: i32, base: @borrows []u8, shell: @borrows []u8) bool {
+    if (w <= 0 || h <= 0 || !valid(base)) { return false; }
+    if (shell.len > 0 && !valid(shell)) { return false; }
+    let b: Bounds = Bounds{ .xmin = 1000.0, .xmax = -1000.0, .ymin = 1000.0, .ymax = -1000.0 };
+    extend(&b,base,a.*.yaw,a.*.pitch);
+    if (shell.len > 0) { extend(&b,shell,a.*.yaw,a.*.pitch); }
+    if (b.xmax <= b.xmin || b.ymax <= b.ymin) { return false; }
+    let scale: f64 = 0.9*m.min_d((w as f64)/(b.xmax-b.xmin),(h as f64)/(b.ymax-b.ymin));
+    a.*.scale = scale;
+    a.*.cx = ((w as f64)-scale*(b.xmin+b.xmax))*0.5;
+    a.*.cy = ((h as f64)+scale*(b.ymin+b.ymax))*0.5;
+    return true;
+}

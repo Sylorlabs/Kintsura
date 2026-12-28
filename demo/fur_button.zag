@@ -1,0 +1,17 @@
+@import("std:rt")
+@import("../render/hdr.zag") as hdr
+@import("../render/png.zag") as png
+@import("../zk/fur.zag") as fur
+
+fn main() i32 {
+    let fb: hdr.Fb = hdr.fb_new_scaled(360, 200, 2.0);
+    hdr.fb_clear(&fb, 0.036, 0.041, 0.062);
+    let style: fur.Fur = fur.defaults();
+    fur.button(&fb, 64.0, 46.0, 232.0, 108.0, style);
+    let rgb: *u8 = _zag_malloc(720 * 400 * 3) as *u8;
+    hdr.fb_to_rgb8(&fb, rgb);
+    let rc: i32 = png.write_rgb8("out/fur_button.png", 720, 400, rgb);
+    _zag_free(rgb as *i8);
+    hdr.fb_free(&fb);
+    return rc;
+}

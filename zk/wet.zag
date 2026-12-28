@@ -1,0 +1,51 @@
+// Per-contact wet pigment transport. Retain one Cell per canvas pixel
+// and one carried RGB vector per bristle. Colors and amounts are in [0,1].
+@import("../core/math.zag") as m
+@import("material.zag") as mat
+
+pub struct Cell {
+    pigment: m.V3,
+    height: f64,
+    wetness: f64,
+}
+
+pub struct Contact {
+    cell: Cell,
+    carried: m.V3,
+}
+
+pub fn blank(paper: m.V3) Cell {
+    return Cell{ .pigment = paper, .height = 0.0, .wetness = 0.0 };
+}
+
+pub fn load(distance: f64, length: f64) f64 {
+    if (length <= 0.0) { return 0.0; }
+    return m.saturate((1.0 - distance / length) * 2.3);
+}
+
+// Reset previous coverage at the start of a stroke. Within that stroke
+// store max(previous, coverage) per pixel to prevent repeated overprinting.
+// Fold the radial mask, bristle texture, load and opacity into coverage.
+pub fn deposit(cell: Cell, carried: m.V3, source: m.V3, previous: f64,
+    coverage: f64, moisture: f64, body: f64, ridge: f64) Contact {
+    let old: f64 = m.saturate(previous);
+    let delta: f64 = m.saturate(coverage) - old;
+    if (delta <= 0.0001) { return Contact{ .cell = cell, .carried = carried }; }
+    let alpha: f64 = delta / (1.0 - old);
+    let wet: f64 = m.saturate(moisture);
+    let pickup: f64 = 0.51 * wet * cell.wetness;
+    let p: m.V3 = cell.pigment;
+    let mixed: m.V3 = m.v3(m.sqrt_d(p.x * carried.x), m.sqrt_d(p.y * carried.y), m.sqrt_d(p.z * carried.z));
+    let pigment: m.V3 = m.v3_lerp(p, m.v3_lerp(carried, mixed, pickup), alpha);
+    let height: f64 = cell.height * (1.0 - 0.26 * alpha) + (180.0 / 255.0) * m.saturate(body) * ridge * delta;
+    let next: Cell = Cell{ .pigment = pigment, .height = m.saturate(height), .wetness = m.mix_d(cell.wetness, wet, alpha) };
+    let transfer: m.V3 = m.v3_lerp(carried, p, pickup * 0.055);
+    let refill: m.V3 = m.v3_scale(m.v3_sub(source, carried), 0.033);
+    return Contact{ .cell = next, .carried = m.v3_add(transfer, refill) };
+}
+
+pub fn shade(center: Cell, left: Cell, right: Cell, above: Cell, below: Cell) mat.Surface {
+    let x: f64 = 3.57 * (left.height - right.height);
+    let y: f64 = 3.57 * (above.height - below.height);
+    return mat.surface(center.pigment, m.v3(x, y, 1.0), 0.79 - 0.55 * center.wetness, 0.0, m.v3(0.0, 0.0, 0.0));
+}

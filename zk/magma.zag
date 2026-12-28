@@ -1,0 +1,32 @@
+// Inverse material map for dragging a viscous sheet. Coordinates and brush
+// radius use the same units. Sample crust and heat at the returned point.
+// To compose strokes, trace the most recent segment FIRST.
+@import("../core/math.zag") as m
+
+// Curl of (dx*y - dy*x) * (1-r²)^3, in brush space. A translating
+// core displaces material into counter-rotating lobes on either side.
+fn velocity(x: f64, y: f64, dx: f64, dy: f64) m.V2 {
+    let q: f64 = 1.0 - x*x - y*y;
+    if (q <= 0.0) { return m.v2(0.0, 0.0); }
+    let spin: f64 = 6.0 * (dx*y - dy*x);
+    return m.v2(q*q*(q*dx - spin*y), q*q*(q*dy + spin*x));
+}
+
+// Midpoint backtrace, including translation of the brush at half time.
+pub fn source(p: m.V2, start: m.V2, end: m.V2, radius: f64) m.V2 {
+    if (radius <= 0.0) { return p; }
+    let delta: m.V2 = m.v2_sub(end, start);
+    let n: i32 = m.min_d(4096.0, 1.0 + 10.0*m.v2_len(delta)/radius) as i32;
+    let step: m.V2 = m.v2_scale(delta, 1.0/(n as f64));
+    let pos: m.V2 = p;
+    let i: i32 = 0;
+    while (i < n) {
+        let at: m.V2 = m.v2_sub(end, m.v2_scale(step, i as f64));
+        let r: m.V2 = m.v2_scale(m.v2_sub(pos, at), 1.0/radius);
+        let v: m.V2 = velocity(r.x, r.y, step.x, step.y);
+        let mid: m.V2 = m.v2_add(r, m.v2_scale(m.v2_sub(step, v), 0.5/radius));
+        pos = m.v2_sub(pos, velocity(mid.x, mid.y, step.x, step.y));
+        i = i + 1;
+    }
+    return pos;
+}

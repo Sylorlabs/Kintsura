@@ -1,5 +1,12 @@
 # Zagkit
 
+## Where to start
+
+- [Fur buttons](docs/FUR.md) · The [tiny demo](demo/fur_button.zag) draws a button with `fur.button`. Change the style or advance a press with elapsed seconds. The caller handles input.
+- [3D mesh viewer](docs/MESH.md) · Use `study.save` for a framed cutaway or control projection, lighting and clipping with `mesh`. [Rendering example](demo/mesh.zag).
+- [Wet paint](zk/wet.zag) · Mix carried pigment, wetness and paint height. [Brush tests](tests/wet.zag).
+- [Moving lava](zk/magma.zag) · Transport the crust and molten material together. [Transport tests](tests/magma.zag).
+
 ## Interactive materials
 
 **For an interactive UI**, copy [demo/matter_live.zag](demo/matter_live.zag) to a new file under `demo/`. Edit the three recipes passed to `viewer.show`. ZagKit handles the fields, gestures and cleanup. For example, import `@import("../core/math.zag") as m` and replace the body of main with
