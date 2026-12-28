@@ -46,6 +46,7 @@
 @import("ui/anim.zag") as anim
 @import("render/hdr.zag") as hdr
 @import("render/gpu.zag") as gp
+@import("zk/window.zag") as win
 @import("zk/state.zag") as state
 @import("zk/rec.zag") as rec
 @import("zk/theme.zag") as th
@@ -108,7 +109,7 @@ pub enum Hue { auto, blue, green, orange, yellow, red, pink, purple, indigo, tea
 pub enum Fit { fill, contain, cover }
 // Editing keys a host delivers (zk.input_key).
 pub enum Key { backspace, delete, left, right, home, end, enter, escape, tab, select_all,
-               shift_left, shift_right }
+               shift_left, shift_right, up, down, page_up, page_down }
 pub enum Icon { none, sun_lo, sun_hi, speaker, speaker_hi, moon, tone, check, play, pause, back, forward,
                 display, headphones, keyboard, trackpad,
                 chevron, chevron_left, chevron_down, updown, plus, minus, xmark, search, person,
@@ -1114,8 +1115,12 @@ pub fn input(ui: @borrows_mut *Ui, wheel_dx: f64, wheel_dy: f64, key: i64) void 
     if (code == 117) { input_key(ui, Key.delete); return; }
     if (code == 123) { if (shift) { input_key(ui, Key.shift_left); } else { input_key(ui, Key.left); } return; }
     if (code == 124) { if (shift) { input_key(ui, Key.shift_right); } else { input_key(ui, Key.right); } return; }
-    if (code == 115 || code == 126) { input_key(ui, Key.home); return; }
-    if (code == 119 || code == 125) { input_key(ui, Key.end); return; }
+    if (code == 126) { input_key(ui, Key.up); return; }
+    if (code == 125) { input_key(ui, Key.down); return; }
+    if (code == 116) { input_key(ui, Key.page_up); return; }
+    if (code == 121) { input_key(ui, Key.page_down); return; }
+    if (code == 115) { input_key(ui, Key.home); return; }
+    if (code == 119) { input_key(ui, Key.end); return; }
     if (code == 36 || code == 76) { input_key(ui, Key.enter); return; }
     if (code == 53) { input_key(ui, Key.escape); return; }
     if (code == 48) { input_key(ui, Key.tab); return; }
@@ -1150,6 +1155,10 @@ pub fn input_key(ui: @borrows_mut *Ui, k: Key) void {
     if (k == Key.select_all) { c = 9; }
     if (k == Key.shift_left) { c = 10; }
     if (k == Key.shift_right) { c = 11; }
+    if (k == Key.up) { c = 12; }
+    if (k == Key.down) { c = 13; }
+    if (k == Key.page_up) { c = 14; }
+    if (k == Key.page_down) { c = 15; }
     ui.*.keys[ui.*.n_key_p] = c;
     ui.*.n_key_p = ui.*.n_key_p + 1;
 }
@@ -2151,6 +2160,12 @@ fn lrow(ui: @borrows_mut *Ui, i: Icon, title: @borrows []u8, sub: @borrows []u8,
     let rh: f64 = row_h(ui);
     if (sub.len > 0) { rh = rh + 12.0; }
     if (person) { rh = row_h(ui) + 16.0; }
+    let _row: i32 = row_body(ui, i, title, sub, value, chevron, person, h, sl, d0, rh);
+    return hit;
+}
+
+fn row_body(ui: @borrows_mut *Ui, i: Icon, title: @borrows []u8, sub: @borrows []u8, value: @borrows []u8,
+            chevron: bool, person: bool, h: i64, sl: i32, d0: i32, rh: f64) i32 {
     let inset: f64 = row_inset(ui);
     let row: i32 = open(ui, 1, ROW_GAP(), 0.0, rec.K_LROW());
     rec.set_ph(&ui.*.rc, row, h);
@@ -2196,7 +2211,7 @@ fn lrow(ui: @borrows_mut *Ui, i: Icon, title: @borrows []u8, sub: @borrows []u8,
         rec.set_role(&ui.*.rc, cv, th.R_SECONDARY());
     }
     stk.close(&ui.*.st);
-    return hit;
+    return row;
 }
 
 // A tappable row: leading tile, title over subtitle, trailing value, chevron.
@@ -2513,9 +2528,9 @@ fn field_edit(ui: @borrows_mut *Ui, f: i32) void {
             else if (code == 3 && c < len) { nc = c + 1; }
             fm_set(ui, f, 2, nc as i64);
             fm_set(ui, f, 3, nc as i64);
-        } else if (code == 4) {
+        } else if (code == 4 || code == 12) {
             fm_set(ui, f, 2, 0); fm_set(ui, f, 3, 0);
-        } else if (code == 5) {
+        } else if (code == 5 || code == 13) {
             fm_set(ui, f, 2, len as i64); fm_set(ui, f, 3, len as i64);
         } else if (code == 6) {
             fm_set(ui, f, 4, ui.*.io.frame);
@@ -2775,6 +2790,87 @@ pub fn scroll(ui: @borrows_mut *Ui, a: Axis) void {
     if (!vert) { code = 2; }
     stk.set_scroll(&ui.*.st, id, code, off, false);
     rec.set_lane(&ui.*.rc, id, 0, code as f64);
+}
+
+// A fixed-height virtual list. Declare [first, end) with virtual_row, then
+// end_list. Selection is controlled by the app. Activation lasts one frame.
+pub struct VirtualList {
+    first: i32,
+    end: i32,
+    count: i32,
+    selected: i32,
+    activated: i32,
+    slot: i32,
+    height: f64,
+}
+
+pub fn virtual_list(ui: @borrows_mut *Ui, count: i32, selected: i32) VirtualList {
+    scroll(ui, Axis.vertical);
+    let id: i32 = stk.open_id(&ui.*.st);
+    let sl: i32 = rec.slot(&ui.*.rc, id);
+    let height: f64 = row_h(ui) + 12.0;
+    let vp: f64 = state.rect_h(&ui.*.io, sl);
+    if (vp <= 0.0) { vp = ui.*.h_pt; }
+    let page: i32 = (vp / height) as i32;
+    if (page < 1) { page = 1; }
+    let sel: i32 = win.bound(count, selected);
+    let reveal: i32 = 0 - 1;
+    let act: i32 = 0 - 1;
+    if (sl >= 0 && ui.*.io.press != 0 && ui.*.io.hover == sl) { ui.*.focus = sl; }
+    let k: i32 = 0;
+    while (sl >= 0 && ui.*.focus == sl && k < ui.*.n_key) {
+        let c: i64 = ui.*.keys[KEY_CAP() + k];
+        if (c == 7) { ui.*.focus = 0 - 1; }
+        if (c == 6) { act = sel; }
+        if (c == 4 || c == 5 || (c >= 12 && c <= 15)) {
+            if (c == 4) { sel = win.bound(count, 0); }
+            if (c == 5 && count > 0) { sel = win.bound(count, count - 1); }
+            if (c == 12) { sel = win.move_by(count, sel, 0 - 1); }
+            if (c == 13) { sel = win.move_by(count, sel, 1); }
+            if (c == 14) { sel = win.move_by(count, sel, 0 - page); }
+            if (c == 15) { sel = win.move_by(count, sel, page); }
+            reveal = sel;
+        }
+        k = k + 1;
+    }
+    let off: f64 = state.spring_val(&ui.*.io, sl, 0);
+    let r: win.Range = win.visible(count, height, vp, ui.*.h_pt, off, reveal);
+    if (reveal >= 0 || off != r.offset) {
+        state.lane_set(&ui.*.io, sl, 0, r.offset, 0.0);
+        stk.set_scroll(&ui.*.st, id, 1, r.offset, false);
+    }
+    if (r.first > 0) {
+        let _top: i32 = leaf(ui, rec.K_SPACER(), 0.0, height * (r.first as f64));
+    }
+    return VirtualList{ .first = r.first, .end = r.end, .count = count, .selected = sel,
+                        .activated = act, .slot = sl, .height = height };
+}
+
+// item is a stable model ID. A recycled slot must never inherit a press.
+pub fn virtual_row(ui: @borrows_mut *Ui, rows: @borrows_mut *VirtualList, index: i32, item: i32,
+                   i: Icon, title: @borrows []u8, sub: @borrows []u8, value: @borrows []u8) void {
+    if (index < rows.*.first || index >= rows.*.end) { return; }
+    let parent: i32 = stk.open_id(&ui.*.st);
+    let d0: i32 = ui.*.io.dups;
+    let sl: i32 = state.row_slot(&ui.*.io, rec.ph(&ui.*.rc, parent), index - rows.*.first, item);
+    let h: i64 = state.mix(rec.ph(&ui.*.rc, parent), item as i64);
+    if (state.clicked(&ui.*.io, sl)) {
+        ui.*.focus = rows.*.slot;
+        rows.*.selected = index;
+        rows.*.activated = index;
+    }
+    let row: i32 = row_body(ui, i, title, sub, value, false, false, h, sl, d0, rows.*.height);
+    rec.set_lane(&ui.*.rc, row, 4, (index as f64) + 1.0);
+}
+
+pub fn end_list(ui: @borrows_mut *Ui, rows: VirtualList) void {
+    let id: i32 = stk.open_id(&ui.*.st);
+    rec.set_lane(&ui.*.rc, id, 4, (rows.selected as f64) + 1.0);
+    rec.set_lane(&ui.*.rc, id, 5, b2f(rows.slot >= 0 && ui.*.focus == rows.slot));
+    if (rows.end < rows.count) {
+        let _bottom: i32 = leaf(ui, rec.K_SPACER(), 0.0, rows.height * ((rows.count - rows.end) as f64));
+    }
+    close(ui);
 }
 
 // Keep the scroll just opened pinned to its end (a chat transcript) until the
@@ -3466,7 +3562,7 @@ fn place_overlays(ui: @borrows_mut *Ui) void {
 }
 
 // A paint/hit traversal's clip stack: scroll viewports clip their subtree.
-struct Clip {
+pub struct Clip {
     on: bool,
     x0: f64,
     y0: f64,
@@ -3863,6 +3959,12 @@ fn paint_node(ui: @borrows_mut *Ui, i: i32) void {
         let hot: f64 = state.spring(&ui.*.io, sl, 0, b2f(state.hovered(&ui.*.io, sl)), 240.0, 26.0);
         let prs: f64 = state.spring(&ui.*.io, sl, 1, b2f(state.held(&ui.*.io, sl)), 520.0, 40.0);
         let _on: f64 = state.spring(&ui.*.io, sl, 2, rec.lane(&ui.*.rc, i, 0), 420.0, 30.0);
+        if (k == rec.K_LROW() && rec.lane(&ui.*.rc, i, 4) > 0.0) {
+            let list_id: i32 = parent_of(ui, i);
+            if (rec.lane(&ui.*.rc, list_id, 4) == rec.lane(&ui.*.rc, i, 4)) {
+                lk.row_selection(&ui.*.hs.fb, cp, f.x, f.y, f.w, f.h, rec.lane(&ui.*.rc, list_id, 5));
+            }
+        }
         if (k == rec.K_LROW()) { lk.row_press(&ui.*.hs.fb, cp, f.x, f.y, f.w, f.h, hot, prs); }
     } else if (k == rec.K_SWITCH()) {
         let on: f64 = state.spring_val(&ui.*.io, sl, 2);

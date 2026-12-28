@@ -1,0 +1,15 @@
+
+@import("std:rt")
+@import("../zk.zag") as zk
+@import("../zk/live.zag") as live  // lint:allow Z008
+@import("zk_runs.zag") as app
+
+fn main() i32 {
+    let ui: zk.Ui = live.ui_new(zk.Device.desktop);
+    let lv: live.Live = live.open(&ui);
+    let s: app.Runs = app.initial();
+    while (live.frame(&ui, &lv)) { s = app.view(&ui, s); }
+    live.close(&lv);
+    zk.ui_free(&ui);
+    return 0;
+}

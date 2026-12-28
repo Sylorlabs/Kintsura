@@ -43,7 +43,7 @@ pub fn G_STAR() i32 { return 25; }
 pub fn G_BOLT() i32 { return 26; }
 
 // A glyph pen: origin and unit (points per grid unit).
-struct Pen {
+pub struct Pen {
     ox: f64,
     oy: f64,
     u: f64,

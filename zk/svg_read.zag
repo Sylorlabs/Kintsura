@@ -58,7 +58,7 @@ fn ACC_OFF() i32 { return ED_OFF() + MAXE() * 4; }
 fn arena_words(w: i32, h: i32) i32 { return ACC_OFF() + w * h * 4 + (w + 3) * h + 16; }
 
 // Scanner / pen / matrix state (scalars only).
-struct Sv {
+pub struct Sv {
     n: i32, w: i32, h: i32,
     p: i32, ok: i32,
     has: i32, na: i32, nb: i32, va: i32, vb: i32,

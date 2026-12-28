@@ -473,3 +473,5 @@ Legibility needs nothing from you: zk measures every run (text, button labels, p
 3. No closures, no generics: views are plain functions `fn view(ui, s) S`; loops are `while`.
 4. An empty `{ }` function body is dropped; `as` and `switch` are reserved words; never re-declare a parameter's name.
 5. Negative literals are written `0 - 1`; never keep `zk.field_text(...)` in a `let` (pass it straight into a call).
+
+See [Virtual lists](VIRTUAL_LIST.md) for scrollable agent histories and keyboard selection.

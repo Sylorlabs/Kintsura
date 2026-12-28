@@ -283,3 +283,19 @@ pub fn spring_val(s: @borrows *State, i: i32, lane: i32) f64 {
     if (i < 0 || i >= cap()) { return 0.0; }
     return s.*.sv[i * 4 + lane];
 }
+
+// Virtual rows borrow an ordinal slot for a stable model ID. The prior
+// frame's hit data is valid only while that binding is unchanged.
+pub fn row_slot(s: @borrows_mut *State, path: i64, ordinal: i32, item: i32) i32 {
+    let h: i64 = mix(path, 80000 + (ordinal as i64));
+    let sl: i32 = slot_for(s, h);
+    if (sl >= 0 && (fresh(s, sl) || aux_x(s, sl) != (item as f64))) {
+        set_aux(s, sl, item as f64, 0.0, 0.0, 0.0);
+        if (s.*.active == sl) { s.*.active = 0 - 1; }
+        if (s.*.clicked == sl) { s.*.clicked = 0 - 1; }
+        if (s.*.hover == sl) { s.*.hover = 0 - 1; }
+        lane_set(s, sl, 0, 0.0, 0.0);
+        lane_set(s, sl, 1, 0.0, 0.0);
+    }
+    return sl;
+}

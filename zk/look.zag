@@ -477,3 +477,12 @@ pub fn transport_glyph(fb: @borrows_mut *hdr.Fb, ty: @borrows *tp.Type, p: zb.Pa
     if (side > 0.0) { cx = icons.centre_for_right(&ty.*.icons, code, x + w); }
     icons.draw(fb, &ty.*.icons, code, cx, cy, p.text, a);
 }
+
+// A leading marker keeps selection distinct from hover in both themes.
+pub fn row_selection(fb: @borrows_mut *hdr.Fb, p: zb.Pal, x: f64, y: f64, w: f64, h: f64, focus: f64) void {
+    draw.fill_box(fb, x + 4.0, y + 4.0, w - 8.0, h - 8.0, 10.0, p.accent, 0.10 + 0.06 * focus);
+    draw.fill_box(fb, x + 5.0, y + 14.0, 3.0, h - 28.0, 1.5, p.accent, 1.0);
+    if (focus > 0.5) {
+        draw.stroke_box(fb, x + 4.0, y + 4.0, w - 8.0, h - 8.0, 10.0, 1.5, p.accent, 0.85);
+    }
+}

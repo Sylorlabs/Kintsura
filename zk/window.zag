@@ -1,0 +1,48 @@
+// Geometry and navigation for fixed-height virtual rows. No host or renderer.
+pub struct Range {
+    first: i32,
+    end: i32,
+    offset: f64,
+}
+
+pub fn bound(count: i32, index: i32) i32 {
+    if (count <= 0 || index < 0) { return 0 - 1; }
+    if (index >= count) { return count - 1; }
+    return index;
+}
+
+// Delta can be a page. Do the addition at full width near i32::MAX.
+pub fn move_by(count: i32, index: i32, delta: i32) i32 {
+    if (count <= 0) { return 0 - 1; }
+    if (index < 0) { return 0; }
+    let next: i64 = (index as i64) + (delta as i64);
+    if (next < 0) { return 0; }
+    if (next >= (count as i64)) { return count - 1; }
+    return next as i32;
+}
+
+// The viewport determines scroll limits. A larger cover (window height)
+// allows for a pane growing between input and layout. Overscan one row.
+pub fn visible(count: i32, height: f64, viewport: f64, cover: f64, offset: f64, reveal: i32) Range {
+    if (count <= 0 || height <= 0.0) {
+        return Range{ .first = 0, .end = 0, .offset = 0.0 };
+    }
+    let off: f64 = offset;
+    let vp: f64 = viewport;
+    if (vp < 1.0) { vp = 1.0; }
+    if (reveal >= 0 && reveal < count) {
+        let top: f64 = (reveal as f64) * height;
+        if (top + height > off + vp) { off = top + height - vp; }
+        if (top < off) { off = top; }
+    }
+    let total: f64 = (count as f64) * height;
+    if (off > total - vp) { off = total - vp; }
+    if (off < 0.0) { off = 0.0; }
+    let first: i32 = (off / height) as i32;
+    if (first > 0) { first = first - 1; }
+    let bottom: f64 = off + vp;
+    if (cover > vp) { bottom = off + cover; }
+    let stop: i32 = count;
+    if (bottom < total - height) { stop = ((bottom / height) as i32) + 2; }
+    return Range{ .first = first, .end = stop, .offset = off };
+}

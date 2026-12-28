@@ -3,8 +3,9 @@
 #
 #   ./demo/build_zk_live.sh                # Display panel: out/zk_live, out/zk_replay
 #   ./demo/build_zk_live.sh centre         # Control Centre: out/zk_centre_live, out/zk_centre_replay
-#   ./demo/build_zk_live.sh all            # both (one build at a time)
-#   ./demo/build_zk_live.sh [centre] --run # ... then run the window for 8 s
+#   ./demo/build_zk_live.sh runs           # Agent runs: out/zk_runs_live, out/zk_runs
+#   ./demo/build_zk_live.sh all            # all three (one build at a time)
+#   ./demo/build_zk_live.sh [centre|runs] --run # ... then run the window for 8 s
 #
 # SRC overrides the tree to build (default: this repo).
 set -eu
@@ -13,7 +14,7 @@ SDK="${SDK:-$(xcrun --show-sdk-path)}"
 SRC="${SRC:-$(pwd)}"
 OUT="${OUT:-$SRC/out}"
 APP="display"
-case "${1:-}" in centre|display|all) APP="$1"; shift ;; esac
+case "${1:-}" in centre|display|runs|all) APP="$1"; shift ;; esac
 mkdir -p "$OUT"
 cd "$SRC"
 as -arch arm64 -o host/trampolines.o host/trampolines.s
@@ -33,11 +34,18 @@ build() {   # live-source replay-source live-bin replay-bin
 if [ "$APP" = "all" ]; then
     build demo/zk_live.zag demo/zk_replay.zag zk_live zk_replay
     build demo/zk_centre_live.zag demo/zk_centre_replay.zag zk_centre_live zk_centre_replay
+    build demo/zk_runs_live.zag demo/zk_runs.zag zk_runs_live zk_runs
+elif [ "$APP" = "runs" ]; then
+    build demo/zk_runs_live.zag demo/zk_runs.zag zk_runs_live zk_runs
 elif [ "$APP" = "centre" ]; then
     build demo/zk_centre_live.zag demo/zk_centre_replay.zag zk_centre_live zk_centre_replay
 else
     build demo/zk_live.zag demo/zk_replay.zag zk_live zk_replay
 fi
 if [ "${1:-}" = "--run" ]; then
-    if [ "$APP" = "centre" ]; then "$OUT/zk_centre_live" --run-ms 8000; else "$OUT/zk_live" --run-ms 8000; fi
+    case "$APP" in
+        runs) "$OUT/zk_runs_live" --run-ms 8000 ;;
+        centre) "$OUT/zk_centre_live" --run-ms 8000 ;;
+        *) "$OUT/zk_live" --run-ms 8000 ;;
+    esac
 fi

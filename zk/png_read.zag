@@ -34,7 +34,7 @@ pub fn E_SIZE() i32 { return 9; }
 // ── inflate ────────────────────────────────────────────────────────────────
 
 // Bit reader state: byte position, bit buffer, bit count, input length, error.
-struct Bits { pos: i32, buf: i64, cnt: i32, n: i32, err: i32, }
+pub struct Bits { pos: i32, buf: i64, cnt: i32, n: i32, err: i32, }
 
 fn bits_new(n: i32, start: i32) Bits {
     return Bits{ .pos = start, .buf = 0, .cnt = 0, .n = n, .err = 0 };
