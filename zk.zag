@@ -57,6 +57,7 @@
 @import("zk/audit.zag") as aud
 @import("zk/legible.zag") as leg
 @import("zk/image.zag") as img
+@import("zk/text_boundary.zag") as tb
 
 // ══ tokens ═══════════════════════════════════════════════════════════════
 
@@ -368,7 +369,7 @@ fn SEEN_CAP() i32 { return 256; }
 fn FIELD_N() i32 { return 32; }
 fn FIELD_CAP() i32 { return 256; }
 fn FMETA() i32 { return 8; }    // lanes per field: slot len caret anchor submitted scroll*64 seen secure
-fn IN_CAP() i32 { return 64; }  // typed bytes per frame
+fn IN_CAP() i32 { return FIELD_CAP(); }  // typed bytes per frame
 fn KEY_CAP() i32 { return 32; } // match the macOS event queue
 
 @resource
@@ -378,7 +379,7 @@ pub struct Ui {
     fbuf: @owned(_zag_free) *u8,     // text field contents, FIELD_N x FIELD_CAP
     fmeta: @owned(_zag_free) *i64,   // text field state, FIELD_N x FMETA
     inb: @owned(_zag_free) *u8,      // typed text: [0, IN_CAP) pending, [IN_CAP, 2 IN_CAP) this frame
-    keys: @owned(_zag_free) *i64,    // editing keys: [0, KEY_CAP) pending, then this frame
+    keys: @owned(_zag_free) *i64,    // editing keys and preceding text offsets: pending, then this frame
     st: stk.Stack,
     rc: rec.Recs,
     io: state.State,
@@ -1133,7 +1134,8 @@ pub fn input(ui: @borrows_mut *Ui, wheel_dx: f64, wheel_dy: f64, key: i64) void 
 // Typed text for the focused field (next frame).
 pub fn input_text(ui: @borrows_mut *Ui, s: @borrows []u8) void {
     let i: i32 = 0;
-    while (i < s.len && ui.*.n_in_p < IN_CAP()) {
+    let n: i32 = tb.prefix(s, IN_CAP() - ui.*.n_in_p);
+    while (i < n) {
         ui.*.inb[ui.*.n_in_p] = s[i];
         ui.*.n_in_p = ui.*.n_in_p + 1;
         i = i + 1;
@@ -1159,7 +1161,7 @@ pub fn input_key(ui: @borrows_mut *Ui, k: Key) void {
     if (k == Key.down) { c = 13; }
     if (k == Key.page_up) { c = 14; }
     if (k == Key.page_down) { c = 15; }
-    ui.*.keys[ui.*.n_key_p] = c;
+    ui.*.keys[ui.*.n_key_p] = c | ((ui.*.n_in_p as i64) << 8);
     ui.*.n_key_p = ui.*.n_key_p + 1;
 }
 
@@ -2469,7 +2471,7 @@ fn field_for(ui: @borrows_mut *Ui, sl: i32) i32 {
 fn fbase(f: i32) i32 { return f * FIELD_CAP(); }
 
 // Delete the selection [min(caret, anchor), max) if any.
-fn field_cut(ui: @borrows_mut *Ui, f: i32) void {
+fn field_cut(ui: @borrows_mut *Ui, f: i32, snap: bool) void {
     let c: i32 = fm(ui, f, 2) as i32;
     let a: i32 = fm(ui, f, 3) as i32;
     if (c == a) { return; }
@@ -2484,48 +2486,67 @@ fn field_cut(ui: @borrows_mut *Ui, f: i32) void {
         i = i + 1;
     }
     fm_set(ui, f, 1, (len - (hi - lo)) as i64);
-    fm_set(ui, f, 2, lo as i64);
-    fm_set(ui, f, 3, lo as i64);
+    let after: i32 = lo;
+    if (snap) { after = tb.ceil(ui.*.fbuf[b..b + len - (hi - lo)], lo); }
+    fm_set(ui, f, 2, after as i64);
+    fm_set(ui, f, 3, after as i64);
 }
 
-fn field_insert(ui: @borrows_mut *Ui, f: i32, ch: u8) void {
-    field_cut(ui, f);
-    let len: i32 = fm(ui, f, 1) as i32;
-    if (len >= FIELD_CAP()) { return; }
-    let c: i32 = fm(ui, f, 2) as i32;
+fn field_insert(ui: @borrows_mut *Ui, f: i32, start: i32, end: i32) void {
     let b: i32 = fbase(f);
+    let caret: i32 = fm(ui, f, 2) as i32;
+    let anchor: i32 = fm(ui, f, 3) as i32;
+    let selected: i32 = caret - anchor;
+    if (selected < 0) { selected = 0 - selected; }
+    let room: i32 = FIELD_CAP() - (fm(ui, f, 1) as i32) + selected;
+    let n: i32 = tb.prefix(ui.*.inb[IN_CAP() + start..IN_CAP() + end], room);
+    if (n == 0) { return; }
+    field_cut(ui, f, false);
+    let len: i32 = fm(ui, f, 1) as i32;
+    let c: i32 = fm(ui, f, 2) as i32;
     let i: i32 = len;
     while (i > c) {
-        ui.*.fbuf[b + i] = ui.*.fbuf[b + i - 1];
+        ui.*.fbuf[b + i + n - 1] = ui.*.fbuf[b + i - 1];
         i = i - 1;
     }
-    ui.*.fbuf[b + c] = ch;
-    fm_set(ui, f, 1, (len + 1) as i64);
-    fm_set(ui, f, 2, (c + 1) as i64);
-    fm_set(ui, f, 3, (c + 1) as i64);
+    i = 0;
+    while (i < n) {
+        ui.*.fbuf[b + c + i] = ui.*.inb[IN_CAP() + start + i];
+        i = i + 1;
+    }
+    let after: i32 = tb.ceil(ui.*.fbuf[b..b + len + n], c + n);
+    fm_set(ui, f, 1, (len + n) as i64);
+    fm_set(ui, f, 2, after as i64);
+    fm_set(ui, f, 3, after as i64);
 }
 
 // Apply this frame's typed text and keys to field `f`.
 fn field_edit(ui: @borrows_mut *Ui, f: i32) void {
     let k: i32 = 0;
+    let text_at: i32 = 0;
+    let b: i32 = fbase(f);
     while (k < ui.*.n_key) {
-        let code: i64 = ui.*.keys[KEY_CAP() + k];
+        let event: i64 = ui.*.keys[KEY_CAP() + k];
+        let text_end: i32 = (event >> 8) as i32;
+        field_insert(ui, f, text_at, text_end);
+        text_at = text_end;
+        let code: i64 = event & 255;
         let c: i32 = fm(ui, f, 2) as i32;
         let a: i32 = fm(ui, f, 3) as i32;
         let len: i32 = fm(ui, f, 1) as i32;
         if (code == 0) {
-            if (c != a) { field_cut(ui, f); }
-            else if (c > 0) { fm_set(ui, f, 3, (c - 1) as i64); field_cut(ui, f); }
+            if (c != a) { field_cut(ui, f, true); }
+            else if (c > 0) { fm_set(ui, f, 3, tb.prev(ui.*.fbuf[b..b + len], c) as i64); field_cut(ui, f, true); }
         } else if (code == 1) {
-            if (c != a) { field_cut(ui, f); }
-            else if (c < len) { fm_set(ui, f, 3, (c + 1) as i64); field_cut(ui, f); }
+            if (c != a) { field_cut(ui, f, true); }
+            else if (c < len) { fm_set(ui, f, 3, tb.next(ui.*.fbuf[b..b + len], c) as i64); field_cut(ui, f, true); }
         } else if (code == 2 || code == 3) {
             let nc: i32 = c;
             if (c != a) {
                 // Collapse the selection to its edge.
                 if ((code == 2) == (a < c)) { nc = a; }
-            } else if (code == 2 && c > 0) { nc = c - 1; }
-            else if (code == 3 && c < len) { nc = c + 1; }
+            } else if (code == 2 && c > 0) { nc = tb.prev(ui.*.fbuf[b..b + len], c); }
+            else if (code == 3 && c < len) { nc = tb.next(ui.*.fbuf[b..b + len], c); }
             fm_set(ui, f, 2, nc as i64);
             fm_set(ui, f, 3, nc as i64);
         } else if (code == 4 || code == 12) {
@@ -2539,17 +2560,13 @@ fn field_edit(ui: @borrows_mut *Ui, f: i32) void {
         } else if (code == 9) {
             fm_set(ui, f, 3, 0); fm_set(ui, f, 2, len as i64);
         } else if (code == 10 && c > 0) {
-            fm_set(ui, f, 2, (c - 1) as i64);
+            fm_set(ui, f, 2, tb.prev(ui.*.fbuf[b..b + len], c) as i64);
         } else if (code == 11 && c < len) {
-            fm_set(ui, f, 2, (c + 1) as i64);
+            fm_set(ui, f, 2, tb.next(ui.*.fbuf[b..b + len], c) as i64);
         }
         k = k + 1;
     }
-    let i: i32 = 0;
-    while (i < ui.*.n_in) {
-        field_insert(ui, f, ui.*.inb[IN_CAP() + i]);
-        i = i + 1;
-    }
+    field_insert(ui, f, text_at, ui.*.n_in);
 }
 
 // The caret index nearest x (points from the text start).
@@ -2557,14 +2574,14 @@ fn field_hit(ui: @borrows *Ui, f: i32, x: f64, secure: bool) i32 {
     let len: i32 = fm(ui, f, 1) as i32;
     let b: i32 = fbase(f);
     let best: i32 = 0;
-    let i: i32 = 1;
-    while (i <= len) {
-        let w: f64 = (i as f64) * lk.DOT_W();
+    let i: i32 = 0;
+    let prev_width: f64 = 0.0;
+    while (i < len) {
+        i = tb.next(ui.*.fbuf[b..b + len], i);
+        let w: f64 = prev_width + lk.DOT_W();
         if (!secure) { w = th.width(&ui.*.ty, th.T_BODY(), ui.*.fbuf[b..b + i]); }
-        let pw: f64 = ((i - 1) as f64) * lk.DOT_W();
-        if (!secure) { pw = th.width(&ui.*.ty, th.T_BODY(), ui.*.fbuf[b..b + i - 1]); }
-        if (x >= (pw + w) * 0.5) { best = i; }
-        i = i + 1;
+        if (x >= (prev_width + w) * 0.5) { best = i; }
+        prev_width = w;
     }
     return best;
 }
@@ -2667,8 +2684,7 @@ pub fn field_clear(ui: @borrows_mut *Ui, f: Field) void {
 // Replace the field's text (prefill), caret at the end.
 pub fn field_set(ui: @borrows_mut *Ui, f: Field, s: @borrows []u8) void {
     let b: i32 = fbase(f.id);
-    let n: i32 = s.len;
-    if (n > FIELD_CAP()) { n = FIELD_CAP(); }
+    let n: i32 = tb.prefix(s, FIELD_CAP());
     let i: i32 = 0;
     while (i < n) {
         ui.*.fbuf[b + i] = s[i];
@@ -2819,7 +2835,7 @@ pub fn virtual_list(ui: @borrows_mut *Ui, count: i32, selected: i32) VirtualList
     if (sl >= 0 && ui.*.io.press != 0 && ui.*.io.hover == sl) { ui.*.focus = sl; }
     let k: i32 = 0;
     while (sl >= 0 && ui.*.focus == sl && k < ui.*.n_key) {
-        let c: i64 = ui.*.keys[KEY_CAP() + k];
+        let c: i64 = ui.*.keys[KEY_CAP() + k] & 255;
         if (c == 7) { ui.*.focus = 0 - 1; }
         if (c == 6) { act = sel; }
         if (c == 4 || c == 5 || (c >= 12 && c <= 15)) {
@@ -4120,7 +4136,8 @@ fn paint_field(ui: @borrows_mut *Ui, i: i32, p: zb.Pal, on_glass: bool) void {
     let anc: i32 = fm(ui, fi, 3) as i32;
     let b: i32 = fbase(fi);
     // Caret x from the text start, and the horizontal scroll that keeps it in view.
-    let cx: f64 = (caret as f64) * lk.DOT_W();
+    let cx: f64 = 0.0;
+    if (secure) { cx = (tb.count(ui.*.fbuf[b..b + caret]) as f64) * lk.DOT_W(); }
     if (!secure) { cx = th.width(&ui.*.ty, th.T_BODY(), ui.*.fbuf[b..b + caret]); }
     let sx: f64 = (fm(ui, fi, 5) as f64) / 64.0;
     if (cx - sx > inner - 2.0) { sx = cx - inner + 2.0; }
@@ -4150,8 +4167,10 @@ fn paint_field(ui: @borrows_mut *Ui, i: i32, p: zb.Pal, on_glass: bool) void {
         let lo: i32 = anc;
         let hi: i32 = caret;
         if (caret < anc) { lo = caret; hi = anc; }
-        let xa: f64 = (lo as f64) * lk.DOT_W();
-        let xb: f64 = (hi as f64) * lk.DOT_W();
+        let xa: f64 = 0.0;
+        if (secure) { xa = (tb.count(ui.*.fbuf[b..b + lo]) as f64) * lk.DOT_W(); }
+        let xb: f64 = 0.0;
+        if (secure) { xb = (tb.count(ui.*.fbuf[b..b + hi]) as f64) * lk.DOT_W(); }
         if (!secure) {
             xa = th.width(&ui.*.ty, th.T_BODY(), ui.*.fbuf[b..b + lo]);
             xb = th.width(&ui.*.ty, th.T_BODY(), ui.*.fbuf[b..b + hi]);
@@ -4163,7 +4182,7 @@ fn paint_field(ui: @borrows_mut *Ui, i: i32, p: zb.Pal, on_glass: bool) void {
         th.draw(&ui.*.hs.fb, &ui.*.ty, th.T_BODY(), f.x + lead, th.baseline(th.T_BODY(), f.y, f.h), ph,
                 p.dim, th.role_a(p, th.R_TERTIARY()));
     } else if (secure) {
-        lk.dots(&ui.*.hs.fb, p, x0, f.y + f.h * 0.5, len);
+        lk.dots(&ui.*.hs.fb, p, x0, f.y + f.h * 0.5, tb.count(ui.*.fbuf[b..b + len]));
     } else {
         th.draw(&ui.*.hs.fb, &ui.*.ty, th.T_BODY(), x0, th.baseline(th.T_BODY(), f.y, f.h),
                 ui.*.fbuf[b..b + len], p.text, 0.96);

@@ -1,0 +1,107 @@
+// UTF-8 editing boundaries. This is a subset of Unicode grapheme breaking:
+// common combining marks, variation selectors, emoji modifiers, ZWJ chains
+// and flag pairs. Script-specific grapheme rules are not implemented.
+
+// Return the length of a valid scalar, or zero at invalid/truncated input.
+fn scalar_len(s: @borrows []u8, at: i32) i32 {
+    if (at >= s.len) { return 0; }
+    let first: i32 = s[at] as i32;
+    if (first < 0x80) { return 1; }
+    if (first < 0xC2 || first > 0xF4) { return 0; }
+    let n: i32 = 2;
+    if (first >= 0xF0) { n = 4; }
+    else if (first >= 0xE0) { n = 3; }
+    if (at + n > s.len) { return 0; }
+    let second: i32 = s[at + 1] as i32;
+    if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second > 0x9F) ||
+        (first == 0xF0 && second < 0x90) || (first == 0xF4 && second > 0x8F)) { return 0; }
+    let j: i32 = 1;
+    while (j < n) {
+        if (((s[at + j] as i32) & 0xC0) != 0x80) { return 0; }
+        j = j + 1;
+    }
+    return n;
+}
+
+fn scalar(s: @borrows []u8, at: i32, n: i32) i32 {
+    let cp: i32 = s[at] as i32;
+    if (n == 1) { return cp; }
+    cp = cp & (0x7F >> n);
+    let j: i32 = 1;
+    while (j < n) {
+        cp = (cp << 6) | ((s[at + j] as i32) & 0x3F);
+        j = j + 1;
+    }
+    return cp;
+}
+
+fn extending(cp: i32) bool {
+    return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+           (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+           (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) ||
+           (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0100 && cp <= 0xE01EF);
+}
+
+fn flag(cp: i32) bool { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
+
+// End of the cluster at a boundary. Returns at when no valid scalar starts there.
+pub fn next(s: @borrows []u8, at: i32) i32 {
+    let n: i32 = scalar_len(s, at);
+    if (n == 0) { return at; }
+    let first: i32 = scalar(s, at, n);
+    let end: i32 = at + n;
+    let join: bool = false;
+    let pair: bool = flag(first);
+    while (end < s.len) {
+        let size: i32 = scalar_len(s, end);
+        if (size == 0) { return end; }
+        let cp: i32 = scalar(s, end, size);
+        if (!join && cp != 0x200D && !extending(cp) && !(pair && flag(cp))) { return end; }
+        join = cp == 0x200D;
+        pair = false;
+        end = end + size;
+    }
+    return end;
+}
+
+pub fn prev(s: @borrows []u8, at: i32) i32 {
+    let p: i32 = 0;
+    while (p < at) {
+        let q: i32 = next(s, p);
+        if (q <= p || q >= at) { return p; }
+        p = q;
+    }
+    return p;
+}
+
+pub fn ceil(s: @borrows []u8, at: i32) i32 {
+    let p: i32 = 0;
+    while (p < at) {
+        let q: i32 = next(s, p);
+        if (q <= p) { return p; }
+        p = q;
+    }
+    return p;
+}
+
+pub fn prefix(s: @borrows []u8, cap: i32) i32 {
+    let p: i32 = 0;
+    while (p < cap) {
+        let q: i32 = next(s, p);
+        if (q <= p || q > cap) { return p; }
+        p = q;
+    }
+    return p;
+}
+
+pub fn count(s: @borrows []u8) i32 {
+    let p: i32 = 0;
+    let n: i32 = 0;
+    while (p < s.len) {
+        let q: i32 = next(s, p);
+        if (q <= p) { return n; }
+        p = q;
+        n = n + 1;
+    }
+    return n;
+}

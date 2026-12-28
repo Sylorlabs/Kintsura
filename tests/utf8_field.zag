@@ -1,0 +1,55 @@
+// Run with the normal headless zk linker flags for this platform.
+@import("../zk.zag") as zk
+
+fn same(a: @borrows []u8, b: @borrows []u8) bool {
+    if (a.len != b.len) { return false; }
+    let i: i32 = 0;
+    while (i < a.len) {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn test_field(ui: @borrows_mut *zk.Ui) i32 {
+    let _first: bool = zk.frame(ui);
+    let field: zk.Field = zk.composer(ui, "Message");
+    zk.focus(ui, field);
+
+    zk.input_text(ui, "café 日本語 👩‍💻");
+    zk.input_key(ui, zk.Key.backspace);
+    zk.input_key(ui, zk.Key.enter);
+    let _submit: bool = zk.frame(ui);
+    let submitted: zk.Field = zk.composer(ui, "Message");
+    if (!zk.submitted(ui, submitted) || !same(zk.field_text(ui, submitted), "café 日本語 ")) { return 1; }
+
+    zk.field_set(ui, submitted, "é日👩‍💻");
+    zk.input_key(ui, zk.Key.left);
+    zk.input_key(ui, zk.Key.shift_left);
+    zk.input_text(ui, "語");
+    zk.input_key(ui, zk.Key.delete);
+    let _selection: bool = zk.frame(ui);
+    let selected: zk.Field = zk.composer(ui, "Message");
+    if (!same(zk.field_text(ui, selected), "é語")) { return 2; }
+
+    zk.input_key(ui, zk.Key.home);
+    zk.input_key(ui, zk.Key.delete);
+    let _delete: bool = zk.frame(ui);
+    let deleted: zk.Field = zk.composer(ui, "Message");
+    if (!same(zk.field_text(ui, deleted), "語")) { return 3; }
+    let long: []u8 = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx日";
+    zk.field_set(ui, deleted, long);
+    if (!same(zk.field_text(ui, deleted), long[0..255])) { return 4; }
+    zk.input_text(ui, "日");
+    let _full: bool = zk.frame(ui);
+    let full: zk.Field = zk.composer(ui, "Message");
+    if (!same(zk.field_text(ui, full), long[0..255])) { return 5; }
+    return 0;
+}
+
+fn main() i32 {
+    let ui: zk.Ui = zk.ui_new_headless(zk.Device.desktop);
+    let result: i32 = test_field(&ui);
+    zk.ui_free(&ui);
+    return result;
+}
