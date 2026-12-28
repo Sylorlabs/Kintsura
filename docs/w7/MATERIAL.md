@@ -1,5 +1,48 @@
 # Native material bench
 
+## Try the live controls
+
+On Linux x86-64, install the SDL2 runtime (`libSDL2-2.0.so.0`). By default
+the build uses a sibling Zag checkout. Set `ZNC` to an absolute compiler
+path to override it. Run from the ZagKit root.
+
+```sh
+./demo/build_material_live.sh --run
+./demo/build_material_live.sh --test
+./demo/build_material_live.sh --bench
+```
+
+Click the power switch or press Space. Drag the dial vertically or use
+the arrow keys to adjust drive in five-point steps. Escape closes the
+window. This is a visual prototype without audio. Build without arguments
+to launch later with `out/material_live` from the repository root.
+
+The first build shades two track images and two switch caps on the CPU.
+The script reuses them while the inputs are unchanged. The four RGB files
+occupy 4,401,024 bytes together. The live host interpolates these baked
+lighting states, slides the cap and uses SDL2 to composite them. Turning
+the dial only re-uploads a 256 × 256 section of each track texture.
+Power changes reuse the existing textures. While idle the host blocks on
+events. The demo uses an explicit bake step and approximate lighting.
+It has no automatic material compiler or Tori integration.
+
+`--test` runs the material and [Talkback](TALKBACK_MATERIAL.md) fixtures,
+then uses SDL's dummy video driver and software renderer. It exercises the
+mouse and keyboard decoder with synthetic events and runs seven semantic
+operations on `synth.power` and `synth.drive`. These paths share the same
+state update function. The scenario checks the average red minus blue on
+the chrome dial at three stages and saves `out/drive-off.png`,
+`out/drive-mid.png` and `out/drive-on.png`. The checks exercise the
+composited image independently of the semantic assertions.
+
+`--bench` measures 240 dial updates at 1200 × 560 after 20 warm-up frames
+on the same headless software renderer. Divide the elapsed milliseconds by
+240 for mean time per update. This includes the semantic edit, texture
+uploads, blending and SDL presentation. It excludes the bake, loading,
+display synchronization, event latency and PNG readback.
+
+## Render static reference images
+
 Run from the ZagKit root with a sibling Zag checkout.
 
 ```sh
