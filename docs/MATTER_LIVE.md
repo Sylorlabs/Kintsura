@@ -65,7 +65,7 @@ responses, lost material and broken switching. It does not judge art direction.
 
 ## Browser export
 
-Run `tools/run_matter.sh --web` with Node.js to export six .kmt tables and
+Run `tools/run_matter.sh --web` with Node.js to export six .kint tables and
 `out/flow-web.js`. The latter translates the supported numeric subset of
 [flow.syl](../zk/flow.syl) to JavaScript. The solver parity test checks 400
 values against native output, including two edge cases. This is a narrow

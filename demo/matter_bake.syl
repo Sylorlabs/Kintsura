@@ -11,12 +11,12 @@ fn export_one(r: matter.Recipe, buf: @borrows_mut *u8, path: @borrows []u8) i32 
 }
 fn main() i32 {
     let buf: *u8 = _zag_malloc(table.bytes()) as *u8;
-    let rc: i32 = export_one(matter.molasses(),buf,"out/molasses.kmt");
-    if (rc == 0) { rc = export_one(matter.gel(),buf,"out/gel.kmt"); }
-    if (rc == 0) { rc = export_one(matter.enamel(),buf,"out/enamel.kmt"); }
-    if (rc == 0) { rc = export_one(finishes.emerald_gel(),buf,"out/emerald.kmt"); }
-    if (rc == 0) { rc = export_one(finishes.coral_enamel(),buf,"out/coral.kmt"); }
-    if (rc == 0) { rc = export_one(finishes.graphite_metal(),buf,"out/graphite.kmt"); }
+    let rc: i32 = export_one(matter.molasses(),buf,"out/molasses.kint");
+    if (rc == 0) { rc = export_one(matter.gel(),buf,"out/gel.kint"); }
+    if (rc == 0) { rc = export_one(matter.enamel(),buf,"out/enamel.kint"); }
+    if (rc == 0) { rc = export_one(finishes.emerald_gel(),buf,"out/emerald.kint"); }
+    if (rc == 0) { rc = export_one(finishes.coral_enamel(),buf,"out/coral.kint"); }
+    if (rc == 0) { rc = export_one(finishes.graphite_metal(),buf,"out/graphite.kint"); }
     _zag_free(buf as *i8);
     return rc;
 }

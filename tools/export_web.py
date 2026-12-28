@@ -20,7 +20,7 @@ def bake():
     target = WEB / 'materials'
     (target / 'flow.mjs').write_text(prefix + body.lstrip() + 'export {Field, defaults};\n')
     for name in FINISHES:
-        shutil.copy(ROOT / 'out' / (name + '.kmt'), target / 'assets')
+        shutil.copy(ROOT / 'out' / (name + '.kint'), target / 'assets')
 
 
 def main():

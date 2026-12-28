@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
 global.window={matchMedia:()=>({matches:true})};
 
 const {readFinish,createPool,setup,draw}=Object.assign(window,require('../../web/materials/syrup.mjs'));
-const bytes=name=>fs.readFileSync(__dirname+'/../../web/materials/assets/'+name+'.kmt');
+const bytes=name=>fs.readFileSync(__dirname+'/../../web/materials/assets/'+name+'.kint');
 const [syrup,gel,enamel]=['molasses','gel','enamel'].map(n=>readFinish(bytes(n)));
 assert.throws(()=>readFinish(bytes('gel').subarray(3)),/Incompatible/);
 const close=(a,b)=>assert(Math.abs(a-b)<1e-6,a+' != '+b);
@@ -69,7 +69,7 @@ async function lifecycle(){
   requestAnimationFrame:f=>{tick=f;return 1},cancelAnimationFrame:()=>{tick=null},
   ResizeObserver:class{constructor(fn){this.fn=fn}observe(){this.fn()}disconnect(){closed=true}},
   fetch:url=>new Promise(resolve=>{
-   const name=url.match(/assets\/(\w+)\.kmt/)[1];
+   const name=url.match(/assets\/(\w+)\.kint/)[1];
    delayed[name]=()=>resolve({ok:true,arrayBuffer:()=>Uint8Array.from(bytes(name)).buffer})
   })
  });

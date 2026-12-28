@@ -14,7 +14,7 @@ function readFinish(bytes){
  return {bytes,table,offset,motion:{viscosity:param(270400),tension:param(270402),yield_stress:param(270404)}};
 }
 function fetchFinish(name,cache,signal){
- if(!cache.has(name))cache.set(name,fetch(new URL('./assets/'+name+'.kmt',import.meta.url).href,{signal}).then(r=>{
+ if(!cache.has(name))cache.set(name,fetch(new URL('./assets/'+name+'.kint',import.meta.url).href,{signal}).then(r=>{
   if(!r.ok)throw Error(name);return r.arrayBuffer()
  }).then(b=>readFinish(new Uint8Array(b))).catch(err=>{cache.delete(name);throw err}));
  return cache.get(name)

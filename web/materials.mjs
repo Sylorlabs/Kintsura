@@ -116,7 +116,7 @@ async function start(id, canvas, signal, ui, options) {
     const api=mod.startSyrup(canvas,signal);
     const initial=await api.material('molasses');
     signal.throwIfAborted();
-    if (initial===undefined) throw Error('Could not load molasses.kmt');
+    if (initial===undefined) throw Error('Could not load molasses.kint');
     const viscosity=ui.range('Viscosity',.12,5,initial,.01,api.viscosity);
     ui.choice('Finish',['Molasses','Gel','Enamel','Emerald','Coral','Graphite'],'Molasses',async name=>{
       const v=await api.material(name.toLowerCase());

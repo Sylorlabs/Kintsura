@@ -1,6 +1,6 @@
 # Kintsura
 
-Kintsura uses [Sylor](https://github.com/Sylorlabs/Sylor) source files (`.syl`) and a `sylor.mod` project manifest. The six baked Kintsura material tables use `.kmt`. Their binary format is unchanged.
+Kintsura uses [Sylor](https://github.com/Sylorlabs/Sylor) source files (`.syl`) and a `sylor.mod` project manifest. The six baked Kintsura material tables use `.kint`. Their binary format is unchanged.
 
 For native builds on Linux x86-64, first run `./bootstrap.sh` in the Sylor checkout’s `zag-poc` directory. Clone the repositories side by side as `Sylor/` and `kintsura/` for the default compiler and `std` paths. Set `ZNC` to the absolute path of the resulting `znc` binary if you keep the compiler elsewhere. The older bootstrap seed predates the new filenames. Browser exports use the checked-in tables and need no compiler.
 

@@ -34,10 +34,10 @@ try {
   }
   const {readFinish}=await import(new URL('./materials/syrup.mjs',entry));
   for(const name of ['molasses','gel','emerald','enamel','coral','graphite']){
-    const data=bytes('materials/assets/'+name+'.kmt');
+    const data=bytes('materials/assets/'+name+'.kint');
     assert(readFinish(data).motion.viscosity>0);
     assert.throws(()=>readFinish(data.subarray(1)));
-    const baked=join(root,'out',name+'.kmt');
+    const baked=join(root,'out',name+'.kint');
     if(existsSync(baked)) assert.deepEqual(data,readFileSync(baked),'finish drift '+name);
   }
   const generated=execFileSync(process.execPath,[join(root,'tools/flow-web.js')],{encoding:'utf8'});
