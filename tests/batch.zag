@@ -1,0 +1,59 @@
+@import("std:rt")
+@import("../zk/gpu.zag") as gpu
+@import("../zk/batch.zag") as batch
+
+fn check(g:@borrows *gpu.Context,b:@borrows_mut *batch.Batch,p:@borrows_mut *u8,custom:bool) i32 {
+    if (batch.begin(b,0,32) || !batch.begin(b,32,32)) { return 2; }
+    gpu.begin(g);
+    if (!batch.draw(b,0.0)) { return 3; }
+    let a:batch.Effect=batch.ring(9.0,9.0,8.0);
+    a.red=1.0; a.green=0.0; a.blue=0.0;
+    let c:batch.Effect=batch.ring(16.0,9.0,8.0);
+    c.red=0.0; c.green=0.0; c.blue=1.0; c.alpha=0.5;
+    if (!batch.push(b,a) || !batch.push(b,c) || batch.push(b,a)) { return 4; }
+    if (!batch.push(b,batch.ring(-5.0,12.0,5.0)) || b.*.culled!=1 || b.*.count!=2) { return 5; }
+    if (!batch.draw(b,0.0) || b.*.dirty || !gpu.read(g,p,4096)) { return 6; }
+    let j:i32=(22*32+12)*4;
+    if (p[3]!=0) { return 7; }
+    if (custom) {
+        // Half blue over opaque red, red alone, then blue over transparent.
+        if (p[j]<126 || p[j]>129 || p[j+2]<126 || p[j+2]>129 || p[j+3]!=255) { return 8; }
+        if (p[j-32]!=255 || p[j-30]!=0 || p[j+35]<126 || p[j+35]>129) { return 9; }
+        if (!batch.begin(b,32,32) || !batch.push(b,batch.ring(0.0,3.0,4.0))) { return 10; }
+        gpu.begin(g);
+        if (!batch.draw(b,0.0) || !gpu.read(g,p,4096) || p[28*128+3]!=255 || p[j+3]!=0) { return 11; }
+        return 0;
+    }
+    let i:i32=0;
+    while (i<4096) { p[i+4096]=p[i]; i=i+1; }
+    gpu.begin(g);
+    if (!batch.draw(b,1.0) || !gpu.read(g,p,4096)) { return 12; }
+    i=0;
+    let changed:i32=0;
+    while (i<4096) {
+        if (p[i+4099]!=p[i+3]) { changed=changed+1; }
+        i=i+4;
+    }
+    if (changed<60) { return 13; }
+    return 0;
+}
+
+fn suite(frag:@borrows []u8,custom:bool) i32 {
+    let g:gpu.Context=gpu.open(32,32,"render/batch.vert",frag);
+    if (g.program==0) { return 1; }
+    let b:batch.Batch=batch.create(g.program,g.frame,2);
+    let p:*u8=_zag_malloc(8192) as *u8;
+    let rc:i32=check(&g,&b,p,custom);
+    _zag_free(p as *i8);
+    batch.release(&b);
+    gpu.close(&g);
+    return rc;
+}
+
+fn main() i32 {
+    let rc:i32=suite("render/batch.frag",false);
+    if (rc==0) { rc=suite("tests/batch.frag",true); }
+    if (rc==0) { _zag_println("PASS ES3 animation, clipping, capacity, custom shader and source-over"); }
+    else { _zag_print_i64(rc as i64); }
+    return rc;
+}

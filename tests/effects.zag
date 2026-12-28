@@ -1,0 +1,124 @@
+@import("std:rt")
+@import("../zk/effects.zag") as fx
+
+// Compare every output channel with a separate pixel-first compositor.
+// The reference never reads the cached images, dirty flags or damage list.
+fn sample(id:i32,x:i32,y:i32,version:i64) fx.Pixel {
+    let a:f64=(((x+3*y+id)%5) as f64)*0.25;
+    if (version==1234) { a=1.0; }
+    return fx.rgba(((version%7) as f64)*0.4, (x as f64)*0.3, (id+y) as f64,a);
+}
+
+fn render(s:@borrows_mut *fx.Scene) bool {
+    if (fx.begin(s)!=0) { return false; }
+    let id:i32=fx.next(s);
+    while (id>=0) {
+        let a:fx.Skin=s.*.skins[id];
+        let i:i32=0;
+        while (i<a.w*a.h) {
+            a.data[i]=sample(id,i%a.w,i/a.w,a.version);
+            i=i+1;
+        }
+        id=fx.next(s);
+    }
+    return fx.finish(s);
+}
+
+fn verify(s:@borrows *fx.Scene,n:i32) bool {
+    let p:i32=0;
+    while (p<s.*.w*s.*.h) {
+        let x:i32=p%s.*.w;
+        let y:i32=p/s.*.w;
+        let v:fx.Pixel=fx.rgba(0.0,0.0,0.0,0.0);
+        let i:i32=0;
+        while (i<n) {
+            let k:fx.Slot=s.*.slots[i];
+            if (k.skin>=0) {
+                let a:fx.Skin=s.*.skins[k.skin];
+                if (x>=k.x && y>=k.y && x<k.x+a.w && y<k.y+a.h) {
+                    let f:fx.Pixel=sample(k.skin,x-k.x,y-k.y,a.version);
+                    v.r=f.r+(1.0-f.a)*v.r;
+                    v.g=f.g+(1.0-f.a)*v.g;
+                    v.b=f.b+(1.0-f.a)*v.b;
+                    v.a=f.a+(1.0-f.a)*v.a;
+                }
+            }
+            i=i+1;
+        }
+        let u:fx.Pixel=s.*.output[p];
+        if (v.r!=u.r || v.g!=u.g || v.b!=u.b || v.a!=u.a) { return false; }
+        p=p+1;
+    }
+    return true;
+}
+
+fn check(s:@borrows_mut *fx.Scene) i32 {
+    if (fx.define(s,0,32768,32768,0) || fx.place(s,0,0,0,0) || fx.remove(s,1000)) { return 1; }
+    if (!fx.define(s,0,8,6,1) || !fx.define(s,1,7,4,2) || !fx.define(s,2,9,5,3)) { return 2; }
+    let i:i32=0;
+    while (i<1000) {
+        if (!fx.place(s,i,0,i%40,i/40)) { return 3; }
+        i=i+1;
+    }
+    if (!render(s) || s.*.baked!=1 || s.*.resident!=48 || s.*.visible!=1000 || !verify(s,1000)) { return 4; }
+    if (!render(s) || s.*.baked!=0 || s.*.changed!=0 || s.*.count!=0) { return 5; }
+    while (i>5) {
+        i=i-1;
+        if (!fx.place(s,i,1,1000,0)) { return 6; }
+    }
+    if (!fx.place(s,0,1,-2,-1) || !fx.place(s,1,2,3,1) || !fx.place(s,2,0,38,24)) { return 7; }
+    if (!render(s) || !verify(s,5) || s.*.baked!=2 || s.*.visible!=5) { return 8; }
+    if (!fx.define(s,1,7,4,9) || !render(s) || !verify(s,5) || s.*.changed!=15 || s.*.baked!=1) { return 9; }
+    if (!fx.define(s,0,3,4,3) || !fx.place(s,4,0,9,3) || !render(s) || !verify(s,5)) { return 10; }
+    if (!fx.define(s,0,4,3,4) || !render(s) || !verify(s,5) || s.*.baked!=1) { return 11; }
+    if (!fx.remove(s,1) || !render(s) || s.*.resident!=40 || !verify(s,5)) { return 12; }
+    if (!fx.place(s,1,2,3,1) || fx.begin(s)!=0 || fx.next(s)!=2 || fx.finish(s)) { return 13; }
+    // A painter abandoned a partial result. Only commit after a successful retry.
+    s.*.skins[2].data[0]=fx.rgba(99.0,99.0,99.0,1.0);
+    if (!render(s) || !verify(s,5) || s.*.baked!=1) { return 14; }
+    if (!fx.define(s,3,40,25,0) || !fx.place(s,5,3,0,0) || fx.begin(s)!=-2 || !verify(s,5)) { return 15; }
+    if (!fx.remove(s,5) || !render(s) || !verify(s,5)) { return 16; }
+    i=0;
+    while (i<5) { if (!fx.remove(s,i)) { return 17; } i=i+1; }
+    if (!render(s) || s.*.resident!=0 || s.*.visible!=0 || !verify(s,5)) { return 18; }
+    if (!fx.define(s,1,4,6,8) || !render(s) || s.*.changed!=0 || s.*.baked!=0) { return 19; }
+    // Deterministic mixed changes exercise disjoint regions and clipped edges.
+    i=0;
+    while (i<60) {
+        let slot:i32=i%5;
+        if (!fx.place(s,slot,i%3,(i*13)%52-6,(i*17)%39-7)) { return 20; }
+        if (i%3==0 && !fx.remove(s,(slot+3)%5)) { return 21; }
+        if (i%4==0 && !fx.define(s,2,9,5,i as i64)) { return 22; }
+        if (!render(s) || !verify(s,5)) { return 23; }
+        i=i+1;
+    }
+    // Cover translucent neighbors, then reveal them. Both the clipped
+    // opaque row copies and the source-over path must match the oracle.
+    if (!fx.define(s,6,12,6,1234) || !fx.place(s,5,6,-2,5) || !render(s) || !verify(s,6)) { return 24; }
+    if (!fx.place(s,0,0,2,6) || !render(s) || !verify(s,6)) { return 25; }
+    if (!fx.define(s,6,12,6,1) || !render(s) || !verify(s,6)) { return 26; }
+    return 0;
+}
+
+fn scattered(s:@borrows_mut *fx.Scene) bool {
+    if (!fx.define(s,0,1,1,1234) || !render(s)) { return false; }
+    let i:i32=0;
+    while(i<65) {
+        if (!fx.place(s,i,0,2*(i%10),2*(i/10))) { return false; }
+        i=i+1;
+    }
+    return render(s) && s.*.count==1 && s.*.changed==400 && verify(s,65);
+}
+
+fn main() i32 {
+    let s:fx.Scene=fx.init(40,25,1000,192);
+    let rc:i32=check(&s);
+    fx.destroy(&s);
+    let many:fx.Scene=fx.init(20,20,65,1);
+    let ok:bool=scattered(&many);
+    fx.destroy(&many);
+    if (!ok) { return 27; }
+    if (rc!=0) { _zag_print_i64(rc as i64); }
+    else { _zag_println("PASS effect sharing, idle, alpha, clipping, resize, evict, retry, budget and 60 mixed frames"); }
+    return rc;
+}

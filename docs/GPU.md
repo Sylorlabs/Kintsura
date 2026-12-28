@@ -11,6 +11,7 @@ demo/build_gpu.sh --run "$ASSETS"
 demo/build_gpu.sh --bench "$ASSETS"
 demo/build_gpu.sh --stage "$ASSETS"
 demo/build_gpu.sh --stage "$ASSETS" adaptive
+demo/build_gpu.sh --retained "$ASSETS"
 ```
 
 * `--run` reads cranium.bin and writes out/gpu.png.
@@ -21,7 +22,7 @@ The renderer name identifies the active driver. On machines where Mesa prints ll
 
 ## Live SDL2 window
 
-Install the SDL2 runtime and use the same four full-detail meshes as the cutaway. The [live demo](../demo/live_gpu.zag) keeps the meshes on the device. It swaps the default framebuffer without copying pixels to CPU memory. It requests 4× MSAA and retries without it if context setup fails. It sleeps on the SDL event queue once motion settles.
+Install the SDL2 runtime and use the same four full-detail meshes as the cutaway. The [live demo](../demo/live_gpu.zag) keeps the meshes on the device. It resolves a 4× MSAA render target into the window on the GPU before swapping. If setup fails it tries direct rendering with 4× window MSAA, then direct rendering without MSAA. It sleeps on the SDL event queue once motion settles.
 
 ```sh
 demo/build_gpu.sh --live "$ASSETS"
@@ -31,6 +32,16 @@ demo/build_gpu.sh --live-test "$ASSETS"
 Drag to orbit. Hold the right button over the exposed tissue to indent it and send a wave. Press Space to open or close the skull, M to toggle copper shading on the soft surface and Escape to exit. The test uses SDL's offscreen video driver and sends events through the same handler before four swaps.
 
 For your own window, create a fresh current ES 3 context with a depth buffer. Use `gpu.attach(w,h,vert,frag)` in place of `gpu.open`. Present each frame through the window system. Release all models and call `gpu.close` while that context is still current. The application retains ownership of the window and context. The renderer changes GL state, including culling, depth testing and scissor testing.
+
+## Fixed-camera cutaway
+
+The [cutaway renderer](../zk/cutaway.zag) saves the three rigid layers before drawing the soft surface. It copies both RGBA8 and 24-bit depth, including all MSAA samples. On a hit it restores that region and redraws the whole soft mesh with the original shaders. The wave can displace vertices anywhere on that mesh. The rectangle therefore covers its full projected bounding sphere plus a deformation and sampling margin. The rest of the image stays in the offscreen framebuffer across swaps. The extra pair of renderbuffers is allocated on first use, sized to the patch rounded up to blocks of 32 pixels and bounded by the viewport capacity. At 1080p the supplied study used a 768×768 patch, about 18 MiB for four samples with four bytes per depth sample. Call `cutaway.unload(&cache)` to free storage while preserving support for lazy reallocation. The SDL demo does this when hidden or minimized. It requests display synchronization and adds no fixed frame delay.
+
+Use the stock surface shaders and one immutable set of four models per cache. Call `cutaway.init(&g)` after `gpu.open_aa` or `gpu.attach_aa`. For a window, use a single-sample RGBA8 back buffer. Pass the soft layer's view to `cutaway.draw(&cache,&g,&base,&left,&right,&brain,v,moving)`. It draws the rigid layers at full viewport width and applies the view's horizontal clip to the soft layer. Set `moving` during orbit to avoid saving a background that will change immediately. Call `gpu.present(&g)` before swapping. Set `cache.ready=false` if other draws overwrite the framebuffer. Release with `cutaway.release(&cache)` before closing the context or changing models.
+
+The live and retained test binaries require a GLES library exporting `glCopyImageSubData`. Contexts below ES 3.2, direct window rendering, unsupported cache storage or copies, and pressure or wave strength outside the conservative range use full draws. Changes in viewport, framing, rotation or hinge position invalidate the background. Use `cutaway.empty()` instead of `init` to force full draws.
+
+Run `demo/build_gpu.sh --retained "$ASSETS"` to compare every RGBA byte of 16 frames against independent full redraws. The sequence includes camera motion, hinge changes, pressure, waves, soft metal, clipping and viewport changes. Check the reported hit count to distinguish reuse from fallback. The test then times the same fixed-camera animation twice at 720×420 with 4× MSAA. Append `1080p` for 1920×1080 with the same vertical framing. Each mean covers 30 frames after five warmups with a completion wait per frame. These timings exclude readback, resolve and window presentation. A third timed pass orbits the camera at the same resolution, bypassing reuse. See [the performance check](EFFECTS.md#verification) to run these passes with a frame-time threshold.
 
 ## Lifetime
 

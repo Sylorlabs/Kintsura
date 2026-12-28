@@ -10,9 +10,14 @@ case "${1:-}" in
         if [ "$1" = --live-test ]; then export SDL_VIDEODRIVER=offscreen; fi
         ;;
     --test) src=tests/gpu.zag; bin=out/gpu-tests ;;
+    --retained)
+        if [ "$#" -gt 3 ] || { [ "$#" -eq 3 ] && [ "$3" != 1080p ]; }; then
+            echo "usage: $0 --retained ASSETS [1080p]" >&2; exit 2
+        fi
+        src=tests/retained.zag; bin=out/gpu-retained ;;
     --stage) src=demo/stage.zag; bin=out/gpu-stage ;;
     --run|--bench|'') src=demo/gpu.zag; bin=out/gpu-demo ;;
-    *) echo "usage: $0 [--live ASSETS | --live-test ASSETS | --test [msaa] | --run ASSETS | --bench ASSETS | --stage ASSETS [adaptive]]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--retained ASSETS [1080p] | --live ASSETS | --live-test ASSETS | --test [msaa] | --run ASSETS | --bench ASSETS | --stage ASSETS [adaptive]]" >&2; exit 2 ;;
 esac
 mkdir -p out
 "${ZNC:-../zag/zag-poc/znc}" "$src" --no-zagd --analyze-strict --dynamic \

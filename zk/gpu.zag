@@ -202,7 +202,13 @@ pub fn open_aa(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8,samples:i32) Co
 // The caller supplies a fresh current ES 3 context with a depth buffer,
 // presents the default framebuffer and destroys the context after close.
 pub fn attach(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8) Context {
-    return create(w,h,vert,frag,0,false);
+    return attach_aa(w,h,vert,frag,0);
+}
+
+// For samples > 0 the window must be single-sampled RGBA8. Resolve
+// to the window with present() before each swap.
+pub fn attach_aa(w:i32,h:i32,vert:@borrows []u8,frag:@borrows []u8,samples:i32) Context {
+    return create(w,h,vert,frag,samples,false);
 }
 
 fn pbuffer(g:@borrows_mut *Context) bool {
@@ -261,7 +267,7 @@ pub fn renderer() void {
     }
 }
 
-pub struct Model { vao:i32, vertices:i32, indices:i32, count:i32, format:i32 }
+pub struct Model { vao:i32, vertices:i32, indices:i32, count:i32, format:i32, radius:f64 }
 
 pub fn release(a:@borrows_mut *Model) void {
     unsafe {
@@ -272,14 +278,36 @@ pub fn release(a:@borrows_mut *Model) void {
     a.*.count=0; a.*.vao=0; a.*.vertices=0; a.*.indices=0;
 }
 
+fn coord(src:@borrows []u8,i:i32) f64 {
+    let q:i32=(src[i] as i32)+256*(src[i+1] as i32);
+    if (q>=32768) { q=q-65536; }
+    return (q as f64)*0.005;
+}
+
+// Origin-centred sphere preserved by yaw and pitch. Include all vertices
+// even if a particular topology leaves some of them unreferenced.
+fn radius(src:@borrows []u8,n:i32) f64 {
+    let r:f64=0.0;
+    let i:i32=8;
+    while (i<8+6*n) {
+        let x:f64=coord(src,i);
+        let y:f64=coord(src,i+2);
+        let z:f64=coord(src,i+4);
+        r=m.max_d(r,x*x+y*y+z*z);
+        i=i+6;
+    }
+    return m.sqrt_d(r);
+}
+
 pub fn upload(src:@borrows []u8) Model {
-    let a:Model=Model{.vao=0,.vertices=0,.indices=0,.count=0,.format=0x1403};
+    let a:Model=Model{.vao=0,.vertices=0,.indices=0,.count=0,.format=0x1403,.radius=0.0};
     if (!mesh.valid(src)) { return a; }
     let n:i32=(src[0] as i32)+256*(src[1] as i32)+65536*(src[2] as i32);
     let stride:i32=2;
     if (n>=65536) { a.format=0x1405; stride=4; }
     let end:i32=8+n*10;
     a.count=(src.len-end)/stride;
+    a.radius=radius(src,n);
     unsafe {
         glGenVertexArrays(1,&a.vao);
         glBindVertexArray(a.vao);
@@ -393,15 +421,23 @@ pub fn finish() bool {
     unsafe { glFinish(); return glGetError()==0; }
 }
 
+pub fn present(g:@borrows *Context) bool {
+    if (g.*.program==0) { return false; }
+    if (g.*.fbo==0) { return true; }
+    unsafe {
+        glBindFramebuffer(0x8CA9,0);
+        glScissor(0,0,g.*.w,g.*.h);
+        glBlitFramebuffer(0,0,g.*.w,g.*.h,0,0,g.*.w,g.*.h,0x4000,0x2600);
+        glBindFramebuffer(0x8CA9,g.*.fbo);
+        return glGetError()==0;
+    }
+}
+
 pub fn read(g:@borrows *Context,b:@borrows_mut *u8,bytes:i32) bool {
     if (g.*.program==0 || bytes<g.*.w*g.*.h*4 || b==null as *u8) { return false; }
+    if (!present(g)) { return false; }
     unsafe {
-        if (g.*.fbo!=0) {
-            glBindFramebuffer(0x8CA9,0); // DRAW_FRAMEBUFFER
-            glScissor(0,0,g.*.w,g.*.h);
-            glBlitFramebuffer(0,0,g.*.w,g.*.h,0,0,g.*.w,g.*.h,0x4000,0x2600);
-            glBindFramebuffer(0x8CA8,0); // READ_FRAMEBUFFER
-        }
+        if (g.*.fbo!=0) { glBindFramebuffer(0x8CA8,0); }
         glReadPixels(0,0,g.*.w,g.*.h,0x1908,0x1401,b);
         if (g.*.fbo!=0) { glBindFramebuffer(0x8D40,g.*.fbo); }
         return glGetError()==0;

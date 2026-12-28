@@ -2,6 +2,8 @@
 
 ## Where to start
 
+- [Many effects at once](docs/EFFECTS.md) · Share one fur skin across 1,000 controls and redraw a single press. For moving game effects, start with the [ES 3 instancing demo](demo/batch.zag) and [shader contract](docs/batch.md).
+- [Browser 3D](docs/WEB_SURFACE.md) · Export an interactive, rotatable skull, brain and cutaway with the same shaders and full geometry as the native viewer. Use this for websites. Run `python3 tools/export_surface.py path/to/models out/study` to get a standalone page and an embeddable module.
 - [Native 3D](docs/GPU.md) · Load a mesh once, choose a material, rotate and deform it, and test frame times. [Live demo](demo/live_gpu.zag) · [Surface shaders](docs/SURFACE.md).
 - [Fur buttons](docs/FUR.md) · The [tiny demo](demo/fur_button.zag) draws a button with `fur.button`. Change the style or advance a press with elapsed seconds. The caller handles input.
 - [3D mesh viewer](docs/MESH.md) · Use `study.save` for a framed cutaway or control projection, lighting and clipping with `mesh`. [Rendering example](demo/mesh.zag).

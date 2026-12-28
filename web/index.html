@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZagKit · Anatomy study</title>
+<style>
+  :root {color-scheme:dark; background:#111116; color:#f9edde; font:1rem system-ui}
+  body {margin:0; min-height:100svh; display:grid; place-content:center; text-align:center}
+  canvas {display:block; width:min(96vw,960px); height:72svh; cursor:grab}
+  canvas:active {cursor:grabbing}
+  select {font:inherit; padding:.35rem; margin:.3rem}
+  a {color:#dfb69e}
+</style>
+<main>
+  <label>Layer <select disabled>
+    <option value="skull">Skull</option><option value="brain">Brain</option>
+    <option value="cast">Cast</option><option value="open">Open skull</option>
+    <option value="cutaway">Cutaway</option>
+  </select></label>
+  <label hidden><span></span> <input type="range" min="0" max="100"></label>
+  <canvas tabindex="0" aria-label="Anatomy illustration. Drag or use arrow keys to rotate."></canvas>
+  <output>Loading anatomy study…</output> · <a href="./credits.txt">Credits &amp; licenses</a>
+</main>
+<script type="module">
+  import {mountStudy} from './surface.mjs';
+  const find = selector => document.querySelector(selector);
+  const canvas = find('canvas'), select = find('select'), slider = find('input');
+  function report(error) { find('output').textContent = error.message; }
+  try {
+    const view = await mountStudy(canvas, {onError:report});
+    find('output').textContent = 'Drag or focus and use arrow keys to rotate';
+    select.disabled = false;
+    select.onchange = () => {
+      const layer = select.value;
+      slider.parentElement.hidden = !['cutaway','open'].includes(layer);
+      find('span').textContent = layer === 'open' ? 'Opening' : 'Cut';
+      slider.value = layer === 'open' ? 100 : 50;
+      view.set({layer, cut:0.5, opening:1});
+    };
+    slider.oninput = () => view.set({[select.value === 'open' ? 'opening' : 'cut']:slider.valueAsNumber / 100});
+    canvas.onkeydown = event => {
+      const steps = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]};
+      if (!Object.hasOwn(steps,event.key)) return;
+      event.preventDefault();
+      const [x,y] = steps[event.key];
+      view.rotate(x * 0.1,y * 0.1);
+    };
+  } catch (error) { report(error); }
+</script>
+</html>
