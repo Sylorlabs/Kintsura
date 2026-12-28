@@ -33,11 +33,13 @@ jobs:
           persist-credentials: false
 
       - name: Check out the pinned v2 integration tree
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.BASE }}
-          path: candidate
-          persist-credentials: false
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This historical tree records a gitlink without .gitmodules. Fetch
+          # it without submodule traversal and check out the compiler below.
+          git -C control fetch --no-tags --no-recurse-submodules --depth=1 origin "$BASE"
+          git -C control worktree add --detach ../candidate "$BASE"
 
       - name: Verify the compiler pin and apply the patch in isolation
         working-directory: candidate
