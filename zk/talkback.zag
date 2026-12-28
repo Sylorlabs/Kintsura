@@ -1,0 +1,192 @@
+// In-process semantic snapshots. The caller publishes model state and applies
+// accepted actions through the same update path it uses for interactive input.
+
+pub fn ROLE_TOGGLE() i32 { return 1; }
+pub fn ROLE_SLIDER() i32 { return 2; }
+
+pub fn OK() i32 { return 0; }
+pub fn MISSING() i32 { return 1; }
+pub fn STALE() i32 { return 2; }
+pub fn HIDDEN() i32 { return 3; }
+pub fn DISABLED() i32 { return 4; }
+pub fn WRONG_ROLE() i32 { return 5; }
+pub fn INVALID() i32 { return 6; }
+pub fn DUPLICATE() i32 { return 7; }
+pub fn FULL() i32 { return 8; }
+pub fn MISMATCH() i32 { return 9; }
+
+pub fn PRESS() i32 { return 1; }
+pub fn SET_SLIDER() i32 { return 2; }
+pub fn DRAG_SLIDER() i32 { return 3; }
+pub fn ASSERT_VALUE() i32 { return 4; }
+
+pub fn capacity() i32 { return 64; }
+pub fn id_capacity() i32 { return 96; }
+
+pub struct Control {
+    role: i32,
+    enabled: bool,
+    visible: bool,
+    value: f64,
+}
+
+@resource
+pub struct Registry {
+    ids: @owned(_zag_free) *u8,
+    lengths: @owned(_zag_free) *i64,
+    controls: @owned(_zag_free) *Control,
+    epoch: i64,
+    count: i32,
+}
+
+pub struct Target {
+    owner: i64,
+    epoch: i64,
+    slot: i32,
+}
+
+pub struct Action {
+    status: i32,
+    value: f64,
+}
+
+pub fn init() Registry {
+    return Registry{
+        .ids = _zag_malloc(capacity() * id_capacity()) as *u8,
+        .lengths = _zag_malloc(capacity() * 8) as *i64,
+        .controls = _zag_malloc(capacity() * @sizeOf[Control]()) as *Control,
+        .epoch = 0,
+        .count = 0,
+    };
+}
+
+pub fn deinit(r: @consumes *Registry) void {
+    _zag_free(r.*.ids as *i8);
+    _zag_free(r.*.lengths as *i8);
+    _zag_free(r.*.controls as *i8);
+}
+
+pub fn begin(r: @borrows_mut *Registry) void {
+    r.*.epoch = r.*.epoch + 1;
+    r.*.count = 0;
+}
+
+fn find(r: @borrows *Registry, id: @borrows []u8) i32 {
+    if (id.len == 0 || id.len > id_capacity()) { return 0 - 1; }
+    let i: i32 = 0;
+    while (i < r.*.count) {
+        if (r.*.lengths[i] == id.len) {
+            let offset: i32 = i * id_capacity();
+            let j: i32 = 0;
+            while (j < id.len && r.*.ids[offset + j] == id[j]) { j = j + 1; }
+            if (j == id.len) { return i; }
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+pub fn register(r: @borrows_mut *Registry, id: @borrows []u8,
+                role: i32, enabled: bool, visible: bool, value: f64) i32 {
+    if (id.len == 0 || id.len > id_capacity()) { return INVALID(); }
+    if (role != ROLE_TOGGLE() && role != ROLE_SLIDER()) { return WRONG_ROLE(); }
+    if (!(value >= 0.0 && value <= 1.0)) { return INVALID(); }
+    if (role == ROLE_TOGGLE() && value != 0.0 && value != 1.0) { return INVALID(); }
+    if (find(r, id) >= 0) { return DUPLICATE(); }
+    if (r.*.count == capacity()) { return FULL(); }
+    let slot: i32 = r.*.count;
+    let offset: i32 = slot * id_capacity();
+    let length: i64 = id.len;
+    let j: i32 = 0;
+    while (j < length) {
+        let byte: u8 = id[j];
+        r.*.ids[offset + j] = byte;
+        j = j + 1;
+    }
+    r.*.lengths[slot] = length;
+    r.*.controls[slot] = Control{ .role = role, .enabled = enabled, .visible = visible, .value = value };
+    r.*.count = slot + 1;
+    return OK();
+}
+
+pub fn lookup(r: @borrows *Registry, id: @borrows []u8) Target {
+    return Target{ .owner = r.*.ids as i64, .epoch = r.*.epoch, .slot = find(r, id) };
+}
+
+pub fn target_status(r: @borrows *Registry, target: Target) i32 {
+    if (target.owner != (r.*.ids as i64) || target.epoch != r.*.epoch) { return STALE(); }
+    if (target.slot < 0 || target.slot >= r.*.count) { return MISSING(); }
+    return OK();
+}
+
+pub struct Observation {
+    status: i32,
+    control: Control,
+}
+
+pub fn inspect(r: @borrows *Registry, target: Target) Observation {
+    let status: i32 = target_status(r, target);
+    if (status != OK()) {
+        return Observation{ .status = status,
+            .control = Control{ .role = 0, .enabled = false, .visible = false, .value = 0.0 } };
+    }
+    return Observation{ .status = OK(), .control = r.*.controls[target.slot] };
+}
+
+fn authorize(r: @borrows *Registry, target: Target, role: i32) i32 {
+    let status: i32 = target_status(r, target);
+    if (status != OK()) { return status; }
+    let control: Control = r.*.controls[target.slot];
+    if (!control.visible) { return HIDDEN(); }
+    if (!control.enabled) { return DISABLED(); }
+    if (control.role != role) { return WRONG_ROLE(); }
+    return OK();
+}
+
+fn result(status: i32, value: f64) Action {
+    return Action{ .status = status, .value = value };
+}
+
+pub fn press(r: @borrows *Registry, target: Target) Action {
+    let status: i32 = authorize(r, target, ROLE_TOGGLE());
+    if (status != OK()) { return result(status, 0.0); }
+    return result(OK(), 1.0 - r.*.controls[target.slot].value);
+}
+
+pub fn set_slider(r: @borrows *Registry, target: Target, value: f64) Action {
+    let status: i32 = authorize(r, target, ROLE_SLIDER());
+    if (status != OK()) { return result(status, 0.0); }
+    if (!(value >= 0.0 && value <= 1.0)) { return result(INVALID(), 0.0); }
+    return result(OK(), value);
+}
+
+pub fn drag_slider(r: @borrows *Registry, target: Target, delta: f64) Action {
+    let status: i32 = authorize(r, target, ROLE_SLIDER());
+    if (status != OK()) { return result(status, 0.0); }
+    if (!(delta >= (0.0 - 1.0) && delta <= 1.0)) { return result(INVALID(), 0.0); }
+    let value: f64 = r.*.controls[target.slot].value + delta;
+    if (value < 0.0) { value = 0.0; }
+    if (value > 1.0) { value = 1.0; }
+    return result(OK(), value);
+}
+
+pub fn assert_value(r: @borrows *Registry, target: Target, value: f64, tolerance: f64) i32 {
+    let status: i32 = target_status(r, target);
+    if (status != OK()) { return status; }
+    if (!(value >= 0.0 && value <= 1.0 && tolerance >= 0.0 && tolerance <= 1.0)) { return INVALID(); }
+    let difference: f64 = r.*.controls[target.slot].value - value;
+    if (difference < 0.0 - tolerance || difference > tolerance) { return MISMATCH(); }
+    return OK();
+}
+
+// Re-resolve the developer ID for each recorded step. For a mutation, apply
+// the accepted value and publish a new snapshot before replaying the next step.
+pub fn replay_step(r: @borrows *Registry, id: @borrows []u8,
+                   operation: i32, value: f64, tolerance: f64) Action {
+    let target: Target = lookup(r, id);
+    if (operation == PRESS()) { return press(r, target); }
+    if (operation == SET_SLIDER()) { return set_slider(r, target, value); }
+    if (operation == DRAG_SLIDER()) { return drag_slider(r, target, value); }
+    if (operation == ASSERT_VALUE()) { return result(assert_value(r, target, value, tolerance), 0.0); }
+    return result(INVALID(), 0.0);
+}
