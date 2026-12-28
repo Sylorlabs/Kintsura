@@ -1,0 +1,169 @@
+// Persistent, allocation-free interaction state. Use one Control per widget.
+// Pointer coordinates increase toward the high end of the range.
+@import("../core/math.zag") as m
+@import("talkback.zag") as tb
+
+pub struct Control {
+    value: f64,
+    home: f64,
+    low: f64,
+    high: f64,
+    step: f64,
+    logarithmic: bool,
+    absolute: bool,
+    active: bool,
+    pointer: i64,
+    before: f64,
+    last: f64,
+    travel: f64,
+    raw: f64,
+}
+
+fn finite(x: f64) bool { return x - x == 0.0; }
+
+pub fn knob(initial: f64) Control {
+    let value: f64 = 0.0;
+    if (finite(initial)) { value = m.saturate(initial); }
+    return Control{ .value = value, .home = value, .low = 0.0, .high = 1.0,
+        .step = 0.0, .logarithmic = false, .absolute = false, .active = false,
+        .pointer = 0, .before = value, .last = 0.0, .travel = 1.0, .raw = value };
+}
+
+pub fn fader(initial: f64) Control {
+    let c: Control = knob(initial);
+    c.absolute = true;
+    return c;
+}
+
+fn snap(c: @borrows *Control, value: f64) f64 {
+    if (value <= c.*.low) { return c.*.low; }
+    if (value >= c.*.high) { return c.*.high; }
+    if (c.*.step == 0.0) { return value; }
+    let index: f64 = m.floor_d((value - c.*.low) / c.*.step + 0.5);
+    let grid: f64 = c.*.low + index * c.*.step;
+    if (c.*.high - value < m.abs_d(grid - value)) { return c.*.high; }
+    return m.min_d(grid, c.*.high);
+}
+
+// Invalid settings leave the previous range and gesture intact. floor_d
+// uses a signed 32-bit conversion, so bound the number of detents.
+pub fn configure(c: @borrows_mut *Control, low: f64, high: f64, home: f64,
+                 step: f64, logarithmic: bool) bool {
+    if (c.*.active || !finite(high - low) || !(high > low) || !finite(home)) { return false; }
+    if (!finite(step) || step < 0.0 || (step > 0.0 && (high - low) / step > 2000000000.0)) { return false; }
+    if (logarithmic && (!(low > 0.0) || !finite(high / low) || high / low <= 1.0)) { return false; }
+    c.*.low = low;
+    c.*.high = high;
+    c.*.step = step;
+    c.*.logarithmic = logarithmic;
+    let initial: f64 = snap(c, home);
+    c.*.home = initial;
+    c.*.value = initial;
+    return true;
+}
+
+pub fn position(c: @borrows *Control) f64 {
+    if (c.*.logarithmic) {
+        return m.saturate(m.log2_d(c.*.value / c.*.low) / m.log2_d(c.*.high / c.*.low));
+    }
+    return (c.*.value - c.*.low) / (c.*.high - c.*.low);
+}
+
+// Keep unsnapped travel across events so small movements can cross a detent.
+fn seek(c: @borrows_mut *Control, fraction: f64) void {
+    let t: f64 = m.saturate(fraction);
+    let value: f64 = m.mix_d(c.*.low, c.*.high, t);
+    if (c.*.logarithmic) { value = c.*.low * m.pow_d(c.*.high / c.*.low, t); }
+    if (t == 0.0) { value = c.*.low; }
+    if (t == 1.0) { value = c.*.high; }
+    let next: f64 = snap(c, value);
+    c.*.raw = t;
+    c.*.value = next;
+}
+
+// A fader seeks immediately on contact. Fine mode and knobs start relative.
+pub fn down(c: @borrows_mut *Control, pointer: i64, axis: f64, travel: f64, fine: bool) bool {
+    if (c.*.active || !finite(axis) || !finite(travel) || travel <= 0.0) { return false; }
+    let start: f64 = position(c);
+    c.*.before = c.*.value;
+    c.*.active = true;
+    c.*.pointer = pointer;
+    c.*.last = axis;
+    if (c.*.absolute && !fine) { c.*.last = m.clamp_d(axis, 0.0, travel); }
+    c.*.travel = travel;
+    c.*.raw = start;
+    if (c.*.absolute && !fine) { seek(c, axis / travel); }
+    return true;
+}
+
+pub fn drag(c: @borrows_mut *Control, pointer: i64, axis: f64, fine: bool) bool {
+    if (!c.*.active || c.*.pointer != pointer || !finite(axis)) { return false; }
+    let point: f64 = axis;
+    if (c.*.absolute && !fine) { point = m.clamp_d(axis, 0.0, c.*.travel); }
+    let delta: f64 = (point - c.*.last) / c.*.travel;
+    if (fine) { delta = delta * 0.1; }
+    c.*.last = point;
+    if (delta != 0.0) { seek(c, c.*.raw + delta); }
+    return true;
+}
+
+pub fn up(c: @borrows_mut *Control, pointer: i64) bool {
+    if (!c.*.active || c.*.pointer != pointer) { return false; }
+    c.*.active = false;
+    return true;
+}
+
+pub fn cancel(c: @borrows_mut *Control, pointer: i64) bool {
+    if (!up(c, pointer)) { return false; }
+    c.*.value = c.*.before;
+    return true;
+}
+
+pub fn set_value(c: @borrows_mut *Control, value: f64) bool {
+    if (!finite(value)) { return false; }
+    let next: f64 = snap(c, value);
+    c.*.active = false;
+    c.*.value = next;
+    return true;
+}
+
+pub fn reset(c: @borrows_mut *Control) void {
+    c.*.active = false;
+    c.*.value = c.*.home;
+}
+
+// Keyboard or wheel. Continuous ranges move by 1% of travel.
+pub fn nudge(c: @borrows_mut *Control, direction: i32) void {
+    if (c.*.active || direction == 0) { return; }
+    let sign: f64 = 1.0;
+    if (direction < 0) { sign = -1.0; }
+    if (c.*.step > 0.0) {
+        let candidate: f64 = c.*.value + sign * c.*.step;
+        // A partial final interval still has a reachable lower detent.
+        if (direction < 0 && c.*.value == c.*.high) {
+            let index: f64 = m.floor_d((c.*.high - c.*.low) / c.*.step);
+            let last: f64 = c.*.low + index * c.*.step;
+            if (last < c.*.high - 0.000000001 * c.*.step) { candidate = last; }
+        }
+        let next: f64 = snap(c, candidate);
+        c.*.value = next;
+    } else {
+        let t: f64 = position(c);
+        seek(c, t + sign * 0.01);
+    }
+}
+
+pub fn publish(tree: @borrows_mut *tb.Registry, id: @borrows []u8,
+               c: @borrows *Control, enabled: bool, visible: bool) i32 {
+    return tb.register(tree, id, tb.ROLE_SLIDER(), enabled, visible, position(c));
+}
+
+// Use with accepted SET_SLIDER and DRAG_SLIDER actions only. An accepted
+// programmatic change supersedes pointer capture, like reset.
+pub fn apply(c: @borrows_mut *Control, action: tb.Action) i32 {
+    if (action.status != tb.OK()) { return action.status; }
+    if (!(action.value >= 0.0 && action.value <= 1.0)) { return tb.INVALID(); }
+    c.*.active = false;
+    seek(c, action.value);
+    return tb.OK();
+}

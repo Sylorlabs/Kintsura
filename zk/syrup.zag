@@ -1,0 +1,62 @@
+// A deposited rope of viscous syrup. All coordinates, radius and height
+// are in pixels. Age is measured in seconds since depositing the segment.
+@import("../core/math.zag") as m
+@import("material.zag") as mat
+@import("nature.zag") as nature
+
+pub struct Syrup {
+    radius: f64,
+    height: f64,
+    viscosity: f64,
+    seed: f64,
+}
+
+pub fn defaults() Syrup {
+    return Syrup{ .radius = 50.0, .height = 24.0, .viscosity = 1.0, .seed = 1.0 };
+}
+
+// Sample this path over time to coil a stationary pour. Connect consecutive
+// points with deposit(). A moving pointer may supply its own path instead.
+pub fn coil(cx: f64, cy: f64, seconds: f64, radius: f64) m.V2 {
+    let t: f64 = m.max_d(seconds, 0.0);
+    let arm: f64 = radius * m.smoothstep(0.0, 0.55, t) * (1.84 - 0.98 * m.sin_d(0.94 * t - 0.3));
+    return m.v2(cx + arm * m.cos_d(3.49 * t), cy + 0.65 * arm * m.sin_d(3.49 * t));
+}
+
+// Layer a single stroke over a surface. The compact polynomial has zero
+// height and zero slope at its edge. The support stays inside 1.7 radii
+// of the segment. Higher viscosity slows the entire relaxation process.
+pub fn deposit(under: mat.Surface, x: f64, y: f64, from_x: f64, from_y: f64,
+               to_x: f64, to_y: f64, seconds: f64, params: Syrup) mat.Surface {
+    let age: f64 = seconds / m.max_d(0.01, params.viscosity);
+    if (age < 0.0 || age >= 12.0 || params.radius <= 0.0 || params.height <= 0.0) { return under; }
+    let vx: f64 = to_x - from_x;
+    let vy: f64 = to_y - from_y;
+    let t: f64 = m.saturate(((x - from_x) * vx + (y - from_y) * vy) / m.max_d(0.000001, vx * vx + vy * vy));
+    let dx: f64 = x - (from_x + t * vx);
+    let dy: f64 = y - (from_y + t * vy);
+    let spread: f64 = 1.0 + 0.7 * age / (age + 2.0);
+    let radius: f64 = params.radius * spread;
+    let q: f64 = 1.0 - (dx * dx + dy * dy) / (radius * radius);
+    if (q <= 0.0) { return under; }
+
+    // The deposited cross section both broadens and loses volume to the
+    // pool beneath it. Compute the negative gradient of height * q^3.
+    let remaining: f64 = m.exp_d(-0.25 * age) * m.smoothstep(12.0, 8.0, age) / (spread * spread);
+    let slope: f64 = 6.0 * params.height * remaining * q * q / (radius * radius);
+    let depth: f64 = m.saturate(params.height * remaining * q * q * q / params.radius);
+    let inv_z: f64 = 1.0 / m.max_d(0.001, under.normal.z);
+    let n: m.V3 = m.v3(under.normal.x * inv_z + dx * slope, under.normal.y * inv_z + dy * slope, 1.0);
+    let color: m.V3 = m.v3_scale(under.base, 1.0 - 0.58 * depth);
+    return mat.surface(color, n, m.mix_d(under.roughness, 0.079, depth), under.metal, under.emission);
+}
+
+pub fn ribbon(x: f64, y: f64, from_x: f64, from_y: f64, to_x: f64, to_y: f64,
+              seconds: f64, params: Syrup) mat.Surface {
+    let bed: mat.Surface = nature.molasses_at(x, y, params.seed, 0.0, 0.0, -1.0);
+    return deposit(bed, x, y, from_x, from_y, to_x, to_y, seconds, params);
+}
+
+pub fn pour(x: f64, y: f64, from_x: f64, from_y: f64, to_x: f64, to_y: f64, seconds: f64) mat.Surface {
+    return ribbon(x, y, from_x, from_y, to_x, to_y, seconds, defaults());
+}

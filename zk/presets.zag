@@ -6,6 +6,9 @@
 @import("material.zag") as mat
 @import("nature.zag") as nature
 @import("basalt.zag") as rock
+@import("terrain.zag") as terrain
+@import("syrup.zag") as syrup
+@import("clay.zag") as earth
 
 // preset: Wind ripples and fine quartz grains. Cache in local coordinates.
 pub fn sand(x: f64, y: f64) mat.Surface {
@@ -25,6 +28,21 @@ pub fn molasses(x: f64, y: f64) mat.Surface {
 // preset: One local syrup impact. Update within 220 px for three seconds.
 pub fn ripple(x: f64, y: f64, hit_x: f64, hit_y: f64, seconds: f64) mat.Surface {
     return nature.molasses_at(x, y, 1.0, x - hit_x, y - hit_y, seconds);
+}
+
+// preset: Trace a groove in sand. Refresh 40 px around the stroke for six seconds.
+pub fn rake(x: f64, y: f64, from_x: f64, from_y: f64, to_x: f64, to_y: f64, seconds: f64) mat.Surface {
+    return terrain.rake(x, y, from_x, from_y, to_x, to_y, seconds, terrain.sand_defaults());
+}
+
+// preset: Bend turf along a swipe. Refresh a 48 px margin for 1.25 seconds.
+pub fn brush(x: f64, y: f64, from_x: f64, from_y: f64, to_x: f64, to_y: f64, seconds: f64) mat.Surface {
+    return terrain.brush(x, y, from_x, from_y, to_x, to_y, seconds, terrain.grass_defaults());
+}
+
+// preset: Pour thick molasses between two points. Refresh an 85 px margin for 12 seconds.
+pub fn pour(x: f64, y: f64, from_x: f64, from_y: f64, to_x: f64, to_y: f64, seconds: f64) mat.Surface {
+    return syrup.pour(x, y, from_x, from_y, to_x, to_y, seconds);
 }
 
 // preset: Basalt crust with hot seams. Heat goes from zero to one.
@@ -62,4 +80,9 @@ pub fn sea_glass(x: f64, y: f64, w: f64, h: f64) glass.Glass {
     g.rim_w = 1.45;
     g.milk = 0.18;
     return g;
+}
+
+// preset: Press clay with pressure from zero to one. Update within 160 px.
+pub fn clay(x: f64, y: f64, hit_x: f64, hit_y: f64, pressure: f64) mat.Surface {
+    return earth.print_at(x, y, hit_x, hit_y, pressure);
 }

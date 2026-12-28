@@ -25,6 +25,12 @@ with TemporaryDirectory() as tmp:
         example = subprocess.check_output([cli, name, '--example'], text=True)
         (work / f'demo/{name}.zag').write_text(example)
         code.append(f'@import("{name}.zag") as e_{name}')
+        if 'controls' in item:
+            assert item['controls']['radius']['default'] > 0
+            custom = subprocess.check_output([cli, name, '--example', '--advanced'], text=True)
+            (work / f'demo/advanced_{name}.zag').write_text(custom)
+            code.append(f'@import("advanced_{name}.zag") as advanced_{name}')
+    code.append('@import("../zk/terrain.zag") as terrain')
     code.append('fn main() i32 {')
     for i, item in enumerate(items):
         name = item['name']
@@ -34,7 +40,36 @@ with TemporaryDirectory() as tmp:
         else:
             code.append(f'let a{i}: mat.Surface = e_{name}.custom(16.0, 8.0);')
             code.append(f'if (m.abs_d(m.v3_len(a{i}.normal) - 1.0) > 0.000001) {{ return {i+1}; }}')
+            if 'controls' in item:
+                args = '80.0, 73.0, 32.0, 60.0, 220.0, 92.0, 0.08'
+                code.append(f'let b{i}: mat.Surface = advanced_{name}.custom({args});')
+                code.append(f'let c{i}: mat.Surface = p.{name}({args});')
+                code.append(f'if (m.v3_len(m.v3_sub(b{i}.normal, c{i}.normal)) > 0.000001) {{ return {30+i}; }}')
     code.append("""
+    let sand: mat.Surface = p.sand(8.0, 6.0);
+    let furrow: mat.Surface = p.rake(8.0, 6.0, -42.0, 0.0, 128.0, 0.0, 0.0);
+    let level: mat.Surface = p.rake(8.0, 6.0, -42.0, 0.0, 128.0, 0.0, 6.0);
+    if (m.v3_len(m.v3_sub(sand.normal, furrow.normal)) < 0.05) { return 41; }
+    if (m.v3_len(m.v3_sub(sand.normal, level.normal)) != 0.0) { return 42; }
+    let options: terrain.Sand = terrain.sand_defaults();
+    options.settle = 0.0;
+    let fixed: mat.Surface = terrain.rake(8.0, 6.0, -42.0, 0.0, 128.0, 0.0, 90.0, options);
+    if (m.v3_len(m.v3_sub(fixed.normal, furrow.normal)) > 0.000001) { return 43; }
+    let patch: i32 = 0;
+    let delta: f64 = 0.0;
+    while (patch < 40) {
+        let xpos: f64 = patch as f64;
+        let field: mat.Surface = p.turf(xpos, 8.0);
+        let right: mat.Surface = p.brush(xpos, 8.0, 0.0, 8.0, 40.0, 8.0, 0.0);
+        let left: mat.Surface = p.brush(xpos, 8.0, 40.0, 8.0, 0.0, 8.0, 0.0);
+        let recovered: mat.Surface = p.brush(xpos, 8.0, 40.0, 8.0, 0.0, 8.0, 1.25);
+        let outsideBrush: mat.Surface = p.brush(xpos, 8.0, 40.0, 60.0, 0.0, 60.0, 0.1);
+        delta = delta + m.v3_len(m.v3_sub(right.normal, left.normal));
+        if (m.v3_len(m.v3_sub(field.normal, recovered.normal)) != 0.0) { return 44; }
+        if (m.v3_len(m.v3_sub(field.normal, outsideBrush.normal)) != 0.0) { return 45; }
+        patch = patch + 1;
+    }
+    if (delta < 2.0) { return 46; }
     let base: mat.Surface = p.molasses(49.0, 0.0);
     let hit: mat.Surface = p.ripple(49.0, 0.0, 0.0, 0.0, 0.5);
     let done: mat.Surface = p.ripple(49.0, 0.0, 0.0, 0.0, 3.0);

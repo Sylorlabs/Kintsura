@@ -12,7 +12,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zagkit-materials.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 for src in tests/w3_math.zag tests/w3_glass.zag tests/material.zag tests/nature.zag \
-           tests/talkback_material.zag tests/material_stack.zag demo/glass_stack.zag
+           tests/controls.zag demo/pour_control.zag tests/clay.zag tests/syrup.zag tests/talkback_material.zag tests/material_stack.zag demo/glass_stack.zag
 do
     echo "== $src =="
     bin="$work/$(basename "$src" .zag)"

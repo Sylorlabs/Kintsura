@@ -7,7 +7,28 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULTS = dict(x='x', y='y', w='w', h='h', heat='1.0', hit_x='160.0', hit_y='80.0', seconds='0.5')
+DEFAULTS = dict(x='x', y='y', w='w', h='h', heat='1.0', pressure='0.8', hit_x='160.0', hit_y='80.0', seconds='0.5',
+                from_x='32.0', from_y='60.0', to_x='220.0', to_y='92.0')
+STROKES = {
+    'brush': ('terrain', 'brush', 'grass_defaults', 'Grass', {
+        'radius': 'influence in px', 'bend': 'strength from 0 to 1', 'recovery': 'seconds to rest'}),
+    'rake': ('terrain', 'rake', 'sand_defaults', 'Sand', {
+        'radius': 'groove radius in px', 'depth': 'depth in px', 'settle': 'seconds to rest, 0 keeps the groove'}),
+    'pour': ('syrup', 'ribbon', 'defaults', 'Syrup', {
+        'radius': 'initial radius in px', 'height': 'height in px', 'viscosity': 'positive time multiplier'}),
+}
+
+
+def controls(name):
+    # Extract actual defaults rather than maintaining a second set of values.
+    module, _, factory, typename, descriptions = STROKES[name]
+    source = (ROOT / f'zk/{module}.zag').read_text()
+    body = source.split(f'pub fn {factory}() {typename} {{', 1)[1].split('}', 1)[0]
+    fields = re.findall(r'\.(\w+)\s*=\s*([0-9.]+)', body)
+    descriptions = dict(descriptions, seed='texture variation')
+    if {k for k, _ in fields} != set(descriptions):
+        raise ValueError(f'Update controls for {name}')
+    return {k: dict(default=float(v), description=descriptions[k]) for k, v in fields}
 
 
 def catalog():
@@ -23,10 +44,24 @@ def catalog():
         values = ', '.join(DEFAULTS[key] for key in params)
         result[name] = dict(name=name, description=help_text, parameters=args, returns=returns,
                             reads_backdrop=returns == 'glass.Glass', expression=f'presets.{name}({values})')
+        if name in STROKES:
+            result[name]['controls'] = controls(name)
+            result[name]['advanced_example'] = f'tools/materials.py {name} --example --advanced'
     return result
 
 
-def example(entry):
+def example(entry, advanced=False):
+    if advanced:
+        name = entry['name']
+        module, function, factory, typename, _ = STROKES[name]
+        lines = [f'@import("../zk/{module}.zag") as {module}',
+                 '@import("../zk/material.zag") as mat', '',
+                 f'pub fn custom({entry["parameters"]}) mat.Surface {{',
+                 f'    let options: {module}.{typename} = {module}.{factory}();']
+        for field, spec in entry['controls'].items():
+            lines.append(f'    options.{field} = {spec["default"]}; // {spec["description"]}')
+        lines.append(f'    return {module}.{function}(x, y, from_x, from_y, to_x, to_y, seconds, options);')
+        return chr(10).join(lines + ['}', ''])
     pane = entry['reads_backdrop']
     target = '../render/glass.zag' if pane else '../zk/material.zag'
     alias = 'glass' if pane else 'mat'
@@ -43,7 +78,10 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--json', action='store_true', help='machine-readable catalog')
     group.add_argument('--example', action='store_true', help='emit an editable function')
+    parser.add_argument('--advanced', action='store_true', help='show tunable brush, rake or pour options')
     args = parser.parse_args()
+    if args.advanced and args.name not in STROKES:
+        parser.error('--advanced needs brush, rake or pour')
     items = catalog()
     if args.name:
         if args.name not in items:
@@ -53,12 +91,17 @@ def main():
     if args.example:
         if not args.name:
             parser.error('--example needs a preset name')
-        print(example(items[args.name]), end='')
+        print(example(items[args.name], args.advanced), end='')
     elif args.json:
         print(json.dumps(list(items.values()), indent=2))
     else:
         for item in items.values():
             print(item['expression'], '->', item['returns'], ' ', item['description'])
+            if 'controls' in item:
+                print('    Customize with', item['advanced_example'])
+                if args.advanced:
+                    for field, spec in item['controls'].items():
+                        print(f'    {field} = {spec["default"]}  {spec["description"]}')
 
 
 if __name__ == '__main__':

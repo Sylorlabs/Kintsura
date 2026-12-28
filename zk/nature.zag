@@ -29,8 +29,14 @@ pub fn sand(x: f64, y: f64, seed: f64) mat.Surface {
 }
 
 pub fn turf(x: f64, y: f64, seed: f64) mat.Surface {
-    // Each layer is a sheared grid of curved, tapered leaves. A blade
-    // fits inside its cell, so only one candidate per layer needs sampling.
+    return turf_bent(x, y, seed, 0.0, 0.0, 0.0);
+}
+
+// In motion a tip can cross the cell boundary. Include neighboring roots
+// without moving the underlying grid. The still case keeps one sample per layer.
+pub fn turf_bent(x: f64, y: f64, seed: f64, push_x: f64, push_y: f64, age: f64) mat.Surface {
+    let span: i32 = 0;
+    if (push_x != 0.0 || push_y != 0.0) { span = 1; }
     let u: f64 = x + seed * 47.3 + 6.0 * m.value_noise2(x / 24.0, y / 19.0);
     let v: f64 = y + seed * 95.7 + 4.0 * m.value_noise2(x / 16.0, y / 26.0);
     let patch: f64 = m.fbm2(u / 87.0, v / 62.0, 3);
@@ -42,25 +48,35 @@ pub fn turf(x: f64, y: f64, seed: f64) mat.Surface {
         let layer: f64 = i as f64;
         let lean: f64 = 1.8 * (m.frac_d(0.618 * layer + 0.3) - 0.5);
         let a: f64 = (u + v * lean + layer * 31.73) / 6.4;
-        let ix: i32 = m.floor_d(a) as i32;
-        let b: f64 = (v + layer * 77.13) / 16.0 + m.hash2(ix, i);
-        let iy: i32 = m.floor_d(b) as i32;
-        let dye: f64 = m.hash2(ix, iy);
-        let bend: f64 = m.hash2(ix + 34, iy);
-        let h: f64 = (1.0 - m.frac_d(b)) / (0.53 + 0.47 * bend);
-        if (h < 1.0 && m.hash2(ix, iy + 87) > 0.27) {
-            let side: f64 = (m.frac_d(a) - 0.5) * 6.4 - (bend - 0.5) * 2.3 * h * h - (patch - 0.5) * 2.2 * h;
-            let width: f64 = (1.16 + 0.67 * dye) * (1.0 - h * h);
-            let coverage: f64 = m.smoothstep(width + 0.45, width - 0.45, m.abs_d(side));
-            let shade: f64 = m.smoothstep(width + 1.6, width, m.abs_d(side - 0.55));
-            base = m.v3_scale(base, 1.0 - shade * 0.36);
-            if (coverage > 0.0) {
-                let leaf: m.V3 = m.v3_lerp(m.v3(0.003, 0.052, 0.008), m.v3(0.141, 0.43, 0.012),
-                                         m.saturate(dye * 0.74 + 0.65 * patch - 0.2));
-                base = m.v3_lerp(base, m.v3_scale(leaf, (0.15 + 0.95 * h) * (0.56 + layer * 0.05)), coverage);
-                nx = m.mix_d(nx, side * 0.59 + bend - 0.5, coverage);
-                ny = m.mix_d(ny, lean * side * 0.34 - 0.3 * h, coverage);
+        let offset: i32 = 0 - span;
+        while (offset <= span) {
+            let ix: i32 = (m.floor_d(a) as i32) + offset;
+            let b: f64 = (v + layer * 77.13) / 16.0 + m.hash2(ix, i);
+            let iy: i32 = m.floor_d(b) as i32;
+            let dye: f64 = m.hash2(ix, iy);
+            let bend: f64 = m.hash2(ix + 34, iy);
+            let spring: f64 = 0.0;
+            if (span > 0) { spring = m.cos_d(age * (16.0 + 6.0 * bend)); }
+            let flex: f64 = push_x * spring;
+            let down: f64 = push_y * spring;
+            let h: f64 = (1.0 - m.frac_d(b)) / ((0.53 + 0.47 * bend)
+                       * (1.0 - 0.28 * flex * flex - 0.57 * m.max_d(0.0, down)));
+            if (h < 1.0 && m.hash2(ix, iy + 87) > 0.27) {
+                let side: f64 = (m.frac_d(a) - 0.5 - (offset as f64)) * 6.4
+                              - (6.1 * flex + 4.5 * down * lean) * h * h - (bend - 0.5) * 2.3 * h * h - (patch - 0.5) * 2.2 * h;
+                let width: f64 = (1.16 + 0.67 * dye) * (1.0 - h * h);
+                let coverage: f64 = m.smoothstep(width + 0.45, width - 0.45, m.abs_d(side));
+                let shade: f64 = m.smoothstep(width + 1.6, width, m.abs_d(side - 0.55));
+                base = m.v3_scale(base, 1.0 - shade * 0.36);
+                if (coverage > 0.0) {
+                    let leaf: m.V3 = m.v3_lerp(m.v3(0.003, 0.052, 0.008), m.v3(0.141, 0.43, 0.012),
+                                             m.saturate(dye * 0.74 + 0.65 * patch - 0.2));
+                    base = m.v3_lerp(base, m.v3_scale(leaf, (0.15 + 0.95 * h) * (0.56 + layer * 0.05)), coverage);
+                    nx = m.mix_d(nx, side * 0.59 + bend - 0.5 + flex * h, coverage);
+                    ny = m.mix_d(ny, lean * side * 0.34 - 0.3 * h + down * h, coverage);
+                }
             }
+            offset = offset + 1;
         }
         i = i + 1;
     }
