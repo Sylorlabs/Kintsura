@@ -1,0 +1,902 @@
+diff --git a/docs/architecture/analytic-shadows.md b/docs/architecture/analytic-shadows.md
+new file mode 100644
+index 0000000..652b6ec
+--- /dev/null
++++ b/docs/architecture/analytic-shadows.md
+@@ -0,0 +1,49 @@
++# Analytic rounded shadows
++
++Status: experimental ZagKit v2 render contract.
++
++ZagKit represents each elevation lobe as one retained
++`fill_rounded_shadow` display operation. A normal elevated surface therefore
++uses exactly two shadow operations: one contact lobe and one ambient lobe.
++This replaces the previous seven expanded rounded-rectangle bands.
++
++## Operation encoding
++
++- `bounds` is the shifted rounded rectangle casting the shadow.
++- `parameter` is its logical corner radius.
++- `paint` owns RGBA16 shadow color and opacity.
++- `paint.stroke_width` owns the logical blur radius for this operation.
++- spread is resolved into bounds and radius before recording.
++- `resource_id` remains zero; the operation does not own an external resource.
++
++The display-list validator rejects zero or excessive blur, empty geometry,
++invalid radius, invisible no-ops, and noncanonical resource identity before
++mutation. Codec version 4 round-trips the operation without changing the fixed
++160-byte operation record.
++
++## CPU oracle
++
++The deterministic CPU path evaluates a rounded-rectangle signed distance with
++a fixed-point octagonal radial approximation and quadratic alpha falloff. It
++uses no temporary image, Gaussian pass, hidden allocation, or recursive blur.
++Work is bounded by the clipped expanded pixel extent and fails visibly above
++the shadow work limit.
++
++The CPU oracle is the semantic reference for future GPU implementations. GPU
++backends may use a native distance-field shader, but must consume the same
++operation parameters and remain within the declared visual tolerance.
++
++## Performance contract
++
++A raised `SurfaceV2` records two shadow operations regardless of blur radius.
++Compact or flattened surfaces record none. The operation count is therefore
++constant per elevated surface and independent of visual softness.
++
++Run:
++
++```sh
++./tools/test-headless.sh
++```
++
++The `analytic_shadow_render_contract.zag` gate verifies validation, smooth ordered
++falloff, byte-stable raster output, codec identity, and SurfaceV2 integration.
+diff --git a/src/components/surface_v2.zag b/src/components/surface_v2.zag
+index 9a018c1..e79e86f 100644
+--- a/src/components/surface_v2.zag
++++ b/src/components/surface_v2.zag
+@@ -5,11 +5,10 @@
+ // It preserves Surface's stable identity, hit tree, semantics, focus, and
+ // Talkback path while applying the v2 material/elevation contract.
+ //
+-// The current CPU path approximates soft shadows with a fixed number of
+-// analytic rounded-rectangle bands. Work is explicit and bounded; no temporary
+-// image, Gaussian pass, hidden allocation, or recursive blur is introduced.
+-// A future display-list shadow operation may replace the bands without changing
+-// this component contract.
++// Each contact or ambient lobe is one analytic display-list operation.
++// The CPU oracle evaluates a bounded fixed-point falloff directly; no temporary
++// image, Gaussian pass, hidden allocation, recursive blur, or banding is used.
++// GPU backends consume the same retained operation and parameters.
+
+ struct SurfaceV2Spec {
+     base: SurfaceSpec,
+@@ -42,8 +41,10 @@ struct SurfaceV2BuildResult {
+ }
+
+ fn surface_v2_effect_operation_limit() i32 { return 32; }
+-fn surface_v2_ambient_shadow_bands() i32 { return 4; }
+-fn surface_v2_contact_shadow_bands() i32 { return 3; }
++// Compatibility names retained during the experimental v2 transition.
++// Each lobe now emits one analytic operation rather than several visual bands.
++fn surface_v2_ambient_shadow_bands() i32 { return 1; }
++fn surface_v2_contact_shadow_bands() i32 { return 1; }
+
+ fn surface_v2_spec(id: NodeKey, parent: NodeKey, bounds: Rect,
+     name: []u8, kind: VisualSurfaceKind) SurfaceV2Spec {
+@@ -271,32 +272,34 @@ fn surface_v2_draw_result() SurfaceDrawResult {
+     return surface_draw_result();
+ }
+
+-fn surface_v2_shadow_bands(display: *DisplayList,
++fn surface_v2_shadow(display: *DisplayList,
+     budget: *SurfaceBuildBudget, owner: NodeKey,
+-    bounds: Rect, radius: i64, shadow: VisualShadowSpec,
+-    band_count: i32) SurfaceDrawResult {
++    bounds: Rect, radius: i64,
++    shadow: VisualShadowSpec) SurfaceDrawResult {
+     let result: SurfaceDrawResult = surface_v2_draw_result();
+-    if (shadow.alpha <= 0 || shadow.blur_radius <= 0 || band_count <= 0) {
++    if (shadow.alpha <= 0 || shadow.blur_radius <= 0) {
+         return result;
+     }
+-    let band: i32 = 0;
+-    while (band < band_count) {
+-        let inward_index: i64 = (band + 1) as i64;
+-        let count: i64 = band_count as i64;
+-        let expansion: i64 = (shadow.blur_radius *
+-            (count - band as i64)) / count;
+-        let numerator: i64 = 2 * inward_index - 1;
+-        let alpha: i64 = (shadow.alpha * numerator) /
+-            (count * count);
+-        result = surface_push_round(display, budget, owner,
+-            rect(bounds.x + shadow.offset_x - expansion,
+-                bounds.y + shadow.offset_y - expansion,
+-                bounds.width + expansion * 2,
+-                bounds.height + expansion * 2),
+-            radius + expansion,
+-            semantic_color_with_alpha(SemanticColorToken.shadow, alpha));
+-        if (result.error != SurfaceBuildError.none) { return result; }
+-        band = band + 1;
++    if (surface_take_display(budget) == 0) {
++        result.error = SurfaceBuildError.capacity_error;
++        result.capacity_error = SurfaceCapacityError.display_operations;
++        return result;
++    }
++    let spread: i64 = shadow.spread;
++    let op: DisplayOp = display_op(
++        DisplayOpKind.fill_rounded_shadow, owner);
++    op.bounds = rect(bounds.x + shadow.offset_x - spread,
++        bounds.y + shadow.offset_y - spread,
++        bounds.width + spread * 2,
++        bounds.height + spread * 2);
++    op.parameter = radius + spread;
++    op.paint = semantic_color_with_alpha(
++        SemanticColorToken.shadow, shadow.alpha);
++    op.paint.stroke_width = shadow.blur_radius;
++    let error: DisplayError = display_list_push(display, op);
++    if (error != DisplayError.none) {
++        result.error = SurfaceBuildError.display_error;
++        result.display_error = error;
+     }
+     return result;
+ }
+@@ -542,15 +545,13 @@ fn surface_v2_emit(spec: SurfaceV2Spec,
+         (spec.base.mode == SurfaceMode.group ||
+          surface_effectively_enabled(spec.base) != 0)) {
+         let before: i32 = budget.display_operations;
+-        draw = surface_v2_shadow_bands(display, &budget,
++        draw = surface_v2_shadow(display, &budget,
+             spec.base.id, chrome, radius,
+-            effects.shadows.ambient,
+-            surface_v2_ambient_shadow_bands());
++            effects.shadows.ambient);
+         if (draw.error == SurfaceBuildError.none) {
+-            draw = surface_v2_shadow_bands(display, &budget,
++            draw = surface_v2_shadow(display, &budget,
+                 spec.base.id, chrome, radius,
+-                effects.shadows.contact,
+-                surface_v2_contact_shadow_bands());
++                effects.shadows.contact);
+         }
+         shadow_operations = budget.display_operations - before;
+     }
+diff --git a/src/render/cpu_raster.zag b/src/render/cpu_raster.zag
+index fc0e215..45c1d1f 100644
+--- a/src/render/cpu_raster.zag
++++ b/src/render/cpu_raster.zag
+@@ -597,6 +597,117 @@ fn cpu_fill_rounded_rect(surface: *CpuSurface, raw_bounds: Rect,
+     return cpu_result(surface.*, CpuRasterError.none, 0 - 1, 0, touched);
+ }
+
++fn cpu_shadow_abs(value: i64) i64 {
++    if (value < 0) { return 0 - value; }
++    return value;
++}
++
++// Deterministic octagonal approximation of Euclidean distance. The maximum
++// error is small enough for a soft alpha falloff while avoiding a square root
++// in the frame-hot CPU oracle.
++fn cpu_shadow_radial_distance(dx: i64, dy: i64) i64 {
++    let high: i64 = dx;
++    let low: i64 = dy;
++    if (low > high) {
++        let swap: i64 = high;
++        high = low;
++        low = swap;
++    }
++    return high + (low * 3) / 8;
++}
++
++fn cpu_rounded_signed_distance(bounds: Rect, radius: i64,
++    x: i64, y: i64) i64 {
++    let inner_left: i64 = bounds.x + radius;
++    let inner_right: i64 = bounds.x + bounds.width - radius;
++    let inner_top: i64 = bounds.y + radius;
++    let inner_bottom: i64 = bounds.y + bounds.height - radius;
++    let nearest_x: i64 = x;
++    let nearest_y: i64 = y;
++    if (nearest_x < inner_left) { nearest_x = inner_left; }
++    if (nearest_x > inner_right) { nearest_x = inner_right; }
++    if (nearest_y < inner_top) { nearest_y = inner_top; }
++    if (nearest_y > inner_bottom) { nearest_y = inner_bottom; }
++    let dx: i64 = cpu_shadow_abs(x - nearest_x);
++    let dy: i64 = cpu_shadow_abs(y - nearest_y);
++    return cpu_shadow_radial_distance(dx, dy) - radius;
++}
++
++fn cpu_shadow_work_limit() i64 { return 25000000; }
++
++fn cpu_fill_rounded_shadow(surface: *CpuSurface, raw_bounds: Rect,
++    raw_radius: i64, raw_blur: i64, clip: Rect,
++    transform: Transform, paint: Paint) CpuRasterResult {
++    let shape: Rect = cpu_transform_rect(raw_bounds, transform);
++    let scale: i64 = transform.scale_x;
++    if (transform.scale_y < scale) { scale = transform.scale_y; }
++    let radius: i64 = (raw_radius * scale) / unit_scale();
++    let blur: i64 = (raw_blur * scale) / unit_scale();
++    if (shape.width <= 0 || shape.height <= 0 ||
++        radius <= 0 || radius * 2 > shape.width ||
++        radius * 2 > shape.height || blur <= 0 ||
++        blur > 256 * unit_scale()) {
++        return cpu_result(surface.*, CpuRasterError.invalid_geometry,
++            0 - 1, 0, 0);
++    }
++    let expanded: Rect = rect(shape.x - blur, shape.y - blur,
++        shape.width + blur * 2, shape.height + blur * 2);
++    if (cpu_fixed_safe(expanded.x) == 0 ||
++        cpu_fixed_safe(expanded.y) == 0 ||
++        cpu_fixed_safe(expanded.width) == 0 ||
++        cpu_fixed_safe(expanded.height) == 0) {
++        return cpu_result(surface.*, CpuRasterError.invalid_geometry,
++            0 - 1, 0, 0);
++    }
++    let bounds: Rect = cpu_rect_intersection(
++        cpu_rect_intersection(expanded, clip),
++        rect(0, 0, (surface.*.width as i64) * unit_scale(),
++            (surface.*.height as i64) * unit_scale())
++    );
++    if (bounds.width <= 0 || bounds.height <= 0) {
++        return cpu_result(surface.*, CpuRasterError.none, 0 - 1, 0, 0);
++    }
++    let first_x: i32 = (bounds.x / unit_scale()) as i32;
++    let first_y: i32 = (bounds.y / unit_scale()) as i32;
++    let last_x: i32 = ((bounds.x + bounds.width + unit_scale() - 1) /
++        unit_scale()) as i32;
++    let last_y: i32 = ((bounds.y + bounds.height + unit_scale() - 1) /
++        unit_scale()) as i32;
++    let pixel_count: i64 = ((last_x - first_x) as i64) *
++        ((last_y - first_y) as i64);
++    if (pixel_count <= 0 || pixel_count > cpu_shadow_work_limit()) {
++        return cpu_result(surface.*, CpuRasterError.work_limit,
++            0 - 1, 0, 0);
++    }
++    let denominator: i64 = blur * blur;
++    let touched: i64 = 0;
++    let y: i32 = first_y;
++    while (y < last_y) {
++        let x: i32 = first_x;
++        while (x < last_x) {
++            let center_x: i64 = (x as i64) * unit_scale() +
++                unit_scale() / 2;
++            let center_y: i64 = (y as i64) * unit_scale() +
++                unit_scale() / 2;
++            let distance: i64 = cpu_rounded_signed_distance(
++                shape, radius, center_x, center_y);
++            if (distance < 0) { distance = 0; }
++            if (distance < blur) {
++                let remaining: i64 = blur - distance;
++                let coverage: i64 = (remaining * remaining * 4096) /
++                    denominator;
++                if (coverage > 0) {
++                    cpu_blend_pixel(surface, x, y, paint, coverage);
++                    touched = touched + 1;
++                }
++            }
++            x = x + 1;
++        }
++        y = y + 1;
++    }
++    return cpu_result(surface.*, CpuRasterError.none, 0 - 1, 0, touched);
++}
++
+ fn cpu_rect_pixel_coverage(bounds: Rect, x: i32, y: i32) i64 {
+     if (bounds.width <= 0 || bounds.height <= 0) { return 0; }
+     let pixel_left: i64 = (x as i64) * unit_scale();
+@@ -898,6 +1009,16 @@ fn cpu_rasterize(list: DisplayList, width: i32, height: i32) CpuRasterResult {
+                     rendered_ops, pixels_touched);
+             }
+             pixels_touched = pixels_touched + rounded.pixels_touched;
++        } else if (op.kind == DisplayOpKind.fill_rounded_shadow) {
++            let shadow: CpuRasterResult = cpu_fill_rounded_shadow(&surface,
++                op.bounds, op.parameter, op.paint.stroke_width,
++                current.clip, current.transform, op.paint);
++            if (shadow.error != CpuRasterError.none) {
++                free[CpuRasterState](&stack);
++                return cpu_result(surface, shadow.error, i,
++                    rendered_ops, pixels_touched);
++            }
++            pixels_touched = pixels_touched + shadow.pixels_touched;
+         } else if (op.kind == DisplayOpKind.stroke_rect) {
+             let low: i64 = op.paint.stroke_width / 2;
+             let expanded: Rect = rect(
+diff --git a/src/render/display_list.zag b/src/render/display_list.zag
+index 9f401c6..8b5df4e 100644
+--- a/src/render/display_list.zag
++++ b/src/render/display_list.zag
+@@ -19,6 +19,7 @@ enum DisplayOpKind {
+     end_layer,
+     apply_effect,
+     fill_rounded_rect,
++    fill_rounded_shadow,
+ }
+
+ enum DisplayError {
+@@ -254,6 +255,7 @@ fn display_expected_resource_kind(kind: DisplayOpKind) i64 {
+         .begin_layer => 0 - 1,
+         .end_layer => 0 - 1,
+         .fill_rounded_rect => 0 - 1,
++        .fill_rounded_shadow => 0 - 1,
+     };
+ }
+
+@@ -284,6 +286,7 @@ fn display_resource_payload_valid(resource: RenderResource) i32 {
+ fn display_op_requires_bounds(kind: DisplayOpKind) i32 {
+     return (kind == DisplayOpKind.clip_rect || kind == DisplayOpKind.fill_rect ||
+         kind == DisplayOpKind.fill_rounded_rect ||
++        kind == DisplayOpKind.fill_rounded_shadow ||
+         kind == DisplayOpKind.stroke_rect || kind == DisplayOpKind.draw_image ||
+         kind == DisplayOpKind.begin_layer) as i32;
+ }
+@@ -315,11 +318,18 @@ fn display_list_push(list: *DisplayList, op: DisplayOp) DisplayError {
+     if (op.kind == DisplayOpKind.stroke_rect && op.paint.stroke_width <= 0) {
+         return display_fail(list, DisplayError.invalid_parameter);
+     }
+-    if (op.kind == DisplayOpKind.fill_rounded_rect &&
++    if ((op.kind == DisplayOpKind.fill_rounded_rect ||
++         op.kind == DisplayOpKind.fill_rounded_shadow) &&
+         (op.parameter <= 0 || op.parameter * 2 > op.bounds.width ||
+          op.parameter * 2 > op.bounds.height)) {
+         return display_fail(list, DisplayError.invalid_parameter);
+     }
++    if (op.kind == DisplayOpKind.fill_rounded_shadow &&
++        (op.paint.stroke_width <= 0 ||
++         op.paint.stroke_width > 256 * unit_scale() ||
++         op.paint.alpha <= 0 || op.resource_id != 0)) {
++        return display_fail(list, DisplayError.invalid_parameter);
++    }
+     if (op.kind == DisplayOpKind.draw_image &&
+         (op.paint.red != 0 || op.paint.green != 0 || op.paint.blue != 0 ||
+          op.paint.stroke_width != unit_scale())) {
+diff --git a/src/render/display_list_codec.zag b/src/render/display_list_codec.zag
+index 7c37369..4436ee5 100644
+--- a/src/render/display_list_codec.zag
++++ b/src/render/display_list_codec.zag
+@@ -29,7 +29,7 @@ struct DisplayDecodeResult {
+     error_offset: i64,
+ }
+
+-fn display_codec_version() i64 { return 3; }
++fn display_codec_version() i64 { return 4; }
+ fn display_codec_header_size() i64 { return 76; }
+ fn display_codec_resource_header_size() i64 { return 64; }
+ fn display_codec_op_size() i64 { return 160; }
+@@ -256,7 +256,7 @@ fn display_list_decode(bytes: ArrayList[u8]) DisplayDecodeResult {
+     let i: i64 = 0;
+     while (i < count) {
+         let kind_code: i64 = display_read_i64(bytes, offset);
+-        if (kind_code < 0 || kind_code > 12) {
++        if (kind_code < 0 || kind_code > 13) {
+             return display_decode_fail(list, DisplayCodecError.invalid_kind, offset);
+         }
+         let op: DisplayOp = display_op(kind_code as DisplayOpKind, node_key_scoped(
+diff --git a/tests/analytic_shadow_render_contract.zag b/tests/analytic_shadow_render_contract.zag
+new file mode 100644
+index 0000000..61e2e63
+--- /dev/null
++++ b/tests/analytic_shadow_render_contract.zag
+@@ -0,0 +1,156 @@
++@import("../src/components/surface_v2.zag")
++@import("../src/render/display_list_codec.zag")
++@import("../src/render/cpu_raster.zag")
++
++struct TestState { passed: i32, failed: i32 }
++
++fn expect(state: *TestState, condition: i32, name: []u8) void {
++    if (condition != 0) {
++        state.*.passed = state.*.passed + 1;
++        _zag_print("ok  "); _zag_println(name);
++    } else {
++        state.*.failed = state.*.failed + 1;
++        _zag_print("FAIL "); _zag_println(name);
++    }
++}
++
++fn pixel_alpha(surface: CpuSurface, x: i32, y: i32) i64 {
++    return surface.pixels.data[(y * surface.width + x) * 4 + 3] as i64;
++}
++
++fn shadow_op(owner: NodeKey) DisplayOp {
++    let op: DisplayOp = display_op(
++        DisplayOpKind.fill_rounded_shadow, owner);
++    op.bounds = rect(16 * unit_scale(), 16 * unit_scale(),
++        32 * unit_scale(), 32 * unit_scale());
++    op.parameter = 8 * unit_scale();
++    op.paint = paint_rgba16(0, 0, 0, 36000);
++    op.paint.stroke_width = 12 * unit_scale();
++    return op;
++}
++
++fn display_and_raster_contract(state: *TestState) void {
++    let list: DisplayList = display_list_make();
++    let op: DisplayOp = shadow_op(node_key(7000));
++    expect(state,
++        display_list_push(&list, op) == DisplayError.none &&
++        list.ops.len == 1 &&
++        list.ops.data[0].kind == DisplayOpKind.fill_rounded_shadow,
++        "one retained operation represents one complete analytic shadow lobe");
++    expect(state,
++        display_list_seal(&list) == DisplayError.none &&
++        display_list_verify(list) == DisplayError.none,
++        "analytic shadow operation seals into deterministic render IR");
++
++    let first: CpuRasterResult = cpu_rasterize(list, 64, 64);
++    let second: CpuRasterResult = cpu_rasterize(list, 64, 64);
++    let center_alpha: i64 = pixel_alpha(first.surface, 32, 32);
++    let near_alpha: i64 = pixel_alpha(first.surface, 10, 32);
++    let far_alpha: i64 = pixel_alpha(first.surface, 2, 32);
++    expect(state,
++        first.error == CpuRasterError.none &&
++        first.rendered_ops == 1 && first.pixels_touched > 0,
++        "CPU oracle renders the soft shadow in one bounded operation");
++    expect(state,
++        center_alpha > near_alpha && near_alpha > far_alpha &&
++        far_alpha == 0,
++        "quadratic analytic falloff is smooth ordered and reaches transparent zero");
++    expect(state,
++        cpu_surface_hash(first.surface) == cpu_surface_hash(second.surface) &&
++        first.pixels_touched == second.pixels_touched,
++        "identical shadow inputs produce byte-stable CPU output and work counts");
++
++    let encoded: DisplayEncodeResult = display_list_encode(list);
++    let decoded: DisplayDecodeResult = display_list_decode(encoded.bytes);
++    expect(state,
++        encoded.error == DisplayCodecError.none &&
++        decoded.error == DisplayCodecError.none &&
++        decoded.list.ops.len == 1 &&
++        decoded.list.ops.data[0].kind ==
++            DisplayOpKind.fill_rounded_shadow &&
++        decoded.list.ops.data[0].paint.stroke_width ==
++            12 * unit_scale() &&
++        decoded.list.content_hash == list.content_hash,
++        "codec v4 preserves analytic shadow radius blur ownership and identity");
++
++    display_decode_free(&decoded);
++    display_encode_free(&encoded);
++    cpu_raster_free(&second);
++    cpu_raster_free(&first);
++    display_list_free(&list);
++}
++
++fn rejection_contract(state: *TestState) void {
++    let list: DisplayList = display_list_make();
++    let zero_blur: DisplayOp = shadow_op(node_key(7100));
++    zero_blur.paint.stroke_width = 0;
++    expect(state,
++        display_list_push(&list, zero_blur) ==
++            DisplayError.invalid_parameter && list.ops.len == 0,
++        "zero blur cannot enter the canonical shadow stream");
++
++    let huge_blur: DisplayOp = shadow_op(node_key(7101));
++    huge_blur.paint.stroke_width = 257 * unit_scale();
++    expect(state,
++        display_list_push(&list, huge_blur) ==
++            DisplayError.invalid_parameter && list.ops.len == 0,
++        "unbounded blur is rejected before display-list mutation");
++
++    let invisible: DisplayOp = shadow_op(node_key(7102));
++    invisible.paint.alpha = 0;
++    expect(state,
++        display_list_push(&list, invisible) ==
++            DisplayError.invalid_parameter && list.ops.len == 0,
++        "fully transparent shadow no-ops are rejected for canonical identity");
++    display_list_free(&list);
++}
++
++fn surface_integration_contract(state: *TestState) void {
++    let display: DisplayList = display_list_make();
++    let hits: HitTree = hit_tree_make();
++    let semantics: SemanticsTree = semantics_tree_make();
++    let spec: SurfaceV2Spec = surface_v2_spec(
++        node_key(7200), hit_root_key(),
++        rect(32 * unit_scale(), 32 * unit_scale(),
++            240 * unit_scale(), 88 * unit_scale()),
++        "Analytic raised card", VisualSurfaceKind.raised_card);
++    let built: SurfaceV2BuildResult = surface_v2_emit(
++        spec, &display, &hits, &semantics);
++    expect(state,
++        built.error == SurfaceBuildError.none &&
++        built.artifact.shadow_operations == 2 &&
++        display.ops.len >= 2 &&
++        display.ops.data[0].kind ==
++            DisplayOpKind.fill_rounded_shadow &&
++        display.ops.data[1].kind ==
++            DisplayOpKind.fill_rounded_shadow,
++        "SurfaceV2 emits exactly one ambient and one contact shadow operation");
++    expect(state,
++        display_list_seal(&display) == DisplayError.none,
++        "SurfaceV2 analytic shadow scene seals before rendering");
++    let rendered: CpuRasterResult = cpu_rasterize(display, 320, 160);
++    expect(state,
++        rendered.error == CpuRasterError.none &&
++        rendered.rendered_ops == display.ops.len &&
++        rendered.pixels_touched > 0,
++        "integrated modern surface renders through the deterministic CPU oracle");
++
++    cpu_raster_free(&rendered);
++    semantics_tree_free(&semantics);
++    hit_tree_free(&hits);
++    display_list_free(&display);
++}
++
++fn main() i32 {
++    let state: TestState = TestState{ .passed = 0, .failed = 0 };
++    display_and_raster_contract(&state);
++    rejection_contract(&state);
++    surface_integration_contract(&state);
++    _zag_print("Analytic shadow contract: pass=");
++    _zag_print_i64(state.passed as i64);
++    _zag_print(" fail=");
++    _zag_print_i64(state.failed as i64);
++    _zag_println("");
++    if (state.failed == 0) { return 0; }
++    return 1;
++}
+diff --git a/tests/canvas_contract.zag b/tests/canvas_contract.zag
+index 83b2272..f9d124c 100644
+--- a/tests/canvas_contract.zag
++++ b/tests/canvas_contract.zag
+@@ -496,7 +496,7 @@ fn main() i32 {
+     tree_failure_and_cleanup_contract(&state);
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Canvas contract: pass="); _zag_print(passed);
++    _zag_print("Canvas contract: pass="); _zag_println(passed);
+     _zag_print(" fail="); _zag_println(failed);
+     _zag_str_free(passed); _zag_str_free(failed);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/collection_semantics_contract.zag b/tests/collection_semantics_contract.zag
+index ee3602f..a9fa6ed 100644
+--- a/tests/collection_semantics_contract.zag
++++ b/tests/collection_semantics_contract.zag
+@@ -142,7 +142,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Collection semantics contract: pass="); _zag_print(passed_text);
++    _zag_print("Collection semantics contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/cpu_raster_contract.zag b/tests/cpu_raster_contract.zag
+index 34115af..05c2324 100644
+--- a/tests/cpu_raster_contract.zag
++++ b/tests/cpu_raster_contract.zag
+@@ -452,7 +452,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("CPU raster contract: pass="); _zag_print(passed_text);
++    _zag_print("CPU raster contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/display_list_codec_contract.zag b/tests/display_list_codec_contract.zag
+index fdd5b04..6c98488 100644
+--- a/tests/display_list_codec_contract.zag
++++ b/tests/display_list_codec_contract.zag
+@@ -108,7 +108,7 @@ fn malformed_contract(state: *TestState) void {
+     encoded.bytes.data[0] = saved;
+
+     let saved_version: u8 = encoded.bytes.data[4];
+-    encoded.bytes.data[4] = 4;
++    encoded.bytes.data[4] = 5;
+     let bad_version: DisplayDecodeResult = display_list_decode(encoded.bytes);
+     expect(state, bad_version.error == DisplayCodecError.unsupported_version && bad_version.error_offset == 4, "unsupported versions fail visibly");
+     display_decode_free(&bad_version);
+@@ -271,7 +271,7 @@ fn main() i32 {
+     resource_payload_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Display-list codec contract: pass="); _zag_print(passed_text);
++    _zag_print("Display-list codec contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/display_list_contract.zag b/tests/display_list_contract.zag
+index a56bd40..8cc38c0 100644
+--- a/tests/display_list_contract.zag
++++ b/tests/display_list_contract.zag
+@@ -235,7 +235,7 @@ fn main() i32 {
+     deterministic_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Display-list contract: pass="); _zag_print(passed_text);
++    _zag_print("Display-list contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/flex_adaptive_contract.zag b/tests/flex_adaptive_contract.zag
+index 74730c8..91251b0 100644
+--- a/tests/flex_adaptive_contract.zag
++++ b/tests/flex_adaptive_contract.zag
+@@ -312,7 +312,7 @@ fn main() i32 {
+     malformed_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Flex adaptive contract: pass="); _zag_print(passed_text);
++    _zag_print("Flex adaptive contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/flex_contract.zag b/tests/flex_contract.zag
+index 1b99bc7..c285881 100644
+--- a/tests/flex_contract.zag
++++ b/tests/flex_contract.zag
+@@ -169,7 +169,7 @@ fn main() i32 {
+     property_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Flex contract: pass="); _zag_print(passed_text);
++    _zag_print("Flex contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/grid_contract.zag b/tests/grid_contract.zag
+index 34cd9a7..4c1c1a6 100644
+--- a/tests/grid_contract.zag
++++ b/tests/grid_contract.zag
+@@ -200,7 +200,7 @@ fn main() i32 {
+     overflow_and_property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Grid contract: pass="); _zag_print(passed_text);
++    _zag_print("Grid contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/image_contract.zag b/tests/image_contract.zag
+index 51bbd84..6222915 100644
+--- a/tests/image_contract.zag
++++ b/tests/image_contract.zag
+@@ -83,7 +83,7 @@ fn main() i32 {
+     bounds_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Image contract: pass="); _zag_print(passed_text);
++    _zag_print("Image contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/input_contract.zag b/tests/input_contract.zag
+index c31a7a1..69a9fa7 100644
+--- a/tests/input_contract.zag
++++ b/tests/input_contract.zag
+@@ -116,7 +116,7 @@ fn main() i32 {
+     stale_capture_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Input contract: pass="); _zag_print(passed_text);
++    _zag_print("Input contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/measure_contract.zag b/tests/measure_contract.zag
+index 621c41a..e85a2c6 100644
+--- a/tests/measure_contract.zag
++++ b/tests/measure_contract.zag
+@@ -412,7 +412,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Measurement contract: pass="); _zag_print(passed_text);
++    _zag_print("Measurement contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/motion_contract.zag b/tests/motion_contract.zag
+index a2eb713..e2ee632 100644
+--- a/tests/motion_contract.zag
++++ b/tests/motion_contract.zag
+@@ -219,7 +219,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Motion contract: pass="); _zag_print(passed_text);
++    _zag_print("Motion contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/overlay_contract.zag b/tests/overlay_contract.zag
+index 98cd10d..8770966 100644
+--- a/tests/overlay_contract.zag
++++ b/tests/overlay_contract.zag
+@@ -195,7 +195,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Overlay contract: pass="); _zag_print(passed_text);
++    _zag_print("Overlay contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/path_contract.zag b/tests/path_contract.zag
+index f5a6bf3..31ed8a4 100644
+--- a/tests/path_contract.zag
++++ b/tests/path_contract.zag
+@@ -188,7 +188,7 @@ fn main() i32 {
+     deterministic_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Path contract: pass="); _zag_print(passed_text);
++    _zag_print("Path contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/png_decode_contract.zag b/tests/png_decode_contract.zag
+index 32d146a..1a22a9e 100644
+--- a/tests/png_decode_contract.zag
++++ b/tests/png_decode_contract.zag
+@@ -1531,7 +1531,7 @@ fn main() i32 {
+     rejection_contract(&state);
+     _zag_print("PNG decode contract: pass=");
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+-    _zag_print(passed); _zag_str_free(passed);
++    _zag_println(passed); _zag_str_free(passed);
+     _zag_print(" fail=");
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+     _zag_println(failed); _zag_str_free(failed);
+diff --git a/tests/png_decode_fuzz.zag b/tests/png_decode_fuzz.zag
+index 5a33f32..8e3385b 100644
+--- a/tests/png_decode_fuzz.zag
++++ b/tests/png_decode_fuzz.zag
+@@ -202,7 +202,7 @@ fn main() i32 {
+     prefix_and_repeat_contract(&state);
+     _zag_print("PNG decode fuzz: pass=");
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+-    _zag_print(passed); _zag_str_free(passed);
++    _zag_println(passed); _zag_str_free(passed);
+     _zag_print(" fail=");
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+     _zag_println(failed); _zag_str_free(failed);
+diff --git a/tests/png_encode_contract.zag b/tests/png_encode_contract.zag
+index b40b3a0..be0b725 100644
+--- a/tests/png_encode_contract.zag
++++ b/tests/png_encode_contract.zag
+@@ -140,7 +140,7 @@ fn main() i32 {
+     rejection_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("PNG encode contract: pass="); _zag_print(passed_text);
++    _zag_print("PNG encode contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/render_resources_contract.zag b/tests/render_resources_contract.zag
+index 11b3b57..cbb1a8e 100644
+--- a/tests/render_resources_contract.zag
++++ b/tests/render_resources_contract.zag
+@@ -134,7 +134,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Render resources contract: pass="); _zag_print(passed_text);
++    _zag_print("Render resources contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/replay_contract.zag b/tests/replay_contract.zag
+index 2b5a5af..b493b0b 100644
+--- a/tests/replay_contract.zag
++++ b/tests/replay_contract.zag
+@@ -181,7 +181,7 @@ fn main() i32 {
+     differential_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Replay contract: pass="); _zag_print(passed_text);
++    _zag_print("Replay contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/scroll_viewport_contract.zag b/tests/scroll_viewport_contract.zag
+index 49dc5c1..4bb77e7 100644
+--- a/tests/scroll_viewport_contract.zag
++++ b/tests/scroll_viewport_contract.zag
+@@ -656,7 +656,7 @@ fn main() i32 {
+     deterministic_contract(&state);
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("ScrollViewport contract: pass="); _zag_print(passed);
++    _zag_print("ScrollViewport contract: pass="); _zag_println(passed);
+     _zag_print(" fail="); _zag_println(failed);
+     _zag_str_free(passed); _zag_str_free(failed);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/scroll_virtual_contract.zag b/tests/scroll_virtual_contract.zag
+index e787145..1254185 100644
+--- a/tests/scroll_virtual_contract.zag
++++ b/tests/scroll_virtual_contract.zag
+@@ -235,7 +235,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Scroll/virtual contract: pass="); _zag_print(passed_text);
++    _zag_print("Scroll/virtual contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/semantics_contract.zag b/tests/semantics_contract.zag
+index 9f4092b..c54ca1c 100644
+--- a/tests/semantics_contract.zag
++++ b/tests/semantics_contract.zag
+@@ -224,7 +224,7 @@ fn main() i32 {
+     truncate_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Semantics contract: pass="); _zag_print(passed_text);
++    _zag_print("Semantics contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/state_reconcile_contract.zag b/tests/state_reconcile_contract.zag
+index 8480496..db022cd 100644
+--- a/tests/state_reconcile_contract.zag
++++ b/tests/state_reconcile_contract.zag
+@@ -131,7 +131,7 @@ fn main() i32 {
+     reconciliation_property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("State/reconcile contract: pass="); _zag_print(passed_text);
++    _zag_print("State/reconcile contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/surface_v2_contract.zag b/tests/surface_v2_contract.zag
+index 34ce680..c6f3966 100644
+--- a/tests/surface_v2_contract.zag
++++ b/tests/surface_v2_contract.zag
+@@ -87,7 +87,7 @@ fn hierarchy_contract(state: *TestState) void {
+         built_overlay.artifact.effects.elevation_token ==
+             SemanticElevationToken.overlay &&
+         built_overlay.artifact.effects.blur_radius == 36 * unit_scale() &&
+-        built_overlay.artifact.shadow_operations == 7,
++        built_overlay.artifact.shadow_operations == 2,
+         "transient overlay receives one bounded glass treatment and overlay depth");
+
+     expect(state,
+diff --git a/tests/talkback_contract.zag b/tests/talkback_contract.zag
+index 67235fb..4abb59e 100644
+--- a/tests/talkback_contract.zag
++++ b/tests/talkback_contract.zag
+@@ -172,7 +172,7 @@ fn main() i32 {
+     capability_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Zagkit Talkback contract: pass="); _zag_print(passed_text);
++    _zag_print("Zagkit Talkback contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/virtual_collections_contract.zag b/tests/virtual_collections_contract.zag
+index f578d16..c63fec5 100644
+--- a/tests/virtual_collections_contract.zag
++++ b/tests/virtual_collections_contract.zag
+@@ -317,7 +317,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Virtual collections contract: pass="); _zag_print(passed_text);
++    _zag_print("Virtual collections contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tools/test-headless.sh b/tools/test-headless.sh
+index 9774cd6..d4d5aca 100755
+--- a/tools/test-headless.sh
++++ b/tools/test-headless.sh
+@@ -104,6 +104,8 @@ printf 'Linux preview CPU snapshot contract: pass=2 fail=0\n'
+ "$tmp/display-list-codec-contract"
+ "$znc" tests/cpu_raster_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/cpu-raster-contract"
+ "$tmp/cpu-raster-contract"
++"$znc" tests/analytic_shadow_render_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/analytic-shadow-contract"
++"$tmp/analytic-shadow-contract"
+ "$znc" tests/input_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/input-contract"
+ "$tmp/input-contract"
+ "$znc" tests/replay_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/replay-contract"
+@@ -111,4 +113,4 @@ printf 'Linux preview CPU snapshot contract: pass=2 fail=0\n'
+ "$znc" tests/motion_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/motion-contract"
+ "$tmp/motion-contract"
+
+-printf 'headless test: PASS (backend truth, state, reconciliation, intrinsic measurement, constraints, Flex, shared Button state/render/hit/semantics/Talkback plus its executable conformance gallery, retained Canvas immediate drawing, bounded accessible performance-chart anatomy, Grid, Overlay, scroll, virtual list, Table, Tree, recycling, Unicode grapheme segmentation, positioned glyph-run transport, collection semantics, Talkback, native-preview semantics, owned render resources, canonical paths and images, bounded PNG decode, display lists, analytic rounded geometry, CPU shape and image raster, deterministic PNG snapshots, input, replay, and motion)\n'
++printf 'headless test: PASS (backend truth, state, reconciliation, intrinsic measurement, constraints, Flex, shared Button state/render/hit/semantics/Talkback plus its executable conformance gallery, retained Canvas immediate drawing, bounded accessible performance-chart anatomy, Grid, Overlay, scroll, virtual list, Table, Tree, recycling, Unicode grapheme segmentation, positioned glyph-run transport, collection semantics, Talkback, native-preview semantics, owned render resources, canonical paths and images, bounded PNG decode, display lists, analytic rounded geometry, constant-operation soft shadows, CPU shape and image raster, deterministic PNG snapshots, input, replay, and motion)\n'
