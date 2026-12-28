@@ -1,0 +1,3006 @@
+diff --git a/docs/architecture/analytic-shadows.md b/docs/architecture/analytic-shadows.md
+new file mode 100644
+index 0000000..652b6ec
+--- /dev/null
++++ b/docs/architecture/analytic-shadows.md
+@@ -0,0 +1,49 @@
++# Analytic rounded shadows
++
++Status: experimental ZagKit v2 render contract.
++
++ZagKit represents each elevation lobe as one retained
++`fill_rounded_shadow` display operation. A normal elevated surface therefore
++uses exactly two shadow operations: one contact lobe and one ambient lobe.
++This replaces the previous seven expanded rounded-rectangle bands.
++
++## Operation encoding
++
++- `bounds` is the shifted rounded rectangle casting the shadow.
++- `parameter` is its logical corner radius.
++- `paint` owns RGBA16 shadow color and opacity.
++- `paint.stroke_width` owns the logical blur radius for this operation.
++- spread is resolved into bounds and radius before recording.
++- `resource_id` remains zero; the operation does not own an external resource.
++
++The display-list validator rejects zero or excessive blur, empty geometry,
++invalid radius, invisible no-ops, and noncanonical resource identity before
++mutation. Codec version 4 round-trips the operation without changing the fixed
++160-byte operation record.
++
++## CPU oracle
++
++The deterministic CPU path evaluates a rounded-rectangle signed distance with
++a fixed-point octagonal radial approximation and quadratic alpha falloff. It
++uses no temporary image, Gaussian pass, hidden allocation, or recursive blur.
++Work is bounded by the clipped expanded pixel extent and fails visibly above
++the shadow work limit.
++
++The CPU oracle is the semantic reference for future GPU implementations. GPU
++backends may use a native distance-field shader, but must consume the same
++operation parameters and remain within the declared visual tolerance.
++
++## Performance contract
++
++A raised `SurfaceV2` records two shadow operations regardless of blur radius.
++Compact or flattened surfaces record none. The operation count is therefore
++constant per elevated surface and independent of visual softness.
++
++Run:
++
++```sh
++./tools/test-headless.sh
++```
++
++The `analytic_shadow_render_contract.zag` gate verifies validation, smooth ordered
++falloff, byte-stable raster output, codec identity, and SurfaceV2 integration.
+diff --git a/src/components/surface_v2.zag b/src/components/surface_v2.zag
+index 9a018c1..e79e86f 100644
+--- a/src/components/surface_v2.zag
++++ b/src/components/surface_v2.zag
+@@ -5,11 +5,10 @@
+ // It preserves Surface's stable identity, hit tree, semantics, focus, and
+ // Talkback path while applying the v2 material/elevation contract.
+ //
+-// The current CPU path approximates soft shadows with a fixed number of
+-// analytic rounded-rectangle bands. Work is explicit and bounded; no temporary
+-// image, Gaussian pass, hidden allocation, or recursive blur is introduced.
+-// A future display-list shadow operation may replace the bands without changing
+-// this component contract.
++// Each contact or ambient lobe is one analytic display-list operation.
++// The CPU oracle evaluates a bounded fixed-point falloff directly; no temporary
++// image, Gaussian pass, hidden allocation, recursive blur, or banding is used.
++// GPU backends consume the same retained operation and parameters.
+
+ struct SurfaceV2Spec {
+     base: SurfaceSpec,
+@@ -42,8 +41,10 @@ struct SurfaceV2BuildResult {
+ }
+
+ fn surface_v2_effect_operation_limit() i32 { return 32; }
+-fn surface_v2_ambient_shadow_bands() i32 { return 4; }
+-fn surface_v2_contact_shadow_bands() i32 { return 3; }
++// Compatibility names retained during the experimental v2 transition.
++// Each lobe now emits one analytic operation rather than several visual bands.
++fn surface_v2_ambient_shadow_bands() i32 { return 1; }
++fn surface_v2_contact_shadow_bands() i32 { return 1; }
+
+ fn surface_v2_spec(id: NodeKey, parent: NodeKey, bounds: Rect,
+     name: []u8, kind: VisualSurfaceKind) SurfaceV2Spec {
+@@ -271,32 +272,34 @@ fn surface_v2_draw_result() SurfaceDrawResult {
+     return surface_draw_result();
+ }
+
+-fn surface_v2_shadow_bands(display: *DisplayList,
++fn surface_v2_shadow(display: *DisplayList,
+     budget: *SurfaceBuildBudget, owner: NodeKey,
+-    bounds: Rect, radius: i64, shadow: VisualShadowSpec,
+-    band_count: i32) SurfaceDrawResult {
++    bounds: Rect, radius: i64,
++    shadow: VisualShadowSpec) SurfaceDrawResult {
+     let result: SurfaceDrawResult = surface_v2_draw_result();
+-    if (shadow.alpha <= 0 || shadow.blur_radius <= 0 || band_count <= 0) {
++    if (shadow.alpha <= 0 || shadow.blur_radius <= 0) {
+         return result;
+     }
+-    let band: i32 = 0;
+-    while (band < band_count) {
+-        let inward_index: i64 = (band + 1) as i64;
+-        let count: i64 = band_count as i64;
+-        let expansion: i64 = (shadow.blur_radius *
+-            (count - band as i64)) / count;
+-        let numerator: i64 = 2 * inward_index - 1;
+-        let alpha: i64 = (shadow.alpha * numerator) /
+-            (count * count);
+-        result = surface_push_round(display, budget, owner,
+-            rect(bounds.x + shadow.offset_x - expansion,
+-                bounds.y + shadow.offset_y - expansion,
+-                bounds.width + expansion * 2,
+-                bounds.height + expansion * 2),
+-            radius + expansion,
+-            semantic_color_with_alpha(SemanticColorToken.shadow, alpha));
+-        if (result.error != SurfaceBuildError.none) { return result; }
+-        band = band + 1;
++    if (surface_take_display(budget) == 0) {
++        result.error = SurfaceBuildError.capacity_error;
++        result.capacity_error = SurfaceCapacityError.display_operations;
++        return result;
++    }
++    let spread: i64 = shadow.spread;
++    let op: DisplayOp = display_op(
++        DisplayOpKind.fill_rounded_shadow, owner);
++    op.bounds = rect(bounds.x + shadow.offset_x - spread,
++        bounds.y + shadow.offset_y - spread,
++        bounds.width + spread * 2,
++        bounds.height + spread * 2);
++    op.parameter = radius + spread;
++    op.paint = semantic_color_with_alpha(
++        SemanticColorToken.shadow, shadow.alpha);
++    op.paint.stroke_width = shadow.blur_radius;
++    let error: DisplayError = display_list_push(display, op);
++    if (error != DisplayError.none) {
++        result.error = SurfaceBuildError.display_error;
++        result.display_error = error;
+     }
+     return result;
+ }
+@@ -542,15 +545,13 @@ fn surface_v2_emit(spec: SurfaceV2Spec,
+         (spec.base.mode == SurfaceMode.group ||
+          surface_effectively_enabled(spec.base) != 0)) {
+         let before: i32 = budget.display_operations;
+-        draw = surface_v2_shadow_bands(display, &budget,
++        draw = surface_v2_shadow(display, &budget,
+             spec.base.id, chrome, radius,
+-            effects.shadows.ambient,
+-            surface_v2_ambient_shadow_bands());
++            effects.shadows.ambient);
+         if (draw.error == SurfaceBuildError.none) {
+-            draw = surface_v2_shadow_bands(display, &budget,
++            draw = surface_v2_shadow(display, &budget,
+                 spec.base.id, chrome, radius,
+-                effects.shadows.contact,
+-                surface_v2_contact_shadow_bands());
++                effects.shadows.contact);
+         }
+         shadow_operations = budget.display_operations - before;
+     }
+diff --git a/src/render/cpu_raster.zag b/src/render/cpu_raster.zag
+index fc0e215..45c1d1f 100644
+--- a/src/render/cpu_raster.zag
++++ b/src/render/cpu_raster.zag
+@@ -597,6 +597,117 @@ fn cpu_fill_rounded_rect(surface: *CpuSurface, raw_bounds: Rect,
+     return cpu_result(surface.*, CpuRasterError.none, 0 - 1, 0, touched);
+ }
+
++fn cpu_shadow_abs(value: i64) i64 {
++    if (value < 0) { return 0 - value; }
++    return value;
++}
++
++// Deterministic octagonal approximation of Euclidean distance. The maximum
++// error is small enough for a soft alpha falloff while avoiding a square root
++// in the frame-hot CPU oracle.
++fn cpu_shadow_radial_distance(dx: i64, dy: i64) i64 {
++    let high: i64 = dx;
++    let low: i64 = dy;
++    if (low > high) {
++        let swap: i64 = high;
++        high = low;
++        low = swap;
++    }
++    return high + (low * 3) / 8;
++}
++
++fn cpu_rounded_signed_distance(bounds: Rect, radius: i64,
++    x: i64, y: i64) i64 {
++    let inner_left: i64 = bounds.x + radius;
++    let inner_right: i64 = bounds.x + bounds.width - radius;
++    let inner_top: i64 = bounds.y + radius;
++    let inner_bottom: i64 = bounds.y + bounds.height - radius;
++    let nearest_x: i64 = x;
++    let nearest_y: i64 = y;
++    if (nearest_x < inner_left) { nearest_x = inner_left; }
++    if (nearest_x > inner_right) { nearest_x = inner_right; }
++    if (nearest_y < inner_top) { nearest_y = inner_top; }
++    if (nearest_y > inner_bottom) { nearest_y = inner_bottom; }
++    let dx: i64 = cpu_shadow_abs(x - nearest_x);
++    let dy: i64 = cpu_shadow_abs(y - nearest_y);
++    return cpu_shadow_radial_distance(dx, dy) - radius;
++}
++
++fn cpu_shadow_work_limit() i64 { return 25000000; }
++
++fn cpu_fill_rounded_shadow(surface: *CpuSurface, raw_bounds: Rect,
++    raw_radius: i64, raw_blur: i64, clip: Rect,
++    transform: Transform, paint: Paint) CpuRasterResult {
++    let shape: Rect = cpu_transform_rect(raw_bounds, transform);
++    let scale: i64 = transform.scale_x;
++    if (transform.scale_y < scale) { scale = transform.scale_y; }
++    let radius: i64 = (raw_radius * scale) / unit_scale();
++    let blur: i64 = (raw_blur * scale) / unit_scale();
++    if (shape.width <= 0 || shape.height <= 0 ||
++        radius <= 0 || radius * 2 > shape.width ||
++        radius * 2 > shape.height || blur <= 0 ||
++        blur > 256 * unit_scale()) {
++        return cpu_result(surface.*, CpuRasterError.invalid_geometry,
++            0 - 1, 0, 0);
++    }
++    let expanded: Rect = rect(shape.x - blur, shape.y - blur,
++        shape.width + blur * 2, shape.height + blur * 2);
++    if (cpu_fixed_safe(expanded.x) == 0 ||
++        cpu_fixed_safe(expanded.y) == 0 ||
++        cpu_fixed_safe(expanded.width) == 0 ||
++        cpu_fixed_safe(expanded.height) == 0) {
++        return cpu_result(surface.*, CpuRasterError.invalid_geometry,
++            0 - 1, 0, 0);
++    }
++    let bounds: Rect = cpu_rect_intersection(
++        cpu_rect_intersection(expanded, clip),
++        rect(0, 0, (surface.*.width as i64) * unit_scale(),
++            (surface.*.height as i64) * unit_scale())
++    );
++    if (bounds.width <= 0 || bounds.height <= 0) {
++        return cpu_result(surface.*, CpuRasterError.none, 0 - 1, 0, 0);
++    }
++    let first_x: i32 = (bounds.x / unit_scale()) as i32;
++    let first_y: i32 = (bounds.y / unit_scale()) as i32;
++    let last_x: i32 = ((bounds.x + bounds.width + unit_scale() - 1) /
++        unit_scale()) as i32;
++    let last_y: i32 = ((bounds.y + bounds.height + unit_scale() - 1) /
++        unit_scale()) as i32;
++    let pixel_count: i64 = ((last_x - first_x) as i64) *
++        ((last_y - first_y) as i64);
++    if (pixel_count <= 0 || pixel_count > cpu_shadow_work_limit()) {
++        return cpu_result(surface.*, CpuRasterError.work_limit,
++            0 - 1, 0, 0);
++    }
++    let denominator: i64 = blur * blur;
++    let touched: i64 = 0;
++    let y: i32 = first_y;
++    while (y < last_y) {
++        let x: i32 = first_x;
++        while (x < last_x) {
++            let center_x: i64 = (x as i64) * unit_scale() +
++                unit_scale() / 2;
++            let center_y: i64 = (y as i64) * unit_scale() +
++                unit_scale() / 2;
++            let distance: i64 = cpu_rounded_signed_distance(
++                shape, radius, center_x, center_y);
++            if (distance < 0) { distance = 0; }
++            if (distance < blur) {
++                let remaining: i64 = blur - distance;
++                let coverage: i64 = (remaining * remaining * 4096) /
++                    denominator;
++                if (coverage > 0) {
++                    cpu_blend_pixel(surface, x, y, paint, coverage);
++                    touched = touched + 1;
++                }
++            }
++            x = x + 1;
++        }
++        y = y + 1;
++    }
++    return cpu_result(surface.*, CpuRasterError.none, 0 - 1, 0, touched);
++}
++
+ fn cpu_rect_pixel_coverage(bounds: Rect, x: i32, y: i32) i64 {
+     if (bounds.width <= 0 || bounds.height <= 0) { return 0; }
+     let pixel_left: i64 = (x as i64) * unit_scale();
+@@ -898,6 +1009,16 @@ fn cpu_rasterize(list: DisplayList, width: i32, height: i32) CpuRasterResult {
+                     rendered_ops, pixels_touched);
+             }
+             pixels_touched = pixels_touched + rounded.pixels_touched;
++        } else if (op.kind == DisplayOpKind.fill_rounded_shadow) {
++            let shadow: CpuRasterResult = cpu_fill_rounded_shadow(&surface,
++                op.bounds, op.parameter, op.paint.stroke_width,
++                current.clip, current.transform, op.paint);
++            if (shadow.error != CpuRasterError.none) {
++                free[CpuRasterState](&stack);
++                return cpu_result(surface, shadow.error, i,
++                    rendered_ops, pixels_touched);
++            }
++            pixels_touched = pixels_touched + shadow.pixels_touched;
+         } else if (op.kind == DisplayOpKind.stroke_rect) {
+             let low: i64 = op.paint.stroke_width / 2;
+             let expanded: Rect = rect(
+diff --git a/src/render/display_list.zag b/src/render/display_list.zag
+index 9f401c6..8b5df4e 100644
+--- a/src/render/display_list.zag
++++ b/src/render/display_list.zag
+@@ -19,6 +19,7 @@ enum DisplayOpKind {
+     end_layer,
+     apply_effect,
+     fill_rounded_rect,
++    fill_rounded_shadow,
+ }
+
+ enum DisplayError {
+@@ -254,6 +255,7 @@ fn display_expected_resource_kind(kind: DisplayOpKind) i64 {
+         .begin_layer => 0 - 1,
+         .end_layer => 0 - 1,
+         .fill_rounded_rect => 0 - 1,
++        .fill_rounded_shadow => 0 - 1,
+     };
+ }
+
+@@ -284,6 +286,7 @@ fn display_resource_payload_valid(resource: RenderResource) i32 {
+ fn display_op_requires_bounds(kind: DisplayOpKind) i32 {
+     return (kind == DisplayOpKind.clip_rect || kind == DisplayOpKind.fill_rect ||
+         kind == DisplayOpKind.fill_rounded_rect ||
++        kind == DisplayOpKind.fill_rounded_shadow ||
+         kind == DisplayOpKind.stroke_rect || kind == DisplayOpKind.draw_image ||
+         kind == DisplayOpKind.begin_layer) as i32;
+ }
+@@ -315,11 +318,18 @@ fn display_list_push(list: *DisplayList, op: DisplayOp) DisplayError {
+     if (op.kind == DisplayOpKind.stroke_rect && op.paint.stroke_width <= 0) {
+         return display_fail(list, DisplayError.invalid_parameter);
+     }
+-    if (op.kind == DisplayOpKind.fill_rounded_rect &&
++    if ((op.kind == DisplayOpKind.fill_rounded_rect ||
++         op.kind == DisplayOpKind.fill_rounded_shadow) &&
+         (op.parameter <= 0 || op.parameter * 2 > op.bounds.width ||
+          op.parameter * 2 > op.bounds.height)) {
+         return display_fail(list, DisplayError.invalid_parameter);
+     }
++    if (op.kind == DisplayOpKind.fill_rounded_shadow &&
++        (op.paint.stroke_width <= 0 ||
++         op.paint.stroke_width > 256 * unit_scale() ||
++         op.paint.alpha <= 0 || op.resource_id != 0)) {
++        return display_fail(list, DisplayError.invalid_parameter);
++    }
+     if (op.kind == DisplayOpKind.draw_image &&
+         (op.paint.red != 0 || op.paint.green != 0 || op.paint.blue != 0 ||
+          op.paint.stroke_width != unit_scale())) {
+diff --git a/src/render/display_list_codec.zag b/src/render/display_list_codec.zag
+index 7c37369..4436ee5 100644
+--- a/src/render/display_list_codec.zag
++++ b/src/render/display_list_codec.zag
+@@ -29,7 +29,7 @@ struct DisplayDecodeResult {
+     error_offset: i64,
+ }
+
+-fn display_codec_version() i64 { return 3; }
++fn display_codec_version() i64 { return 4; }
+ fn display_codec_header_size() i64 { return 76; }
+ fn display_codec_resource_header_size() i64 { return 64; }
+ fn display_codec_op_size() i64 { return 160; }
+@@ -256,7 +256,7 @@ fn display_list_decode(bytes: ArrayList[u8]) DisplayDecodeResult {
+     let i: i64 = 0;
+     while (i < count) {
+         let kind_code: i64 = display_read_i64(bytes, offset);
+-        if (kind_code < 0 || kind_code > 12) {
++        if (kind_code < 0 || kind_code > 13) {
+             return display_decode_fail(list, DisplayCodecError.invalid_kind, offset);
+         }
+         let op: DisplayOp = display_op(kind_code as DisplayOpKind, node_key_scoped(
+diff --git a/src/render/png_decode.zag b/src/render/png_decode.zag
+index 03474b1..d6d6f6d 100644
+--- a/src/render/png_decode.zag
++++ b/src/render/png_decode.zag
+@@ -1037,11 +1037,9 @@ fn png_copy_append(output: *ArrayList[u8], bytes: []u8) void {
+     while (i < bytes.len) { push[u8](output, bytes[i]); i = i + 1; }
+ }
+
+-fn png_decode_parse_fail(idat: *ArrayList[u8], palette: *ArrayList[u8],
+-    transparency: *ArrayList[u8], error: PngDecodeError,
+-    offset: i64) PngDecodeResult {
++fn png_decode_free_chunks(idat: *ArrayList[u8], palette: *ArrayList[u8],
++    transparency: *ArrayList[u8]) void {
+     free[u8](idat); free[u8](palette); free[u8](transparency);
+-    return png_decode_fail(error, offset);
+ }
+
+ fn png_paeth(a: i32, b: i32, c: i32) i32 {
+@@ -1720,78 +1718,78 @@ fn png_decode(bytes: []u8) PngDecodeResult {
+
+     while (offset < bytes.len && saw_end == 0) {
+         if (offset + 12 > bytes.len) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.truncated, offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.truncated, offset as i64);
+         }
+         let length64: i64 = png_read_u32_be(bytes, offset);
+         if (length64 > png_decode_input_limit() ||
+             length64 > (bytes.len - offset - 12) as i64) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.invalid_chunk_length, offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.invalid_chunk_length, offset as i64);
+         }
+         let length: i32 = length64 as i32;
+         let data_offset: i32 = offset + 8;
+         let crc_offset: i32 = data_offset + length;
+         if (png_chunk_type_valid(bytes, offset) == 0) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.invalid_chunk_type, offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.invalid_chunk_type, offset as i64);
+         }
+         let actual_crc: i64 = checksum_crc32(bytes[offset + 4..crc_offset]);
+         if (actual_crc != png_read_u32_be(bytes, crc_offset)) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.invalid_chunk_crc, offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.invalid_chunk_crc, offset as i64);
+         }
+
+         if (png_chunk_is(bytes, offset, "IHDR") != 0) {
+             if (saw_header != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.duplicate_chunk, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.duplicate_chunk, offset as i64);
+             }
+             if (offset != 8 || length != 13) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             let width64: i64 = png_read_u32_be(bytes, data_offset);
+             let height64: i64 = png_read_u32_be(bytes, data_offset + 4);
+             if (width64 <= 0 || height64 <= 0 ||
+                 width64 > png_decode_dimension_limit() as i64 ||
+                 height64 > png_decode_dimension_limit() as i64) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.pixel_limit, data_offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.pixel_limit, data_offset as i64);
+             }
+             width = width64 as i32; height = height64 as i32;
+             bit_depth = bytes[data_offset + 8] as i32;
+             color_type = bytes[data_offset + 9] as i32;
+             if (png_color_channels(color_type) == 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_color_type, (data_offset + 9) as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_color_type, (data_offset + 9) as i64);
+             }
+             if (png_bit_depth_valid(color_type, bit_depth) == 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_bit_depth, (data_offset + 8) as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_bit_depth, (data_offset + 8) as i64);
+             }
+             if (bytes[data_offset + 10] != 0 || bytes[data_offset + 11] != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_header, (data_offset + 10) as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_header, (data_offset + 10) as i64);
+             }
+             interlace = bytes[data_offset + 12] as i32;
+             if (interlace > 1) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_interlace, (data_offset + 12) as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_interlace, (data_offset + 12) as i64);
+             }
+             saw_header = 1;
+         } else if (saw_header == 0) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.invalid_chunk_order, offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+         } else if (png_chunk_is(bytes, offset, "PLTE") != 0) {
+             if (saw_palette != 0 || saw_idat != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             if (length == 0 || length > 768 || length % 3 != 0 ||
+                 color_type == 0 || color_type == 4) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_palette, data_offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_palette, data_offset as i64);
+             }
+             png_copy_append(&palette, bytes[data_offset..data_offset + length]);
+             saw_palette = 1;
+@@ -1801,108 +1799,108 @@ fn png_decode(bytes: []u8) PngDecodeResult {
+                 (color_type == 2 && length != 6) ||
+                 (color_type == 3 && (saw_palette == 0 || length == 0 ||
+                     length > palette.len / 3))) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_transparency, data_offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_transparency, data_offset as i64);
+             }
+             if (color_type == 0 && bit_depth < 16 &&
+                 png_read_u16_be(bytes, data_offset) >= (1 << bit_depth)) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_transparency, data_offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_transparency, data_offset as i64);
+             }
+             if (color_type == 2 && bit_depth == 8 &&
+                 (png_read_u16_be(bytes, data_offset) > 255 ||
+                  png_read_u16_be(bytes, data_offset + 2) > 255 ||
+                  png_read_u16_be(bytes, data_offset + 4) > 255)) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_transparency, data_offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_transparency, data_offset as i64);
+             }
+             png_copy_append(&transparency, bytes[data_offset..data_offset + length]);
+             saw_transparency = 1;
+         } else if (png_chunk_is(bytes, offset, "IDAT") != 0) {
+             if (idat_ended != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             if (idat.len as i64 + length as i64 > png_decode_input_limit()) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.input_limit, data_offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.input_limit, data_offset as i64);
+             }
+             png_copy_append(&idat, bytes[data_offset..data_offset + length]);
+             saw_idat = 1;
+         } else if (png_chunk_is(bytes, offset, "IEND") != 0) {
+             if (length != 0 || saw_idat == 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             saw_end = 1;
+         } else if (png_chunk_is(bytes, offset, "sRGB") != 0) {
+             if (saw_srgb != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.duplicate_chunk, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.duplicate_chunk, offset as i64);
+             }
+             if (saw_palette != 0 || saw_idat != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             if (length != 1 || bytes[data_offset] > 3) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_color_profile, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_color_profile, offset as i64);
+             }
+             saw_srgb = 1;
+         } else if (png_chunk_is(bytes, offset, "gAMA") != 0) {
+             if (saw_gamma != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.duplicate_chunk, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.duplicate_chunk, offset as i64);
+             }
+             if (saw_palette != 0 || saw_idat != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             if (length != 4) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_color_profile, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_color_profile, offset as i64);
+             }
+             source_gamma = png_read_u32_be(bytes, data_offset);
+             saw_gamma = 1;
+         } else if (png_chunk_is(bytes, offset, "cHRM") != 0) {
+             if (saw_chrm != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.duplicate_chunk, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.duplicate_chunk, offset as i64);
+             }
+             if (saw_palette != 0 || saw_idat != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             color_transform = png_chrm_transform(bytes, data_offset, length);
+             if (color_transform.valid == 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_color_profile, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_color_profile, offset as i64);
+             }
+             saw_chrm = 1;
+         } else if (png_chunk_is(bytes, offset, "iCCP") != 0) {
+             if (saw_icc != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.duplicate_chunk, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.duplicate_chunk, offset as i64);
+             }
+             if (saw_palette != 0 || saw_idat != 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.invalid_chunk_order, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.invalid_chunk_order, offset as i64);
+             }
+             if (!(color_type == 2 || color_type == 3 || color_type == 6)) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unsupported_color_profile, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unsupported_color_profile, offset as i64);
+             }
+             icc_data_offset = data_offset;
+             icc_data_length = length;
+             icc_chunk_offset = offset;
+             saw_icc = 1;
+         } else if (png_chunk_is(bytes, offset, "cICP") != 0) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.unsupported_color_profile, offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.unsupported_color_profile, offset as i64);
+         } else {
+             if ((bytes[offset + 4] & 32) == 0) {
+-                return png_decode_parse_fail(&idat, &palette, &transparency,
+-                    PngDecodeError.unknown_critical_chunk, offset as i64);
++                png_decode_free_chunks(&idat, &palette, &transparency);
++                return png_decode_fail(PngDecodeError.unknown_critical_chunk, offset as i64);
+             }
+         }
+         if (saw_idat != 0 && png_chunk_is(bytes, offset, "IDAT") == 0 &&
+@@ -1911,24 +1909,24 @@ fn png_decode(bytes: []u8) PngDecodeResult {
+     }
+
+     if (saw_end == 0) {
+-        return png_decode_parse_fail(&idat, &palette, &transparency,
+-            PngDecodeError.truncated, offset as i64);
++        png_decode_free_chunks(&idat, &palette, &transparency);
++        return png_decode_fail(PngDecodeError.truncated, offset as i64);
+     }
+     if (offset != bytes.len) {
+-        return png_decode_parse_fail(&idat, &palette, &transparency,
+-            PngDecodeError.trailing_data, offset as i64);
++        png_decode_free_chunks(&idat, &palette, &transparency);
++        return png_decode_fail(PngDecodeError.trailing_data, offset as i64);
+     }
+     if (color_type == 3 && saw_palette == 0) {
+-        return png_decode_parse_fail(&idat, &palette, &transparency,
+-            PngDecodeError.missing_palette, 8);
++        png_decode_free_chunks(&idat, &palette, &transparency);
++        return png_decode_fail(PngDecodeError.missing_palette, 8);
+     }
+     if (color_type == 3 && palette.len / 3 > (1 << bit_depth)) {
+-        return png_decode_parse_fail(&idat, &palette, &transparency,
+-            PngDecodeError.invalid_palette, 8);
++        png_decode_free_chunks(&idat, &palette, &transparency);
++        return png_decode_fail(PngDecodeError.invalid_palette, 8);
+     }
+     if (saw_idat == 0 || idat.len == 0) {
+-        return png_decode_parse_fail(&idat, &palette, &transparency,
+-            PngDecodeError.missing_image_data, 8);
++        png_decode_free_chunks(&idat, &palette, &transparency);
++        return png_decode_fail(PngDecodeError.missing_image_data, 8);
+     }
+
+     let channels: i32 = png_color_channels(color_type);
+@@ -1941,8 +1939,8 @@ fn png_decode(bytes: []u8) PngDecodeResult {
+     let pixel_bytes64: i64 = (width as i64) * (height as i64) * 4;
+     if (row_bytes64 <= 0 || expected64 <= 0 ||
+         pixel_bytes64 > png_decode_pixel_byte_limit() || expected64 > 2147483647) {
+-        return png_decode_parse_fail(&idat, &palette, &transparency,
+-            PngDecodeError.pixel_limit, 8);
++        png_decode_free_chunks(&idat, &palette, &transparency);
++        return png_decode_fail(PngDecodeError.pixel_limit, 8);
+     }
+     let icc_profile: PngIccProfileResult = PngIccProfileResult{
+         .transform = png_color_transform_identity(),
+@@ -1954,8 +1952,8 @@ fn png_decode(bytes: []u8) PngDecodeResult {
+     if (saw_icc != 0) {
+         icc_profile = png_iccp_profile(bytes, icc_data_offset, icc_data_length);
+         if (icc_profile.valid == 0) {
+-            return png_decode_parse_fail(&idat, &palette, &transparency,
+-                PngDecodeError.unsupported_color_profile, icc_chunk_offset as i64);
++            png_decode_free_chunks(&idat, &palette, &transparency);
++            return png_decode_fail(PngDecodeError.unsupported_color_profile, icc_chunk_offset as i64);
+         }
+     }
+     let inflated: ZlibInflateResult = zlib_inflate(
+diff --git a/src/replay/replay.zag b/src/replay/replay.zag
+index e82599c..6bbedcc 100644
+--- a/src/replay/replay.zag
++++ b/src/replay/replay.zag
+@@ -262,11 +262,11 @@ fn replay_hit_tree() HitTree {
+     let tree: HitTree = hit_tree_make();
+     let root: HitNode = hit_node(node_key(100), hit_root_key(), rect(0, 0, 8 * unit_scale(), 4 * unit_scale()));
+     root.z_order = 0;
+-    _ = hit_tree_add(&tree, root);
++    hit_tree_add(&tree, root);
+     let button: HitNode = hit_node(node_key(101), node_key(100), rect(0, 0, 4 * unit_scale(), 4 * unit_scale()));
+     button.z_order = 1;
+     button.focusable = 1;
+-    _ = hit_tree_add(&tree, button);
++    hit_tree_add(&tree, button);
+     return tree;
+ }
+
+@@ -615,12 +615,12 @@ fn replay_build_scene(state_value: i64, backend_generation: i64) ReplayResult {
+         return replay_result_error(ReplayError.scene_error, 0 - 1, 0);
+     }
+     let replay_path: PathData = path_make(PathFillRule.non_zero);
+-    _ = path_move_to(&replay_path, path_point(unit_scale(), unit_scale()));
+-    _ = path_line_to(&replay_path,
++    path_move_to(&replay_path, path_point(unit_scale(), unit_scale()));
++    path_line_to(&replay_path,
+         path_point((5 + magnitude) * unit_scale(), unit_scale()));
+-    _ = path_quad_to(&replay_path, path_point(3 * unit_scale(), 5 * unit_scale()),
++    path_quad_to(&replay_path, path_point(3 * unit_scale(), 5 * unit_scale()),
+         path_point(unit_scale(), unit_scale()));
+-    _ = path_close(&replay_path);
++    path_close(&replay_path);
+     if (path_seal(&replay_path) != PathError.none) {
+         path_free(&replay_path);
+         display_list_free(&list);
+@@ -733,8 +733,8 @@ fn replay_execute(tape: ReplayTape) ReplayResult {
+     let tree: HitTree = replay_hit_tree();
+     let router: InputRouter = input_router_make();
+     let motion: MotionScheduler = motion_scheduler_make(120);
+-    _ = motion_set_clock(&motion, 0);
+-    _ = motion_start_spring(
++    motion_set_clock(&motion, 0);
++    motion_start_spring(
+         &motion, 900, 0, 0, spring_spec(220, 28),
+         MotionPreference.full, MotionReducedSubstitution.snap_to_end
+     );
+@@ -750,7 +750,7 @@ fn replay_execute(tape: ReplayTape) ReplayResult {
+                 replay_runtime_free(&router, &tree, &motion);
+                 return replay_result_error(ReplayError.stale_state_revision, i, i as i64);
+             }
+-            _ = state_set[i64](&state, event.c);
++            state_set[i64](&state, event.c);
+             if (motion_retarget(
+                 &motion, 900, event.c * unit_scale(), MotionFrameReason.interrupt,
+                 MotionPreference.full, MotionReducedSubstitution.snap_to_end
+diff --git a/src/showcase/linux_preview_layout.zag b/src/showcase/linux_preview_layout.zag
+index 2d2d8c6..ca4c0fb 100644
+--- a/src/showcase/linux_preview_layout.zag
++++ b/src/showcase/linux_preview_layout.zag
+@@ -85,7 +85,7 @@ fn linux_preview_layout_offset(value: Rect, x: i64, y: i64) Rect {
+     return rect(value.x + x, value.y + y, value.width, value.height);
+ }
+
+-fn linux_preview_layout_column_frame(layout: @borrows *FlexResult,
++fn linux_preview_layout_column_frame(layout: *FlexResult,
+     id: i64) Rect {
+     let index: i32 = 0;
+     while (index < layout.*.placements.len) {
+diff --git a/src/showcase/linux_preview_scene.zag b/src/showcase/linux_preview_scene.zag
+index 2522285..8f216f3 100644
+--- a/src/showcase/linux_preview_scene.zag
++++ b/src/showcase/linux_preview_scene.zag
+@@ -146,7 +146,7 @@ fn preview_glass_panel(list: *DisplayList, id: i64, x: i64, y: i64,
+         SemanticElevationToken.panel);
+     // Ambient shadow: soft, larger offset.
+     let ambient_blur: i64 = elevation.ambient_shadow_blur;
+-    _ = preview_round_rect(list, id,
++    preview_round_rect(list, id,
+         x - ambient_blur, y + elevation.ambient_shadow_y,
+         width + ambient_blur * 2, height + ambient_blur * 2,
+         radius + ambient_blur,
+@@ -154,17 +154,17 @@ fn preview_glass_panel(list: *DisplayList, id: i64, x: i64, y: i64,
+             elevation.ambient_shadow_alpha));
+     // Contact shadow: tight, small offset.
+     let contact_blur: i64 = elevation.contact_shadow_blur;
+-    _ = preview_round_rect(list, id + 1,
++    preview_round_rect(list, id + 1,
+         x - contact_blur, y + elevation.contact_shadow_y,
+         width + contact_blur * 2, height + contact_blur * 2,
+         radius + contact_blur,
+         semantic_color_with_alpha(SemanticColorToken.shadow,
+             elevation.contact_shadow_alpha));
+     // Fill rect.
+-    _ = preview_round_rect(list, id + 2, x, y, width, height, radius,
++    preview_round_rect(list, id + 2, x, y, width, height, radius,
+         semantic_color_paint(SemanticColorToken.surface_base));
+     // Edge highlight: top edge hairline.
+-    _ = preview_round_rect(list, id + 3, x + unit_scale(), y + unit_scale(),
++    preview_round_rect(list, id + 3, x + unit_scale(), y + unit_scale(),
+         width - 2 * unit_scale(), 2 * unit_scale(), radius,
+         semantic_color_with_alpha(SemanticColorToken.edge_highlight,
+             elevation.edge_highlight_alpha));
+@@ -175,7 +175,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     let list: DisplayList = display_list_make();
+     let full: Rect = rect(0, 0, (width as i64) * unit_scale(),
+         (height as i64) * unit_scale());
+-    _ = preview_push_rect(&list, 1, full,
++    preview_push_rect(&list, 1, full,
+         semantic_color_paint(SemanticColorToken.canvas));
+
+     // A deterministic deep-space gradient made of retained bands. It is not a
+@@ -184,7 +184,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     while (band < 48) {
+         let y0: i64 = ((height as i64) * (band as i64)) / 48;
+         let y1: i64 = ((height as i64) * ((band + 1) as i64)) / 48;
+-        _ = preview_push_rect(&list, 100 + band as i64,
++        preview_push_rect(&list, 100 + band as i64,
+             rect(0, y0 * unit_scale(), (width as i64) * unit_scale(),
+                 (y1 - y0 + 1) * unit_scale()),
+             preview_background_band_paint(band));
+@@ -194,7 +194,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     let glow_step: i32 = 0;
+     while (glow_step < 9) {
+         let radius: i64 = preview_x(210 - (glow_step as i64) * 17, width);
+-        _ = preview_circle(&list, 300 + glow_step as i64,
++        preview_circle(&list, 300 + glow_step as i64,
+             preview_x(850, width), preview_y(122, height), radius,
+             semantic_color_with_alpha(SemanticColorToken.ambient_cool,
+                 1700 + (glow_step as i64) * 900));
+@@ -203,7 +203,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     let warm_step: i32 = 0;
+     while (warm_step < 7) {
+         let radius: i64 = preview_x(160 - (warm_step as i64) * 18, width);
+-        _ = preview_circle(&list, 330 + warm_step as i64,
++        preview_circle(&list, 330 + warm_step as i64,
+             preview_x(1035, width), preview_y(650, height), radius,
+             semantic_color_with_alpha(SemanticColorToken.ambient_warm,
+                 1200 + (warm_step as i64) * 850));
+@@ -228,20 +228,20 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+         preview_radius(SemanticRadiusToken.panel, width, height));
+
+     // Brand mark and quiet title rhythm.
+-    _ = preview_circle(&list, 500, preview_x(58, width), preview_y(52, height),
++    preview_circle(&list, 500, preview_x(58, width), preview_y(52, height),
+         preview_x(15, width), semantic_color_paint(SemanticColorToken.accent));
+-    _ = preview_circle(&list, 501, preview_x(62, width), preview_y(48, height),
++    preview_circle(&list, 501, preview_x(62, width), preview_y(48, height),
+         preview_x(7, width), semantic_color_with_alpha(
+             SemanticColorToken.edge_highlight, 56000));
+     if (has_font == 0) {
+-        _ = preview_round_rect(&list, 502, preview_x(88, width), preview_y(39, height),
++        preview_round_rect(&list, 502, preview_x(88, width), preview_y(39, height),
+             preview_x(128, width), preview_y(12, height), preview_x(6, width),
+             semantic_color_paint(SemanticColorToken.text_primary));
+-        _ = preview_round_rect(&list, 503, preview_x(88, width), preview_y(58, height),
++        preview_round_rect(&list, 503, preview_x(88, width), preview_y(58, height),
+             preview_x(76, width), preview_y(7, height), preview_x(4, width),
+             semantic_color_paint(SemanticColorToken.text_secondary));
+     }
+-    _ = preview_round_rect(&list, 504, preview_x(935, width), preview_y(36, height),
++    preview_round_rect(&list, 504, preview_x(935, width), preview_y(36, height),
+         preview_x(132, width), preview_y(32, height), preview_x(16, width),
+         semantic_color_paint(SemanticColorToken.accent_emphasis));
+
+@@ -250,19 +250,19 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     while (nav < 6) {
+         let ny: i64 = preview_y(142 + (nav as i64) * 70, height);
+         if (nav == selected_navigation) {
+-            _ = preview_round_rect(&list, 600 + nav as i64,
++            preview_round_rect(&list, 600 + nav as i64,
+                 preview_x(42, width), ny - preview_y(13, height),
+                 preview_x(176, width), preview_y(48, height), preview_x(15, width),
+                 semantic_color_paint(SemanticColorToken.surface_selected));
+         }
+         let nav_mark_alpha: i64 = 42000;
+         if (nav == selected_navigation) { nav_mark_alpha = 65535; }
+-        _ = preview_round_rect(&list, 620 + nav as i64,
++        preview_round_rect(&list, 620 + nav as i64,
+             preview_x(58, width), ny, preview_x(20, width), preview_y(20, height),
+             preview_x(7, width), semantic_color_with_alpha(
+                 SemanticColorToken.accent, nav_mark_alpha));
+         if (has_font == 0) {
+-            _ = preview_round_rect(&list, 640 + nav as i64,
++            preview_round_rect(&list, 640 + nav as i64,
+                 preview_x(94, width), ny + preview_y(4, height),
+                 preview_x(86 + ((nav % 3) as i64) * 18, width), preview_y(10, height),
+                 preview_x(5, width), semantic_color_paint(
+@@ -272,27 +272,27 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     }
+
+     // Main product card with a continuous path visualization.
+-    _ = preview_round_rect(&list, 700, preview_x(284, width), preview_y(132, height),
++    preview_round_rect(&list, 700, preview_x(284, width), preview_y(132, height),
+         preview_x(492, width), preview_y(72, height), preview_x(20, width),
+         semantic_color_paint(SemanticColorToken.surface_raised));
+     if (has_font == 0) {
+-        _ = preview_round_rect(&list, 701, preview_x(310, width), preview_y(151, height),
++        preview_round_rect(&list, 701, preview_x(310, width), preview_y(151, height),
+             preview_x(184, width), preview_y(14, height), preview_x(7, width),
+             semantic_color_paint(SemanticColorToken.text_primary));
+-        _ = preview_round_rect(&list, 702, preview_x(310, width), preview_y(175, height),
++        preview_round_rect(&list, 702, preview_x(310, width), preview_y(175, height),
+             preview_x(116, width), preview_y(8, height), preview_x(4, width),
+             semantic_color_paint(SemanticColorToken.text_secondary));
+     }
+-    _ = preview_round_rect(&list, 703, preview_x(650, width), preview_y(148, height),
++    preview_round_rect(&list, 703, preview_x(650, width), preview_y(148, height),
+         preview_x(98, width), preview_y(34, height), preview_x(17, width),
+         semantic_color_paint(SemanticColorToken.accent));
+
+-    _ = preview_round_rect(&list, 710, preview_x(284, width), preview_y(224, height),
++    preview_round_rect(&list, 710, preview_x(284, width), preview_y(224, height),
+         preview_x(492, width), preview_y(282, height), preview_x(22, width),
+         semantic_color_paint(SemanticColorToken.surface_inset));
+     let grid_line: i32 = 0;
+     while (grid_line < 8) {
+-        _ = preview_push_rect(&list, 720 + grid_line as i64,
++        preview_push_rect(&list, 720 + grid_line as i64,
+             rect(preview_x(310 + (grid_line as i64) * 60, width), preview_y(246, height),
+                 preview_x(1, width), preview_y(236, height)),
+             semantic_color_paint(SemanticColorToken.chart_grid));
+@@ -300,7 +300,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     }
+     let horizontal: i32 = 0;
+     while (horizontal < 5) {
+-        _ = preview_push_rect(&list, 740 + horizontal as i64,
++        preview_push_rect(&list, 740 + horizontal as i64,
+             rect(preview_x(308, width), preview_y(258 + (horizontal as i64) * 48, height),
+                 preview_x(442, width), preview_y(1, height)),
+             semantic_color_paint(SemanticColorToken.chart_grid));
+@@ -308,15 +308,15 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     }
+     // Explicit axes and a 16.7 ms frame-deadline reference distinguish this
+     // chart component from a decorative dot grid.
+-    _ = preview_push_rect(&list, 750,
++    preview_push_rect(&list, 750,
+         rect(preview_x(308, width), preview_y(246, height), preview_x(2, width),
+             preview_y(238, height)),
+         semantic_color_paint(SemanticColorToken.chart_axis));
+-    _ = preview_push_rect(&list, 751,
++    preview_push_rect(&list, 751,
+         rect(preview_x(308, width), preview_y(482, height), preview_x(442, width),
+             preview_y(2, height)),
+         semantic_color_paint(SemanticColorToken.chart_axis));
+-    _ = preview_push_rect(&list, 752,
++    preview_push_rect(&list, 752,
+         rect(preview_x(308, width), preview_y(354, height), preview_x(442, width),
+             preview_y(1, height)),
+         semantic_color_with_alpha(SemanticColorToken.border_emphasis, 30000));
+@@ -332,18 +332,18 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+         if (curve_point >= 16) {
+             series_color = SemanticColorToken.chart_series_tertiary;
+         }
+-        _ = preview_circle(&list, 760 + curve_point as i64,
++        preview_circle(&list, 760 + curve_point as i64,
+             preview_x(px, width), preview_y(py, height), preview_x(5, width),
+             semantic_color_paint(series_color));
+         curve_point = curve_point + 1;
+     }
+-    _ = preview_circle(&list, 790, preview_x(580, width), preview_y(252, height),
++    preview_circle(&list, 790, preview_x(580, width), preview_y(252, height),
+         preview_x(4, width), semantic_color_paint(
+             SemanticColorToken.chart_series_primary));
+-    _ = preview_circle(&list, 791, preview_x(644, width), preview_y(252, height),
++    preview_circle(&list, 791, preview_x(644, width), preview_y(252, height),
+         preview_x(4, width), semantic_color_paint(
+             SemanticColorToken.chart_series_secondary));
+-    _ = preview_circle(&list, 792, preview_x(702, width), preview_y(252, height),
++    preview_circle(&list, 792, preview_x(702, width), preview_y(252, height),
+         preview_x(4, width), semantic_color_paint(
+             SemanticColorToken.chart_series_tertiary));
+
+@@ -358,7 +358,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+             chip_paint = semantic_color_with_alpha(
+                 SemanticColorToken.surface_interactive, 32000);
+         }
+-        _ = preview_round_rect(&list, 800 + chip as i64,
++        preview_round_rect(&list, 800 + chip as i64,
+             preview_x(284 + (chip as i64) * 124, width), preview_y(530, height),
+             preview_x(108, width), preview_y(42, height), preview_x(16, width),
+             chip_paint);
+@@ -367,20 +367,20 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+     let activity: i32 = 0;
+     while (activity < 5) {
+         let ay: i64 = 138 + (activity as i64) * 96;
+-        _ = preview_round_rect(&list, 840 + activity as i64,
++        preview_round_rect(&list, 840 + activity as i64,
+             preview_x(848, width), preview_y(ay, height),
+             preview_x(224, width), preview_y(74, height), preview_x(18, width),
+             semantic_color_paint(SemanticColorToken.surface_panel));
+         let category: ShowcaseCategory = preview_category(activity);
+-        _ = preview_circle(&list, 860 + activity as i64,
++        preview_circle(&list, 860 + activity as i64,
+             preview_x(876, width), preview_y(ay + 27, height), preview_x(11, width),
+             semantic_color_paint(showcase_category_color(category)));
+         if (has_font == 0) {
+-            _ = preview_round_rect(&list, 880 + activity as i64,
++            preview_round_rect(&list, 880 + activity as i64,
+                 preview_x(900, width), preview_y(ay + 17, height),
+                 preview_x(126, width), preview_y(10, height), preview_x(5, width),
+                 semantic_color_paint(SemanticColorToken.text_primary));
+-            _ = preview_round_rect(&list, 900 + activity as i64,
++            preview_round_rect(&list, 900 + activity as i64,
+                 preview_x(900, width), preview_y(ay + 38, height),
+                 preview_x(88, width), preview_y(7, height), preview_x(4, width),
+                 semantic_color_paint(SemanticColorToken.text_secondary));
+@@ -388,7 +388,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+         activity = activity + 1;
+     }
+
+-    _ = preview_push_stroke(&list, 950,
++    preview_push_stroke(&list, 950,
+         rect(preview_x(24, width), preview_y(20, height),
+             preview_x(1072, width), preview_y(64, height)),
+         semantic_color_paint(SemanticColorToken.border_emphasis), unit_scale());
+@@ -397,43 +397,43 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+         let body_size: i64 = preview_type(SemanticTypeToken.body, width, height);
+         let quiet: Paint = semantic_color_paint(SemanticColorToken.text_secondary);
+         let bright: Paint = semantic_color_paint(SemanticColorToken.text_primary);
+-        _ = preview_add_text(&list, face, 10000, "Zagkit Studio", title_size,
++        preview_add_text(&list, face, 10000, "Zagkit Studio", title_size,
+             preview_x(88, width), preview_y(61, height), bright);
+-        _ = preview_add_text(&list, face, 10100, "Preview", body_size,
++        preview_add_text(&list, face, 10100, "Preview", body_size,
+             preview_x(968, width), preview_y(58, height), bright);
+         let nav_text: i32 = 0;
+         while (nav_text < 6) {
+             let nav_paint: Paint = quiet;
+             if (nav_text == selected_navigation) { nav_paint = bright; }
+-            _ = preview_add_text(&list, face, 10200 + (nav_text as i64) * 100,
++            preview_add_text(&list, face, 10200 + (nav_text as i64) * 100,
+                 preview_navigation_name(nav_text), body_size,
+                 preview_x(94, width), preview_y(158 + (nav_text as i64) * 70, height),
+                 nav_paint);
+             nav_text = nav_text + 1;
+         }
+-        _ = preview_add_text(&list, face, 10800, "Renderer performance",
++        preview_add_text(&list, face, 10800, "Renderer performance",
+             preview_type(SemanticTypeToken.heading, width, height), preview_x(310, width),
+             preview_y(170, height), bright);
+-        _ = preview_add_text(&list, face, 10900, "CPU oracle. Cold, warm, and resize samples.",
++        preview_add_text(&list, face, 10900, "CPU oracle. Cold, warm, and resize samples.",
+             preview_type(SemanticTypeToken.code, width, height), preview_x(310, width),
+             preview_y(190, height), quiet);
+-        _ = preview_add_text(&list, face, 11000, "Inspect",
++        preview_add_text(&list, face, 11000, "Inspect",
+             preview_type(SemanticTypeToken.label, width, height), preview_x(670, width),
+             preview_y(171, height), bright);
+         let caption_size: i64 = preview_type(SemanticTypeToken.caption, width, height);
+-        _ = preview_add_text(&list, face, 12000, "24 ms", caption_size,
++        preview_add_text(&list, face, 12000, "24 ms", caption_size,
+             preview_x(268, width), preview_y(262, height), quiet);
+-        _ = preview_add_text(&list, face, 12100, "16.7", caption_size,
++        preview_add_text(&list, face, 12100, "16.7", caption_size,
+             preview_x(270, width), preview_y(359, height), quiet);
+-        _ = preview_add_text(&list, face, 12200, "0 ms", caption_size,
++        preview_add_text(&list, face, 12200, "0 ms", caption_size,
+             preview_x(274, width), preview_y(484, height), quiet);
+-        _ = preview_add_text(&list, face, 12300, "sample", caption_size,
++        preview_add_text(&list, face, 12300, "sample", caption_size,
+             preview_x(704, width), preview_y(500, height), quiet);
+-        _ = preview_add_text(&list, face, 12400, "cold", caption_size,
++        preview_add_text(&list, face, 12400, "cold", caption_size,
+             preview_x(588, width), preview_y(256, height), quiet);
+-        _ = preview_add_text(&list, face, 12500, "warm", caption_size,
++        preview_add_text(&list, face, 12500, "warm", caption_size,
+             preview_x(652, width), preview_y(256, height), quiet);
+-        _ = preview_add_text(&list, face, 12600, "resize", caption_size,
++        preview_add_text(&list, face, 12600, "resize", caption_size,
+             preview_x(710, width), preview_y(256, height), quiet);
+         let chip_text: i32 = 0;
+         while (chip_text < 4) {
+@@ -443,7 +443,7 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+                 chip_text_paint = semantic_color_paint(
+                     SemanticColorToken.text_disabled);
+             }
+-            _ = preview_add_text(&list, face, 11100 + (chip_text as i64) * 100,
++            preview_add_text(&list, face, 11100 + (chip_text as i64) * 100,
+                 preview_chip_name(chip_text),
+                 preview_type(SemanticTypeToken.label, width, height),
+                 preview_x(318 + (chip_text as i64) * 124, width),
+@@ -451,22 +451,22 @@ fn linux_preview_scene_internal(width: i32, height: i32,
+             chip_text = chip_text + 1;
+         }
+         let activity_text: i32 = 0;
+-        _ = preview_add_text(&list, face, 11450, "SYSTEM STATUS",
++        preview_add_text(&list, face, 11450, "SYSTEM STATUS",
+             caption_size, preview_x(848, width), preview_y(126, height), quiet);
+         while (activity_text < 5) {
+             let category: ShowcaseCategory = preview_category(activity_text);
+-            _ = preview_add_text(&list, face, 11500 + (activity_text as i64) * 100,
++            preview_add_text(&list, face, 11500 + (activity_text as i64) * 100,
+                 showcase_category_name(category), body_size,
+                 preview_x(900, width),
+                 preview_y(169 + (activity_text as i64) * 96, height), bright);
+-            _ = preview_add_text(&list, face, 13000 + (activity_text as i64) * 100,
++            preview_add_text(&list, face, 13000 + (activity_text as i64) * 100,
+                 showcase_category_value(category), caption_size,
+                 preview_x(900, width),
+                 preview_y(190 + (activity_text as i64) * 96, height), quiet);
+             activity_text = activity_text + 1;
+         }
+     }
+-    _ = display_list_seal(&list);
++    display_list_seal(&list);
+     return list;
+ }
+
+diff --git a/src/showcase/linux_preview_semantics.zag b/src/showcase/linux_preview_semantics.zag
+index 2f9e762..e191cc6 100644
+--- a/src/showcase/linux_preview_semantics.zag
++++ b/src/showcase/linux_preview_semantics.zag
+@@ -95,7 +95,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+     root.has_bounds = 1;
+     root.bounds = rect(0, 0, (width as i64) * unit_scale(),
+         (height as i64) * unit_scale());
+-    _ = linux_preview_add_semantic(&tree, root);
++    linux_preview_add_semantic(&tree, root);
+
+     if (layout.error != LinuxPreviewLayoutError.none) {
+         let unsupported: SemanticsSpec = semantics_spec(
+@@ -105,7 +105,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+             "The Linux desktop preview needs at least 480 by 360 logical pixels";
+         unsupported.has_bounds = 1;
+         unsupported.bounds = root.bounds;
+-        _ = linux_preview_add_semantic(&tree, unsupported);
++        linux_preview_add_semantic(&tree, unsupported);
+         return tree;
+     }
+
+@@ -113,7 +113,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+         linux_preview_root_id(), SemanticRole.group, "Primary navigation");
+     navigation.has_bounds = 1;
+     navigation.bounds = layout.navigation;
+-    _ = linux_preview_add_semantic(&tree, navigation);
++    linux_preview_add_semantic(&tree, navigation);
+     let nav_index: i32 = 0;
+     while (nav_index < linux_preview_navigation_count()) {
+         let name: []u8 = linux_preview_navigation_name(nav_index);
+@@ -134,7 +134,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+         tab.has_bounds = 1;
+         tab.bounds = linux_preview_navigation_item_bounds(layout, nav_index,
+             linux_preview_navigation_count());
+-        _ = linux_preview_add_semantic(&tree, tab);
++        linux_preview_add_semantic(&tree, tab);
+         nav_index = nav_index + 1;
+     }
+
+@@ -144,20 +144,20 @@ fn linux_preview_semantics(width: i32, height: i32,
+     main.description = linux_preview_main_description(selected_route);
+     main.has_bounds = 1;
+     main.bounds = layout.main;
+-    _ = linux_preview_add_semantic(&tree, main);
++    linux_preview_add_semantic(&tree, main);
+     let heading: SemanticsSpec = semantics_spec(node_key(20301),
+         linux_preview_main_id(), SemanticRole.text,
+         linux_preview_main_heading(selected_route));
+     heading.has_bounds = 1;
+     heading.bounds = layout.page_heading;
+-    _ = linux_preview_add_semantic(&tree, heading);
++    linux_preview_add_semantic(&tree, heading);
+     let inspect: SemanticsSpec = semantics_spec(linux_preview_inspect_id(),
+         linux_preview_main_id(), SemanticRole.button, "Inspect renderer pipeline");
+     inspect.action_mask = semantic_actions_add(semantic_actions(SemanticAction.activate),
+         SemanticAction.focus);
+     inspect.focus_order = 7; inspect.has_bounds = 1;
+     inspect.bounds = linux_preview_inspect_bounds(layout);
+-    _ = linux_preview_add_semantic(&tree, inspect);
++    linux_preview_add_semantic(&tree, inspect);
+
+     if (layout.chart_visible != 0) {
+         let chip_index: i32 = 0;
+@@ -178,7 +178,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+                 chip.disabled = 1; chip.action_mask = 0;
+             }
+             chip.bounds = linux_preview_segment_bounds(layout, chip_index, 4);
+-            _ = linux_preview_add_semantic(&tree, chip);
++            linux_preview_add_semantic(&tree, chip);
+             chip_index = chip_index + 1;
+         }
+
+@@ -188,7 +188,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+             "Frame time in milliseconds by sample; 16.7 millisecond deadline";
+         chart.row_count = 8; chart.column_count = 2; chart.has_bounds = 1;
+         chart.bounds = layout.chart;
+-        _ = linux_preview_add_semantic(&tree, chart);
++        linux_preview_add_semantic(&tree, chart);
+         let sample_index: i32 = 0;
+         while (sample_index < 8) {
+             let sample_cell: SemanticsSpec = semantics_spec(
+@@ -197,14 +197,14 @@ fn linux_preview_semantics(width: i32, height: i32,
+                 linux_preview_chart_sample_name(sample_index));
+             sample_cell.row_index = sample_index; sample_cell.column_index = 0;
+             sample_cell.row_span = 1; sample_cell.column_span = 1;
+-            _ = linux_preview_add_semantic(&tree, sample_cell);
++            linux_preview_add_semantic(&tree, sample_cell);
+             let value_cell: SemanticsSpec = semantics_spec(
+                 linux_preview_chart_cell_id(sample_index * 2 + 1),
+                 linux_preview_chart_table_id(), SemanticRole.cell, "Frame time");
+             value_cell.value = linux_preview_chart_sample_value(sample_index);
+             value_cell.row_index = sample_index; value_cell.column_index = 1;
+             value_cell.row_span = 1; value_cell.column_span = 1;
+-            _ = linux_preview_add_semantic(&tree, value_cell);
++            linux_preview_add_semantic(&tree, value_cell);
+             sample_index = sample_index + 1;
+         }
+     } else {
+@@ -216,7 +216,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+         summary.value = "P99 12.1 milliseconds; 16.7 millisecond display deadline";
+         summary.has_bounds = 1;
+         summary.bounds = layout.compact_summary;
+-        _ = linux_preview_add_semantic(&tree, summary);
++        linux_preview_add_semantic(&tree, summary);
+     }
+
+     if (layout.status_visible != 0) {
+@@ -226,7 +226,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+             "Read-only runtime capability and conformance status";
+         activity.row_count = 5; activity.column_count = 1;
+         activity.has_bounds = 1; activity.bounds = layout.status;
+-        _ = linux_preview_add_semantic(&tree, activity);
++        linux_preview_add_semantic(&tree, activity);
+         let activity_index: i32 = 0;
+         while (activity_index < 5) {
+             let category: ShowcaseCategory = showcase_category_at(activity_index);
+@@ -241,7 +241,7 @@ fn linux_preview_semantics(width: i32, height: i32,
+             item.has_bounds = 1;
+             item.bounds = linux_preview_status_item_bounds(layout,
+                 activity_index, 5);
+-            _ = linux_preview_add_semantic(&tree, item);
++            linux_preview_add_semantic(&tree, item);
+             activity_index = activity_index + 1;
+         }
+     }
+diff --git a/tests/analytic_shadow_render_contract.zag b/tests/analytic_shadow_render_contract.zag
+new file mode 100644
+index 0000000..61e2e63
+--- /dev/null
++++ b/tests/analytic_shadow_render_contract.zag
+@@ -0,0 +1,156 @@
++@import("../src/components/surface_v2.zag")
++@import("../src/render/display_list_codec.zag")
++@import("../src/render/cpu_raster.zag")
++
++struct TestState { passed: i32, failed: i32 }
++
++fn expect(state: *TestState, condition: i32, name: []u8) void {
++    if (condition != 0) {
++        state.*.passed = state.*.passed + 1;
++        _zag_print("ok  "); _zag_println(name);
++    } else {
++        state.*.failed = state.*.failed + 1;
++        _zag_print("FAIL "); _zag_println(name);
++    }
++}
++
++fn pixel_alpha(surface: CpuSurface, x: i32, y: i32) i64 {
++    return surface.pixels.data[(y * surface.width + x) * 4 + 3] as i64;
++}
++
++fn shadow_op(owner: NodeKey) DisplayOp {
++    let op: DisplayOp = display_op(
++        DisplayOpKind.fill_rounded_shadow, owner);
++    op.bounds = rect(16 * unit_scale(), 16 * unit_scale(),
++        32 * unit_scale(), 32 * unit_scale());
++    op.parameter = 8 * unit_scale();
++    op.paint = paint_rgba16(0, 0, 0, 36000);
++    op.paint.stroke_width = 12 * unit_scale();
++    return op;
++}
++
++fn display_and_raster_contract(state: *TestState) void {
++    let list: DisplayList = display_list_make();
++    let op: DisplayOp = shadow_op(node_key(7000));
++    expect(state,
++        display_list_push(&list, op) == DisplayError.none &&
++        list.ops.len == 1 &&
++        list.ops.data[0].kind == DisplayOpKind.fill_rounded_shadow,
++        "one retained operation represents one complete analytic shadow lobe");
++    expect(state,
++        display_list_seal(&list) == DisplayError.none &&
++        display_list_verify(list) == DisplayError.none,
++        "analytic shadow operation seals into deterministic render IR");
++
++    let first: CpuRasterResult = cpu_rasterize(list, 64, 64);
++    let second: CpuRasterResult = cpu_rasterize(list, 64, 64);
++    let center_alpha: i64 = pixel_alpha(first.surface, 32, 32);
++    let near_alpha: i64 = pixel_alpha(first.surface, 10, 32);
++    let far_alpha: i64 = pixel_alpha(first.surface, 2, 32);
++    expect(state,
++        first.error == CpuRasterError.none &&
++        first.rendered_ops == 1 && first.pixels_touched > 0,
++        "CPU oracle renders the soft shadow in one bounded operation");
++    expect(state,
++        center_alpha > near_alpha && near_alpha > far_alpha &&
++        far_alpha == 0,
++        "quadratic analytic falloff is smooth ordered and reaches transparent zero");
++    expect(state,
++        cpu_surface_hash(first.surface) == cpu_surface_hash(second.surface) &&
++        first.pixels_touched == second.pixels_touched,
++        "identical shadow inputs produce byte-stable CPU output and work counts");
++
++    let encoded: DisplayEncodeResult = display_list_encode(list);
++    let decoded: DisplayDecodeResult = display_list_decode(encoded.bytes);
++    expect(state,
++        encoded.error == DisplayCodecError.none &&
++        decoded.error == DisplayCodecError.none &&
++        decoded.list.ops.len == 1 &&
++        decoded.list.ops.data[0].kind ==
++            DisplayOpKind.fill_rounded_shadow &&
++        decoded.list.ops.data[0].paint.stroke_width ==
++            12 * unit_scale() &&
++        decoded.list.content_hash == list.content_hash,
++        "codec v4 preserves analytic shadow radius blur ownership and identity");
++
++    display_decode_free(&decoded);
++    display_encode_free(&encoded);
++    cpu_raster_free(&second);
++    cpu_raster_free(&first);
++    display_list_free(&list);
++}
++
++fn rejection_contract(state: *TestState) void {
++    let list: DisplayList = display_list_make();
++    let zero_blur: DisplayOp = shadow_op(node_key(7100));
++    zero_blur.paint.stroke_width = 0;
++    expect(state,
++        display_list_push(&list, zero_blur) ==
++            DisplayError.invalid_parameter && list.ops.len == 0,
++        "zero blur cannot enter the canonical shadow stream");
++
++    let huge_blur: DisplayOp = shadow_op(node_key(7101));
++    huge_blur.paint.stroke_width = 257 * unit_scale();
++    expect(state,
++        display_list_push(&list, huge_blur) ==
++            DisplayError.invalid_parameter && list.ops.len == 0,
++        "unbounded blur is rejected before display-list mutation");
++
++    let invisible: DisplayOp = shadow_op(node_key(7102));
++    invisible.paint.alpha = 0;
++    expect(state,
++        display_list_push(&list, invisible) ==
++            DisplayError.invalid_parameter && list.ops.len == 0,
++        "fully transparent shadow no-ops are rejected for canonical identity");
++    display_list_free(&list);
++}
++
++fn surface_integration_contract(state: *TestState) void {
++    let display: DisplayList = display_list_make();
++    let hits: HitTree = hit_tree_make();
++    let semantics: SemanticsTree = semantics_tree_make();
++    let spec: SurfaceV2Spec = surface_v2_spec(
++        node_key(7200), hit_root_key(),
++        rect(32 * unit_scale(), 32 * unit_scale(),
++            240 * unit_scale(), 88 * unit_scale()),
++        "Analytic raised card", VisualSurfaceKind.raised_card);
++    let built: SurfaceV2BuildResult = surface_v2_emit(
++        spec, &display, &hits, &semantics);
++    expect(state,
++        built.error == SurfaceBuildError.none &&
++        built.artifact.shadow_operations == 2 &&
++        display.ops.len >= 2 &&
++        display.ops.data[0].kind ==
++            DisplayOpKind.fill_rounded_shadow &&
++        display.ops.data[1].kind ==
++            DisplayOpKind.fill_rounded_shadow,
++        "SurfaceV2 emits exactly one ambient and one contact shadow operation");
++    expect(state,
++        display_list_seal(&display) == DisplayError.none,
++        "SurfaceV2 analytic shadow scene seals before rendering");
++    let rendered: CpuRasterResult = cpu_rasterize(display, 320, 160);
++    expect(state,
++        rendered.error == CpuRasterError.none &&
++        rendered.rendered_ops == display.ops.len &&
++        rendered.pixels_touched > 0,
++        "integrated modern surface renders through the deterministic CPU oracle");
++
++    cpu_raster_free(&rendered);
++    semantics_tree_free(&semantics);
++    hit_tree_free(&hits);
++    display_list_free(&display);
++}
++
++fn main() i32 {
++    let state: TestState = TestState{ .passed = 0, .failed = 0 };
++    display_and_raster_contract(&state);
++    rejection_contract(&state);
++    surface_integration_contract(&state);
++    _zag_print("Analytic shadow contract: pass=");
++    _zag_print_i64(state.passed as i64);
++    _zag_print(" fail=");
++    _zag_print_i64(state.failed as i64);
++    _zag_println("");
++    if (state.failed == 0) { return 0; }
++    return 1;
++}
+diff --git a/tests/button_contract.zag b/tests/button_contract.zag
+index 8945013..40ead83 100644
+--- a/tests/button_contract.zag
++++ b/tests/button_contract.zag
+@@ -223,7 +223,8 @@ fn atomicity_contract(state: *TestState) void {
+         ButtonBuildError.invalid_spec && semantics.nodes.len == semantic_count,
+         "oversized labels fail before semantic text ownership");
+     free[u8](&oversized_bytes);
+-    _ = display_list_seal(&display);
++    expect(state, display_list_seal(&display) == DisplayError.none,
++        "valid button display seals before the late mutation check");
+     let sealed: ButtonBuildResult = button_emit(make_button(36,
+         ButtonCanonicalState.rest), &display, &hits, &semantics);
+     expect(state, sealed.error == ButtonBuildError.display_error &&
+diff --git a/tests/button_gallery_contract.zag b/tests/button_gallery_contract.zag
+index b73dc1d..ee0f867 100644
+--- a/tests/button_gallery_contract.zag
++++ b/tests/button_gallery_contract.zag
+@@ -31,9 +31,21 @@ fn owner_has_path(list: DisplayList, owner: NodeKey) i32 {
+
+ fn gallery_face(path: []u8) OpenTypeFace {
+     let bytes: []u8 = _zag_read_file(path);
+-    if (bytes.len <= 0) { return opentype_face_empty(); }
+-    let face: OpenTypeFace = opentype_parse(bytes);
++    let size: i32 = bytes.len;
++    if (size < 0) { return opentype_face_empty(); }
++    // As in the parser fixtures, pass a view into a bounded byte list.
++    let input: ArrayList[u8] = make[u8](1);
++    if (size > 0 && size <= 67108864) {
++        let i: i32 = 0;
++        while (i < size) {
++            let sample: u8 = bytes[i];
++            push[u8](&input, sample);
++            i = i + 1;
++        }
++    }
+     _zag_free(_zag_slice_ptr(bytes));
++    let face: OpenTypeFace = opentype_parse(input.data[0..input.len]);
++    free[u8](&input);
+     return face;
+ }
+
+diff --git a/tests/canvas_contract.zag b/tests/canvas_contract.zag
+index 83b2272..dfafea9 100644
+--- a/tests/canvas_contract.zag
++++ b/tests/canvas_contract.zag
+@@ -20,8 +20,8 @@ fn test_canvas(key: NodeKey, red: i64) Canvas {
+     let fill: DisplayOp = canvas_op(canvas, DisplayOpKind.fill_rect);
+     fill.bounds = rect(0, 0, 200 * unit_scale(), 100 * unit_scale());
+     fill.paint = paint_rgba16(red, 20000, 30000, 65535);
+-    _ = canvas_push(&canvas, fill);
+-    _ = canvas_seal(&canvas);
++    canvas_push(&canvas, fill);
++    canvas_seal(&canvas);
+     return canvas;
+ }
+
+@@ -71,8 +71,8 @@ fn retained_and_replay_contract(state: *TestState) void {
+     reconcile_free(&updated); reconcile_free(&reused); reconcile_free(&inserted);
+     free[ViewSpec](&changed_specs); free[ViewSpec](&first_specs);
+     free[RenderNode](&empty);
+-    _ = canvas_free(&other_generation); _ = canvas_free(&changed);
+-    _ = canvas_free(&repeated); _ = canvas_free(&first);
++    canvas_free(&other_generation); canvas_free(&changed);
++    canvas_free(&repeated); canvas_free(&first);
+ }
+
+ fn contribution_semantics_and_hit_contract(state: *TestState) void {
+@@ -166,9 +166,9 @@ fn contribution_semantics_and_hit_contract(state: *TestState) void {
+     rotated_spec.transform.translate_x = 128;
+     rotated_spec.hit_testable = 1;
+     let rotated: Canvas = canvas_make(rotated_spec, canvas_limits_default());
+-    _ = canvas_seal(&rotated);
++    canvas_seal(&rotated);
+     let rotated_tree: SemanticsTree = semantics_tree_make();
+-    _ = canvas_contribute_semantics(&rotated, &rotated_tree);
++    canvas_contribute_semantics(&rotated, &rotated_tree);
+     let rotated_local: CanvasLocalResult = canvas_local_from_world(&rotated, 112, 32);
+     expect(state, rotated_tree.nodes.len == 1 &&
+         rotated_tree.nodes.data[0].bounds.x == 96 &&
+@@ -179,18 +179,18 @@ fn contribution_semantics_and_hit_contract(state: *TestState) void {
+         rotated_local.y == 16,
+         "rotated affine inversion preserves exact Canvas-local coordinates");
+
+-    semantics_tree_free(&rotated_tree); _ = canvas_free(&rotated);
++    semantics_tree_free(&rotated_tree); canvas_free(&rotated);
+     hit_tree_free(&hits); semantics_tree_free(&semantics);
+-    display_list_free(&destination); _ = canvas_free(&canvas);
++    display_list_free(&destination); canvas_free(&canvas);
+ }
+
+ fn semantic_policy_contract(state: *TestState) void {
+     let image_spec: CanvasSpec = canvas_spec(node_key(301),
+         rect(0, 0, 64, 64), CanvasSemanticsPolicy.named_image, "Rendered preview");
+     let image_canvas: Canvas = canvas_make(image_spec, canvas_limits_default());
+-    _ = canvas_seal(&image_canvas);
++    canvas_seal(&image_canvas);
+     let tree: SemanticsTree = semantics_tree_make();
+-    _ = canvas_contribute_semantics(&image_canvas, &tree);
++    canvas_contribute_semantics(&image_canvas, &tree);
+     expect(state, tree.nodes.len == 1 && tree.nodes.data[0].role == SemanticRole.image &&
+         tree.nodes.data[0].hidden == 0,
+         "named-image policy emits visible image semantics");
+@@ -198,7 +198,7 @@ fn semantic_policy_contract(state: *TestState) void {
+     let decorative_spec: CanvasSpec = canvas_spec(node_key(302),
+         rect(0, 0, 64, 64), CanvasSemanticsPolicy.decorative, "");
+     let decorative: Canvas = canvas_make(decorative_spec, canvas_limits_default());
+-    _ = canvas_seal(&decorative);
++    canvas_seal(&decorative);
+     expect(state, canvas_contribute_semantics(&decorative, &tree) == CanvasError.none &&
+         tree.nodes.len == 2 && tree.nodes.data[1].role == SemanticRole.group &&
+         tree.nodes.data[1].hidden == 1 && tree.nodes.data[1].name.len == 0,
+@@ -216,7 +216,7 @@ fn semantic_policy_contract(state: *TestState) void {
+     disabled_spec.focus_order = 7;
+     disabled_spec.enabled = 0;
+     let disabled: Canvas = canvas_make(disabled_spec, canvas_limits_default());
+-    _ = canvas_seal(&disabled);
++    canvas_seal(&disabled);
+     expect(state, canvas_contribute_semantics(&disabled, &tree) == CanvasError.none &&
+         tree.nodes.data[2].disabled == 1 && tree.nodes.data[2].focus_order == 7 &&
+         tree.nodes.data[2].action_mask == 0,
+@@ -227,8 +227,8 @@ fn semantic_policy_contract(state: *TestState) void {
+         "disabled Canvas cannot win pointer hit testing");
+
+     hit_tree_free(&hits); semantics_tree_free(&tree);
+-    _ = canvas_free(&disabled); _ = canvas_free(&decorative);
+-    _ = canvas_free(&image_canvas);
++    canvas_free(&disabled); canvas_free(&decorative);
++    canvas_free(&image_canvas);
+ }
+
+ fn resource_ownership_contract(state: *TestState) void {
+@@ -344,12 +344,12 @@ fn invalid_construction_contract(state: *TestState) void {
+         malformed.name.len == 0,
+         "malformed UTF-8 metadata fails before Canvas takes ownership");
+
+-    _ = canvas_free(&malformed); free[u8](&malformed_name);
+-    _ = canvas_free(&limited); _ = canvas_free(&oversized);
++    canvas_free(&malformed); free[u8](&malformed_name);
++    canvas_free(&limited); canvas_free(&oversized);
+     free[u8](&oversized_name);
+-    _ = canvas_free(&invalid_key); _ = canvas_free(&singular);
+-    _ = canvas_free(&clipped); _ = canvas_free(&bad_decorative);
+-    _ = canvas_free(&empty);
++    canvas_free(&invalid_key); canvas_free(&singular);
++    canvas_free(&clipped); canvas_free(&bad_decorative);
++    canvas_free(&empty);
+ }
+
+ fn operation_and_resource_limits_contract(state: *TestState) void {
+@@ -386,8 +386,8 @@ fn operation_and_resource_limits_contract(state: *TestState) void {
+         byte_canvas.display.resources.resources.len == 0,
+         "resource byte ceiling exposes the underlying failure without taking ownership");
+
+-    _ = canvas_free(&byte_canvas); _ = canvas_free(&owner_canvas);
+-    _ = canvas_free(&canvas);
++    canvas_free(&byte_canvas); canvas_free(&owner_canvas);
++    canvas_free(&canvas);
+ }
+
+ fn transactional_destination_contract(state: *TestState) void {
+@@ -399,10 +399,10 @@ fn transactional_destination_contract(state: *TestState) void {
+         RenderResourceKind.image, pixels, image_resource_format_tag());
+     resource.width = 1; resource.height = 1;
+     resource.color_space = RenderColorSpace.srgb;
+-    _ = canvas_add_resource(&canvas, resource);
++    canvas_add_resource(&canvas, resource);
+     let image: DisplayOp = canvas_resource_op(canvas, DisplayOpKind.draw_image, 1);
+     image.bounds = rect(0, 0, 64, 64);
+-    _ = canvas_push(&canvas, image); _ = canvas_seal(&canvas);
++    canvas_push(&canvas, image); canvas_seal(&canvas);
+
+     let collision: DisplayList = display_list_make();
+     let existing: RenderResourceSpec = render_resource_spec(
+@@ -410,7 +410,7 @@ fn transactional_destination_contract(state: *TestState) void {
+         pixels, image_resource_format_tag());
+     existing.width = 1; existing.height = 1;
+     existing.color_space = RenderColorSpace.srgb;
+-    _ = display_list_add_resource(&collision, existing);
++    display_list_add_resource(&collision, existing);
+     let old_hash: i64 = collision.content_hash;
+     let old_revision: i64 = collision.revision;
+     expect(state, canvas_contribute_display(&canvas, &collision) ==
+@@ -434,20 +434,20 @@ fn transactional_destination_contract(state: *TestState) void {
+     let tight: Canvas = canvas_make(canvas_spec(node_key(702),
+         rect(0, 0, 64, 64), CanvasSemanticsPolicy.named_group, "Tight"),
+         tight_limits);
+-    _ = canvas_seal(&tight);
++    canvas_seal(&tight);
+     let crowded: DisplayList = display_list_make();
+     let background: DisplayOp = display_op(DisplayOpKind.fill_rect, node_key(99));
+     background.bounds = rect(0, 0, 64, 64);
+-    _ = display_list_push(&crowded, background);
++    display_list_push(&crowded, background);
+     let crowded_hash: i64 = crowded.content_hash;
+     expect(state, canvas_contribute_display(&tight, &crowded) ==
+         CanvasError.destination_limit && crowded.ops.len == 1 &&
+         crowded.content_hash == crowded_hash,
+         "destination operation ceiling fails before envelope mutation");
+
+-    display_list_free(&crowded); _ = canvas_free(&tight);
+-    display_list_free(&untouched); _ = canvas_free(&unsealed);
+-    display_list_free(&collision); _ = canvas_free(&canvas);
++    display_list_free(&crowded); canvas_free(&tight);
++    display_list_free(&untouched); canvas_free(&unsealed);
++    display_list_free(&collision); canvas_free(&canvas);
+ }
+
+ fn tree_failure_and_cleanup_contract(state: *TestState) void {
+@@ -457,7 +457,7 @@ fn tree_failure_and_cleanup_contract(state: *TestState) void {
+     spec.hit_parent = node_key(899);
+     spec.hit_testable = 1;
+     let canvas: Canvas = canvas_make(spec, canvas_limits_default());
+-    _ = canvas_seal(&canvas);
++    canvas_seal(&canvas);
+     let semantics: SemanticsTree = semantics_tree_make();
+     let hits: HitTree = hit_tree_make();
+     expect(state, canvas_contribute_semantics(&canvas, &semantics) ==
+@@ -468,7 +468,7 @@ fn tree_failure_and_cleanup_contract(state: *TestState) void {
+     expect(state, canvas_contribute_hit(&canvas, &hits) == CanvasError.hit_failure &&
+         canvas.hit_error == HitTreeError.missing_parent && hits.nodes.len == 0,
+         "hit parent failure is surfaced without partial tree mutation");
+-    hit_tree_free(&hits); semantics_tree_free(&semantics); _ = canvas_free(&canvas);
++    hit_tree_free(&hits); semantics_tree_free(&semantics); canvas_free(&canvas);
+
+     let cleanup_ok: i32 = 1;
+     let i: i32 = 0;
+@@ -496,7 +496,7 @@ fn main() i32 {
+     tree_failure_and_cleanup_contract(&state);
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Canvas contract: pass="); _zag_print(passed);
++    _zag_print("Canvas contract: pass="); _zag_println(passed);
+     _zag_print(" fail="); _zag_println(failed);
+     _zag_str_free(passed); _zag_str_free(failed);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/collection_semantics_contract.zag b/tests/collection_semantics_contract.zag
+index ee3602f..a9fa6ed 100644
+--- a/tests/collection_semantics_contract.zag
++++ b/tests/collection_semantics_contract.zag
+@@ -142,7 +142,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Collection semantics contract: pass="); _zag_print(passed_text);
++    _zag_print("Collection semantics contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/cpu_raster_contract.zag b/tests/cpu_raster_contract.zag
+index 34115af..eef4bac 100644
+--- a/tests/cpu_raster_contract.zag
++++ b/tests/cpu_raster_contract.zag
+@@ -19,15 +19,15 @@ fn pixel(surface: CpuSurface, x: i32, y: i32, channel: i32) i64 {
+ fn path_scene(path: PathData, paint: Paint) DisplayList {
+     let list: DisplayList = display_list_make();
+     let payload: PathEncodeResult = path_encode(path);
+-    _ = display_list_add_resource(&list,
++    display_list_add_resource(&list,
+         render_resource_spec(8, RenderResourceKind.path,
+             payload.bytes.data[0..payload.bytes.len], path_resource_format_tag()));
+     path_encode_free(&payload);
+     let draw: DisplayOp = display_op(DisplayOpKind.draw_path, node_key(8));
+     draw.resource_id = 8;
+     draw.paint = paint;
+-    _ = display_list_push(&list, draw);
+-    _ = display_list_seal(&list);
++    display_list_push(&list, draw);
++    display_list_seal(&list);
+     return list;
+ }
+
+@@ -40,13 +40,13 @@ fn image_scene(pixels: []u8, width: i64, height: i64,
+     spec.width = width;
+     spec.height = height;
+     spec.color_space = color_space;
+-    _ = display_list_add_resource(&list, spec);
++    display_list_add_resource(&list, spec);
+     let draw: DisplayOp = display_op(DisplayOpKind.draw_image, node_key(18));
+     draw.resource_id = 18;
+     draw.bounds = bounds;
+     draw.paint.alpha = opacity;
+-    _ = display_list_push(&list, draw);
+-    _ = display_list_seal(&list);
++    display_list_push(&list, draw);
++    display_list_seal(&list);
+     return list;
+ }
+
+@@ -61,19 +61,19 @@ fn rgba_pixels_2x2() ArrayList[u8] {
+
+ fn square_path(fill_rule: PathFillRule, include_inner: i32) PathData {
+     let path: PathData = path_make(fill_rule);
+-    _ = path_move_to(&path, path_point(0, 0));
+-    _ = path_line_to(&path, path_point(4 * unit_scale(), 0));
+-    _ = path_line_to(&path, path_point(4 * unit_scale(), 4 * unit_scale()));
+-    _ = path_line_to(&path, path_point(0, 4 * unit_scale()));
+-    _ = path_close(&path);
++    path_move_to(&path, path_point(0, 0));
++    path_line_to(&path, path_point(4 * unit_scale(), 0));
++    path_line_to(&path, path_point(4 * unit_scale(), 4 * unit_scale()));
++    path_line_to(&path, path_point(0, 4 * unit_scale()));
++    path_close(&path);
+     if (include_inner != 0) {
+-        _ = path_move_to(&path, path_point(unit_scale(), unit_scale()));
+-        _ = path_line_to(&path, path_point(3 * unit_scale(), unit_scale()));
+-        _ = path_line_to(&path, path_point(3 * unit_scale(), 3 * unit_scale()));
+-        _ = path_line_to(&path, path_point(unit_scale(), 3 * unit_scale()));
+-        _ = path_close(&path);
++        path_move_to(&path, path_point(unit_scale(), unit_scale()));
++        path_line_to(&path, path_point(3 * unit_scale(), unit_scale()));
++        path_line_to(&path, path_point(3 * unit_scale(), 3 * unit_scale()));
++        path_line_to(&path, path_point(unit_scale(), 3 * unit_scale()));
++        path_close(&path);
+     }
+-    _ = path_seal(&path);
++    path_seal(&path);
+     return path;
+ }
+
+@@ -82,8 +82,8 @@ fn fill_scene(bounds: Rect, paint: Paint) DisplayList {
+     let op: DisplayOp = display_op(DisplayOpKind.fill_rect, node_key(1));
+     op.bounds = bounds;
+     op.paint = paint;
+-    _ = display_list_push(&list, op);
+-    _ = display_list_seal(&list);
++    display_list_push(&list, op);
++    display_list_seal(&list);
+     return list;
+ }
+
+@@ -104,8 +104,8 @@ fn rounded_fill_contract(state: *TestState) void {
+     rounded.bounds = rect(0, 0, 6 * unit_scale(), 6 * unit_scale());
+     rounded.parameter = 3 * unit_scale();
+     rounded.paint = paint_rgba16(0, 65535, 65535, 65535);
+-    _ = display_list_push(&list, rounded);
+-    _ = display_list_seal(&list);
++    display_list_push(&list, rounded);
++    display_list_seal(&list);
+     let result: CpuRasterResult = cpu_rasterize(list, 6, 6);
+     expect(state, result.error == CpuRasterError.none && result.rendered_ops == 1,
+         "analytic rounded rectangles rasterize as an explicit CPU operation");
+@@ -128,12 +128,12 @@ fn coverage_and_blend_contract(state: *TestState) void {
+     let blue: DisplayOp = display_op(DisplayOpKind.fill_rect, node_key(1));
+     blue.bounds = rect(0, 0, unit_scale(), unit_scale());
+     blue.paint = paint_rgba16(0, 0, 65535, 65535);
+-    _ = display_list_push(&blend, blue);
++    display_list_push(&blend, blue);
+     let red: DisplayOp = display_op(DisplayOpKind.fill_rect, node_key(2));
+     red.bounds = blue.bounds;
+     red.paint = paint_rgba16(65535, 0, 0, 32768);
+-    _ = display_list_push(&blend, red);
+-    _ = display_list_seal(&blend);
++    display_list_push(&blend, red);
++    display_list_seal(&blend);
+     let blended: CpuRasterResult = cpu_rasterize(blend, 1, 1);
+     expect(state, pixel(blended.surface, 0, 0, 0) == 128 && pixel(blended.surface, 0, 0, 2) == 127 && pixel(blended.surface, 0, 0, 3) == 255, "source-over alpha is deterministic and rounded symmetrically");
+     cpu_raster_free(&blended);
+@@ -142,19 +142,19 @@ fn coverage_and_blend_contract(state: *TestState) void {
+
+ fn clip_and_transform_contract(state: *TestState) void {
+     let list: DisplayList = display_list_make();
+-    _ = display_list_push(&list, display_op(DisplayOpKind.save, node_key(1)));
++    display_list_push(&list, display_op(DisplayOpKind.save, node_key(1)));
+     let clip: DisplayOp = display_op(DisplayOpKind.clip_rect, node_key(1));
+     clip.bounds = rect(unit_scale(), 0, 2 * unit_scale(), 2 * unit_scale());
+-    _ = display_list_push(&list, clip);
++    display_list_push(&list, clip);
+     let transform: DisplayOp = display_op(DisplayOpKind.concat_transform, node_key(1));
+     transform.transform.translate_x = unit_scale();
+-    _ = display_list_push(&list, transform);
++    display_list_push(&list, transform);
+     let fill: DisplayOp = display_op(DisplayOpKind.fill_rect, node_key(1));
+     fill.bounds = rect(0, 0, 3 * unit_scale(), 2 * unit_scale());
+     fill.paint = paint_rgba16(0, 65535, 0, 65535);
+-    _ = display_list_push(&list, fill);
+-    _ = display_list_push(&list, display_op(DisplayOpKind.restore, node_key(1)));
+-    _ = display_list_seal(&list);
++    display_list_push(&list, fill);
++    display_list_push(&list, display_op(DisplayOpKind.restore, node_key(1)));
++    display_list_seal(&list);
+     let result: CpuRasterResult = cpu_rasterize(list, 4, 2);
+     expect(state, pixel(result.surface, 0, 0, 3) == 0 && pixel(result.surface, 1, 0, 1) == 255 && pixel(result.surface, 2, 1, 1) == 255 && pixel(result.surface, 3, 0, 3) == 0, "clip and translation compose in fixed-point logical space");
+     expect(state, result.rendered_ops == 5 && result.pixels_touched == 4, "state operations and clipped work are counted exactly");
+@@ -179,8 +179,8 @@ fn stroke_rect_contract(state: *TestState) void {
+         4 * unit_scale(), 4 * unit_scale());
+     stroke.paint = paint_rgba16(65535, 0, 65535, 65535);
+     stroke.paint.stroke_width = unit_scale();
+-    _ = display_list_push(&list, stroke);
+-    _ = display_list_seal(&list);
++    display_list_push(&list, stroke);
++    display_list_seal(&list);
+     let result: CpuRasterResult = cpu_rasterize(list, 6, 6);
+     expect(state, result.error == CpuRasterError.none && result.rendered_ops == 1 &&
+         result.pixels_touched == 32,
+@@ -259,11 +259,11 @@ fn image_contract(state: *TestState) void {
+
+ fn path_fill_contract(state: *TestState) void {
+     let triangle: PathData = path_make(PathFillRule.non_zero);
+-    _ = path_move_to(&triangle, path_point(0, 0));
+-    _ = path_line_to(&triangle, path_point(2 * unit_scale(), 0));
+-    _ = path_line_to(&triangle, path_point(0, 2 * unit_scale()));
+-    _ = path_close(&triangle);
+-    _ = path_seal(&triangle);
++    path_move_to(&triangle, path_point(0, 0));
++    path_line_to(&triangle, path_point(2 * unit_scale(), 0));
++    path_line_to(&triangle, path_point(0, 2 * unit_scale()));
++    path_close(&triangle);
++    path_seal(&triangle);
+     let triangle_list: DisplayList = path_scene(triangle,
+         paint_rgba16(65535, 0, 0, 65535));
+     let triangle_result: CpuRasterResult = cpu_rasterize(triangle_list, 3, 3);
+@@ -301,13 +301,13 @@ fn path_fill_contract(state: *TestState) void {
+     path_free(&even_odd);
+
+     let curves: PathData = path_make(PathFillRule.non_zero);
+-    _ = path_move_to(&curves, path_point(0, 3 * unit_scale()));
+-    _ = path_quad_to(&curves, path_point(2 * unit_scale(), 0),
++    path_move_to(&curves, path_point(0, 3 * unit_scale()));
++    path_quad_to(&curves, path_point(2 * unit_scale(), 0),
+         path_point(4 * unit_scale(), 3 * unit_scale()));
+-    _ = path_cubic_to(&curves, path_point(3 * unit_scale(), 4 * unit_scale()),
++    path_cubic_to(&curves, path_point(3 * unit_scale(), 4 * unit_scale()),
+         path_point(unit_scale(), 4 * unit_scale()), path_point(0, 3 * unit_scale()));
+-    _ = path_close(&curves);
+-    _ = path_seal(&curves);
++    path_close(&curves);
++    path_seal(&curves);
+     let curves_list: DisplayList = path_scene(curves,
+         paint_rgba16(40000, 30000, 20000, 65535));
+     let first: CpuRasterResult = cpu_rasterize(curves_list, 5, 5);
+@@ -323,18 +323,18 @@ fn path_fill_contract(state: *TestState) void {
+
+ fn path_work_limit_contract(state: *TestState) void {
+     let path: PathData = path_make(PathFillRule.non_zero);
+-    _ = path_move_to(&path, path_point(0, 0));
++    path_move_to(&path, path_point(0, 0));
+     let i: i32 = 0;
+     while (i < 100) {
+         let y: i64 = 0;
+         if (i % 2 != 0) { y = 100 * unit_scale(); }
+-        _ = path_line_to(&path, path_point((i as i64) * unit_scale(), y));
++        path_line_to(&path, path_point((i as i64) * unit_scale(), y));
+         i = i + 1;
+     }
+-    _ = path_line_to(&path, path_point(100 * unit_scale(), 100 * unit_scale()));
+-    _ = path_line_to(&path, path_point(0, 100 * unit_scale()));
+-    _ = path_close(&path);
+-    _ = path_seal(&path);
++    path_line_to(&path, path_point(100 * unit_scale(), 100 * unit_scale()));
++    path_line_to(&path, path_point(0, 100 * unit_scale()));
++    path_close(&path);
++    path_seal(&path);
+     let list: DisplayList = path_scene(path, paint_rgba16(65535, 65535, 65535, 65535));
+     let result: CpuRasterResult = cpu_rasterize(list, 100, 100);
+     expect(state, result.error == CpuRasterError.work_limit && result.error_op == 0 &&
+@@ -351,14 +351,14 @@ fn path_scanline_work_contract(state: *TestState) void {
+     while (row < 100) {
+         let top: i64 = (row as i64) * unit_scale();
+         let bottom: i64 = ((row + 1) as i64) * unit_scale();
+-        _ = path_move_to(&path, path_point(0, top));
+-        _ = path_line_to(&path, path_point(100 * unit_scale(), top));
+-        _ = path_line_to(&path, path_point(100 * unit_scale(), bottom));
+-        _ = path_line_to(&path, path_point(0, bottom));
+-        _ = path_close(&path);
++        path_move_to(&path, path_point(0, top));
++        path_line_to(&path, path_point(100 * unit_scale(), top));
++        path_line_to(&path, path_point(100 * unit_scale(), bottom));
++        path_line_to(&path, path_point(0, bottom));
++        path_close(&path);
+         row = row + 1;
+     }
+-    _ = path_seal(&path);
++    path_seal(&path);
+     let list: DisplayList = path_scene(path,
+         paint_rgba16(65535, 65535, 65535, 65535));
+     let result: CpuRasterResult = cpu_rasterize(list, 100, 100);
+@@ -372,23 +372,23 @@ fn path_clip_transform_contract(state: *TestState) void {
+     let path: PathData = square_path(PathFillRule.non_zero, 0);
+     let payload: PathEncodeResult = path_encode(path);
+     let list: DisplayList = display_list_make();
+-    _ = display_list_add_resource(&list,
++    display_list_add_resource(&list,
+         render_resource_spec(12, RenderResourceKind.path,
+             payload.bytes.data[0..payload.bytes.len], path_resource_format_tag()));
+     path_encode_free(&payload);
+-    _ = display_list_push(&list, display_op(DisplayOpKind.save, node_key(12)));
++    display_list_push(&list, display_op(DisplayOpKind.save, node_key(12)));
+     let clip: DisplayOp = display_op(DisplayOpKind.clip_rect, node_key(12));
+     clip.bounds = rect(2 * unit_scale(), 0, unit_scale(), 3 * unit_scale());
+-    _ = display_list_push(&list, clip);
++    display_list_push(&list, clip);
+     let transform: DisplayOp = display_op(DisplayOpKind.concat_transform, node_key(12));
+     transform.transform.translate_x = unit_scale();
+-    _ = display_list_push(&list, transform);
++    display_list_push(&list, transform);
+     let draw: DisplayOp = display_op(DisplayOpKind.draw_path, node_key(12));
+     draw.resource_id = 12;
+     draw.paint = paint_rgba16(65535, 65535, 0, 65535);
+-    _ = display_list_push(&list, draw);
+-    _ = display_list_push(&list, display_op(DisplayOpKind.restore, node_key(12)));
+-    _ = display_list_seal(&list);
++    display_list_push(&list, draw);
++    display_list_push(&list, display_op(DisplayOpKind.restore, node_key(12)));
++    display_list_seal(&list);
+     let result: CpuRasterResult = cpu_rasterize(list, 5, 3);
+     expect(state, result.error == CpuRasterError.none && result.rendered_ops == 5 &&
+         result.pixels_touched == 3,
+@@ -413,9 +413,9 @@ fn failure_contract(state: *TestState) void {
+     let layer: DisplayOp = display_op(DisplayOpKind.begin_layer, node_key(1));
+     layer.bounds = rect(0, 0, unit_scale(), unit_scale());
+     layer.parameter = 65535;
+-    _ = display_list_push(&unsupported, layer);
+-    _ = display_list_push(&unsupported, display_op(DisplayOpKind.end_layer, node_key(1)));
+-    _ = display_list_seal(&unsupported);
++    display_list_push(&unsupported, layer);
++    display_list_push(&unsupported, display_op(DisplayOpKind.end_layer, node_key(1)));
++    display_list_seal(&unsupported);
+     let unsupported_result: CpuRasterResult = cpu_rasterize(unsupported, 2, 2);
+     expect(state, unsupported_result.error == CpuRasterError.unsupported_operation &&
+         unsupported_result.error_op == 0,
+@@ -452,7 +452,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("CPU raster contract: pass="); _zag_print(passed_text);
++    _zag_print("CPU raster contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/display_list_codec_contract.zag b/tests/display_list_codec_contract.zag
+index fdd5b04..9c9a847 100644
+--- a/tests/display_list_codec_contract.zag
++++ b/tests/display_list_codec_contract.zag
+@@ -14,11 +14,11 @@ fn expect(state: *TestState, condition: i32, name: []u8) void {
+
+ fn codec_path_payload(delta: i64) PathEncodeResult {
+     let path: PathData = path_make(PathFillRule.even_odd);
+-    _ = path_move_to(&path, path_point(0 - unit_scale(), 0));
+-    _ = path_line_to(&path, path_point(4 * unit_scale() + delta, 0));
+-    _ = path_line_to(&path, path_point(0, 4 * unit_scale()));
+-    _ = path_close(&path);
+-    _ = path_seal(&path);
++    path_move_to(&path, path_point(0 - unit_scale(), 0));
++    path_line_to(&path, path_point(4 * unit_scale() + delta, 0));
++    path_line_to(&path, path_point(0, 4 * unit_scale()));
++    path_close(&path);
++    path_seal(&path);
+     let encoded: PathEncodeResult = path_encode(path);
+     path_free(&path);
+     return encoded;
+@@ -28,7 +28,7 @@ fn codec_scene() DisplayList {
+     let list: DisplayList = display_list_make();
+     let owner: NodeKey = node_key_scoped(42, 3);
+     let initial_payload: PathEncodeResult = codec_path_payload(0);
+-    _ = display_list_add_resource(&list,
++    display_list_add_resource(&list,
+         render_resource_spec(50, RenderResourceKind.path,
+             initial_payload.bytes.data[0..initial_payload.bytes.len], path_resource_format_tag()));
+     path_encode_free(&initial_payload);
+@@ -38,21 +38,21 @@ fn codec_scene() DisplayList {
+         replacement_payload.bytes.data[0..replacement_payload.bytes.len], path_resource_format_tag()
+     );
+     replacement.revision = 1;
+-    _ = display_list_replace_resource(&list, replacement);
++    display_list_replace_resource(&list, replacement);
+     path_encode_free(&replacement_payload);
+-    _ = display_list_push(&list, display_op(DisplayOpKind.save, owner));
++    display_list_push(&list, display_op(DisplayOpKind.save, owner));
+     let clip: DisplayOp = display_op(DisplayOpKind.clip_rect, owner);
+     clip.bounds = rect(0 - unit_scale(), 2 * unit_scale(), 80 * unit_scale(), 40 * unit_scale());
+-    _ = display_list_push(&list, clip);
++    display_list_push(&list, clip);
+     let fill: DisplayOp = display_op(DisplayOpKind.fill_rect, owner);
+     fill.bounds = rect(3 * unit_scale(), 4 * unit_scale(), 20 * unit_scale(), 10 * unit_scale());
+     fill.paint = paint_rgba16(1234, 2345, 3456, 4567);
+-    _ = display_list_push(&list, fill);
++    display_list_push(&list, fill);
+     let path: DisplayOp = display_op(DisplayOpKind.draw_path, owner);
+     path.resource_id = 50;
+-    _ = display_list_push(&list, path);
+-    _ = display_list_push(&list, display_op(DisplayOpKind.restore, owner));
+-    _ = display_list_seal(&list);
++    display_list_push(&list, path);
++    display_list_push(&list, display_op(DisplayOpKind.restore, owner));
++    display_list_seal(&list);
+     return list;
+ }
+
+@@ -108,7 +108,7 @@ fn malformed_contract(state: *TestState) void {
+     encoded.bytes.data[0] = saved;
+
+     let saved_version: u8 = encoded.bytes.data[4];
+-    encoded.bytes.data[4] = 4;
++    encoded.bytes.data[4] = 5;
+     let bad_version: DisplayDecodeResult = display_list_decode(encoded.bytes);
+     expect(state, bad_version.error == DisplayCodecError.unsupported_version && bad_version.error_offset == 4, "unsupported versions fail visibly");
+     display_decode_free(&bad_version);
+@@ -271,7 +271,7 @@ fn main() i32 {
+     resource_payload_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Display-list codec contract: pass="); _zag_print(passed_text);
++    _zag_print("Display-list codec contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/display_list_contract.zag b/tests/display_list_contract.zag
+index a56bd40..5b48db4 100644
+--- a/tests/display_list_contract.zag
++++ b/tests/display_list_contract.zag
+@@ -14,11 +14,11 @@ fn expect(state: *TestState, condition: i32, name: []u8) void {
+
+ fn scene_path_payload(delta: i64) PathEncodeResult {
+     let path: PathData = path_make(PathFillRule.non_zero);
+-    _ = path_move_to(&path, path_point(0, 0));
+-    _ = path_line_to(&path, path_point(10 * unit_scale() + delta, 0));
+-    _ = path_line_to(&path, path_point(5 * unit_scale(), 8 * unit_scale()));
+-    _ = path_close(&path);
+-    _ = path_seal(&path);
++    path_move_to(&path, path_point(0, 0));
++    path_line_to(&path, path_point(10 * unit_scale() + delta, 0));
++    path_line_to(&path, path_point(5 * unit_scale(), 8 * unit_scale()));
++    path_close(&path);
++    path_seal(&path);
+     let encoded: PathEncodeResult = path_encode(path);
+     path_free(&path);
+     return encoded;
+@@ -28,7 +28,7 @@ fn build_scene(color: i64) DisplayList {
+     let list: DisplayList = display_list_make();
+     let owner: NodeKey = node_key(7);
+     let path_payload: PathEncodeResult = scene_path_payload(0);
+-    _ = display_list_add_resource(&list,
++    display_list_add_resource(&list,
+         render_resource_spec(101, RenderResourceKind.path,
+             path_payload.bytes.data[0..path_payload.bytes.len], path_resource_format_tag()));
+     path_encode_free(&path_payload);
+@@ -37,56 +37,56 @@ fn build_scene(color: i64) DisplayList {
+     );
+     image_resource.width = 1; image_resource.height = 1;
+     image_resource.color_space = RenderColorSpace.srgb;
+-    _ = display_list_add_resource(&list, image_resource);
+-    _ = display_list_add_resource(&list,
++    display_list_add_resource(&list, image_resource);
++    display_list_add_resource(&list,
+         render_resource_spec(303, RenderResourceKind.glyph_run, "GLYPHS", 3));
+-    _ = display_list_add_resource(&list,
++    display_list_add_resource(&list,
+         render_resource_spec(404, RenderResourceKind.effect, "EFFECT", 4));
+-    _ = display_list_push(&list, display_op(DisplayOpKind.save, owner));
++    display_list_push(&list, display_op(DisplayOpKind.save, owner));
+
+     let clip: DisplayOp = display_op(DisplayOpKind.clip_rect, owner);
+     clip.bounds = rect(0, 0, 200 * unit_scale(), 100 * unit_scale());
+-    _ = display_list_push(&list, clip);
++    display_list_push(&list, clip);
+
+     let transform: DisplayOp = display_op(DisplayOpKind.concat_transform, owner);
+     transform.transform.translate_x = 4 * unit_scale();
+     transform.transform.translate_y = 8 * unit_scale();
+-    _ = display_list_push(&list, transform);
++    display_list_push(&list, transform);
+
+     let fill: DisplayOp = display_op(DisplayOpKind.fill_rect, owner);
+     fill.bounds = rect(0 - unit_scale(), 0, 80 * unit_scale(), 40 * unit_scale());
+     fill.paint = paint_rgba16(color, 20000, 30000, 65535);
+-    _ = display_list_push(&list, fill);
++    display_list_push(&list, fill);
+     let rounded: DisplayOp = display_op(DisplayOpKind.fill_rounded_rect, owner);
+     rounded.bounds = rect(unit_scale(), unit_scale(), 8 * unit_scale(), 8 * unit_scale());
+     rounded.parameter = 2 * unit_scale();
+-    _ = display_list_push(&list, rounded);
++    display_list_push(&list, rounded);
+
+     let path: DisplayOp = display_op(DisplayOpKind.draw_path, owner);
+     path.resource_id = 101;
+     path.paint = paint_rgba16(65535, 65535, 65535, 50000);
+-    _ = display_list_push(&list, path);
++    display_list_push(&list, path);
+
+     let image: DisplayOp = display_op(DisplayOpKind.draw_image, owner);
+     image.resource_id = 202;
+     image.bounds = rect(10, 20, 32 * unit_scale(), 24 * unit_scale());
+-    _ = display_list_push(&list, image);
++    display_list_push(&list, image);
+
+     let glyphs: DisplayOp = display_op(DisplayOpKind.draw_glyph_run, owner);
+     glyphs.resource_id = 303;
+-    _ = display_list_push(&list, glyphs);
++    display_list_push(&list, glyphs);
+
+     let layer: DisplayOp = display_op(DisplayOpKind.begin_layer, owner);
+     layer.bounds = rect(0, 0, 100 * unit_scale(), 50 * unit_scale());
+     layer.parameter = 50000;
+-    _ = display_list_push(&list, layer);
++    display_list_push(&list, layer);
+
+     let effect: DisplayOp = display_op(DisplayOpKind.apply_effect, owner);
+     effect.resource_id = 404;
+     effect.parameter = 12 * unit_scale();
+-    _ = display_list_push(&list, effect);
+-    _ = display_list_push(&list, display_op(DisplayOpKind.end_layer, owner));
+-    _ = display_list_push(&list, display_op(DisplayOpKind.restore, owner));
++    display_list_push(&list, effect);
++    display_list_push(&list, display_op(DisplayOpKind.end_layer, owner));
++    display_list_push(&list, display_op(DisplayOpKind.restore, owner));
+     return list;
+ }
+
+@@ -163,38 +163,38 @@ fn rejection_contract(state: *TestState) void {
+     expect(state, display_list_push(&list, tinted_image) == DisplayError.invalid_parameter,
+         "draw-image paint keeps RGB and stroke fields canonical while alpha owns opacity");
+
+-    _ = display_list_push(&list, display_op(DisplayOpKind.save, node_key(1)));
++    display_list_push(&list, display_op(DisplayOpKind.save, node_key(1)));
+     expect(state, display_list_seal(&list) == DisplayError.unbalanced_stack && list.sealed == 0, "unbalanced save state cannot seal");
+-    _ = display_list_push(&list, display_op(DisplayOpKind.restore, node_key(1)));
++    display_list_push(&list, display_op(DisplayOpKind.restore, node_key(1)));
+     expect(state, display_list_seal(&list) == DisplayError.none && list.sealed == 1, "a corrected stack seals without rebuilding the list");
+     display_list_free(&list);
+
+     let missing: DisplayList = display_list_make();
+     let missing_path: DisplayOp = display_op(DisplayOpKind.draw_path, node_key(2));
+     missing_path.resource_id = 99;
+-    _ = display_list_push(&missing, missing_path);
++    display_list_push(&missing, missing_path);
+     expect(state, display_list_seal(&missing) == DisplayError.invalid_resource &&
+         missing.error_index == 0 && missing.sealed == 0,
+         "sealing fails at the exact missing resource reference");
+     display_list_free(&missing);
+
+     let mismatched: DisplayList = display_list_make();
+-    _ = display_list_add_resource(&mismatched,
++    display_list_add_resource(&mismatched,
+         render_resource_spec(5, RenderResourceKind.effect, "FX", 1));
+     let wrong_path: DisplayOp = display_op(DisplayOpKind.draw_path, node_key(3));
+     wrong_path.resource_id = 5;
+-    _ = display_list_push(&mismatched, wrong_path);
++    display_list_push(&mismatched, wrong_path);
+     expect(state, display_list_seal(&mismatched) == DisplayError.invalid_resource &&
+         mismatched.error_index == 0,
+         "resource kind mismatches cannot masquerade as drawable payloads");
+     display_list_free(&mismatched);
+
+     let malformed: DisplayList = display_list_make();
+-    _ = display_list_add_resource(&malformed,
++    display_list_add_resource(&malformed,
+         render_resource_spec(6, RenderResourceKind.path, "NOT-A-PATH", path_resource_format_tag()));
+     let malformed_path: DisplayOp = display_op(DisplayOpKind.draw_path, node_key(4));
+     malformed_path.resource_id = 6;
+-    _ = display_list_push(&malformed, malformed_path);
++    display_list_push(&malformed, malformed_path);
+     expect(state, display_list_seal(&malformed) == DisplayError.invalid_resource &&
+         malformed.error_index == 0 - 1,
+         "canonical path validation rejects opaque owned bytes before operation validation");
+@@ -207,7 +207,7 @@ fn rejection_contract(state: *TestState) void {
+     malformed_image_spec.width = 1;
+     malformed_image_spec.height = 1;
+     malformed_image_spec.color_space = RenderColorSpace.srgb;
+-    _ = display_list_add_resource(&malformed_image, malformed_image_spec);
++    display_list_add_resource(&malformed_image, malformed_image_spec);
+     expect(state, display_list_seal(&malformed_image) == DisplayError.invalid_resource &&
+         malformed_image.error_index == 0 - 1,
+         "decoded image byte counts are validated before operation references");
+@@ -235,7 +235,7 @@ fn main() i32 {
+     deterministic_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Display-list contract: pass="); _zag_print(passed_text);
++    _zag_print("Display-list contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/flex_adaptive_contract.zag b/tests/flex_adaptive_contract.zag
+index 74730c8..91251b0 100644
+--- a/tests/flex_adaptive_contract.zag
++++ b/tests/flex_adaptive_contract.zag
+@@ -312,7 +312,7 @@ fn main() i32 {
+     malformed_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Flex adaptive contract: pass="); _zag_print(passed_text);
++    _zag_print("Flex adaptive contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/flex_contract.zag b/tests/flex_contract.zag
+index 1b99bc7..c285881 100644
+--- a/tests/flex_contract.zag
++++ b/tests/flex_contract.zag
+@@ -169,7 +169,7 @@ fn main() i32 {
+     property_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Flex contract: pass="); _zag_print(passed_text);
++    _zag_print("Flex contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/grid_contract.zag b/tests/grid_contract.zag
+index 34cd9a7..4c1c1a6 100644
+--- a/tests/grid_contract.zag
++++ b/tests/grid_contract.zag
+@@ -200,7 +200,7 @@ fn main() i32 {
+     overflow_and_property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Grid contract: pass="); _zag_print(passed_text);
++    _zag_print("Grid contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/image_contract.zag b/tests/image_contract.zag
+index 51bbd84..6222915 100644
+--- a/tests/image_contract.zag
++++ b/tests/image_contract.zag
+@@ -83,7 +83,7 @@ fn main() i32 {
+     bounds_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Image contract: pass="); _zag_print(passed_text);
++    _zag_print("Image contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/input_contract.zag b/tests/input_contract.zag
+index c31a7a1..91d7379 100644
+--- a/tests/input_contract.zag
++++ b/tests/input_contract.zag
+@@ -16,17 +16,17 @@ fn basic_tree() HitTree {
+     let tree: HitTree = hit_tree_make();
+     let root: HitNode = hit_node(node_key(1), hit_root_key(), rect(0, 0, 200, 200));
+     root.z_order = 0;
+-    _ = hit_tree_add(&tree, root);
++    hit_tree_add(&tree, root);
+     let bottom: HitNode = hit_node(node_key(2), node_key(1), rect(0, 0, 100, 100));
+     bottom.z_order = 1;
+     bottom.focusable = 1;
+-    _ = hit_tree_add(&tree, bottom);
++    hit_tree_add(&tree, bottom);
+     let top: HitNode = hit_node(node_key(3), node_key(1), rect(0, 0, 100, 100));
+     top.z_order = 2;
+     top.focusable = 1;
+     top.has_clip = 1;
+     top.clip = rect(10, 10, 50, 50);
+-    _ = hit_tree_add(&tree, top);
++    hit_tree_add(&tree, top);
+     return tree;
+ }
+
+@@ -44,7 +44,7 @@ fn hit_contract(state: *TestState) void {
+         .skew_y = unit_scale(), .scale_y = 0,
+         .translate_x = 128, .translate_y = 0,
+     };
+-    _ = hit_tree_add(&tree, rotated);
++    hit_tree_add(&tree, rotated);
+     let transformed: HitResult = hit_test(tree, 96, 32);
+     expect(state, transformed.id.value == 4 && transformed.local_x == 32 && transformed.local_y == 32, "affine inverse returns exact local coordinates for rotated content");
+     hit_tree_free(&tree);
+@@ -53,7 +53,7 @@ fn hit_contract(state: *TestState) void {
+ fn validation_contract(state: *TestState) void {
+     let tree: HitTree = hit_tree_make();
+     let root: HitNode = hit_node(node_key(10), hit_root_key(), rect(0, 0, 10, 10));
+-    _ = hit_tree_add(&tree, root);
++    hit_tree_add(&tree, root);
+     expect(state, hit_tree_add(&tree, root) == HitTreeError.duplicate_id && tree.nodes.len == 1, "duplicate hit IDs fail before mutation");
+     let orphan: HitNode = hit_node(node_key(11), node_key(99), rect(0, 0, 10, 10));
+     expect(state, hit_tree_add(&tree, orphan) == HitTreeError.missing_parent, "missing hit parent fails visibly");
+@@ -92,13 +92,13 @@ fn routing_contract(state: *TestState) void {
+ fn stale_capture_contract(state: *TestState) void {
+     let tree: HitTree = basic_tree();
+     let router: InputRouter = input_router_make();
+-    _ = input_route_pointer(&router, tree, pointer_event(9, PointerPhase.down, 20, 20));
+-    _ = input_request_capture(&router, tree, 9, node_key(3));
++    input_route_pointer(&router, tree, pointer_event(9, PointerPhase.down, 20, 20));
++    input_request_capture(&router, tree, 9, node_key(3));
+     tree.nodes.data[2].enabled = 0;
+     let result: RouteResult = input_route_pointer(&router, tree, pointer_event(9, PointerPhase.move, 20, 20));
+     expect(state, result.captured == 0 && result.hit.id.value == 2 && input_capture_index(router, 9) < 0, "disabled capture target releases and reroutes from current truth");
+-    _ = input_route_pointer(&router, tree, pointer_event(10, PointerPhase.down, 20, 20));
+-    _ = input_request_capture(&router, tree, 10, node_key(2));
++    input_route_pointer(&router, tree, pointer_event(10, PointerPhase.down, 20, 20));
++    input_request_capture(&router, tree, 10, node_key(2));
+     let cancelled: RouteResult = input_route_pointer(&router, tree, pointer_event(10, PointerPhase.cancel, 500, 500));
+     let after_cancel: RouteResult = input_route_pointer(&router, tree, pointer_event(10, PointerPhase.move, 500, 500));
+     expect(state, cancelled.captured == 1 && cancelled.hit.id.value == 2 &&
+@@ -116,7 +116,7 @@ fn main() i32 {
+     stale_capture_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Input contract: pass="); _zag_print(passed_text);
++    _zag_print("Input contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/measure_contract.zag b/tests/measure_contract.zag
+index 621c41a..e37b457 100644
+--- a/tests/measure_contract.zag
++++ b/tests/measure_contract.zag
+@@ -146,8 +146,8 @@ fn invalidation_contract(state: *TestState) void {
+     let width: State[i64] = state_make[i64](700, 20);
+     let measure_context: ViewContext = view_context_make(node_key_scoped(10, 2));
+     let layout_context: ViewContext = view_context_make(node_key_scoped(11, 4));
+-    _ = state_read[i64](&width, &measure_context);
+-    _ = state_read[i64](&width, &layout_context);
++    state_read[i64](&width, &measure_context);
++    state_read[i64](&width, &layout_context);
+     let trace: LayoutTrace = layout_trace_make();
+     layout_trace_record(
+         &trace, measure_context, node_key(100), LayoutPhase.measure, LayoutReason.intrinsic_content
+@@ -412,7 +412,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Measurement contract: pass="); _zag_print(passed_text);
++    _zag_print("Measurement contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/motion_contract.zag b/tests/motion_contract.zag
+index a2eb713..459ade1 100644
+--- a/tests/motion_contract.zag
++++ b/tests/motion_contract.zag
+@@ -42,15 +42,15 @@ fn idle_and_refresh_contract(state: *TestState) void {
+ fn spring_determinism_contract(state: *TestState) void {
+     let split: MotionScheduler = motion_scheduler_make(120);
+     let grouped: MotionScheduler = motion_scheduler_make(120);
+-    _ = motion_set_clock(&split, 0);
+-    _ = motion_set_clock(&grouped, 0);
++    motion_set_clock(&split, 0);
++    motion_set_clock(&grouped, 0);
+     let spec: SpringSpec = spring_spec(220, 28);
+-    _ = motion_start_spring(&split, 1, 0, 10 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+-    _ = motion_start_spring(&grouped, 1, 0, 10 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+-    _ = motion_tick(&split, 8333);
+-    _ = motion_tick(&split, 16666);
+-    _ = motion_tick(&split, 25000);
+-    _ = motion_tick(&grouped, 25000);
++    motion_start_spring(&split, 1, 0, 10 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_start_spring(&grouped, 1, 0, 10 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_tick(&split, 8333);
++    motion_tick(&split, 16666);
++    motion_tick(&split, 25000);
++    motion_tick(&grouped, 25000);
+     let a: MotionSample = motion_sample(split, 1);
+     let b: MotionSample = motion_sample(grouped, 1);
+     expect(state, a.value == b.value && a.velocity == b.velocity && a.status == b.status,
+@@ -62,21 +62,21 @@ fn spring_determinism_contract(state: *TestState) void {
+
+     let replay_a: MotionScheduler = motion_scheduler_make(120);
+     let replay_b: MotionScheduler = motion_scheduler_make(120);
+-    _ = motion_set_clock(&replay_a, 0); _ = motion_set_clock(&replay_b, 0);
+-    _ = motion_start_spring(&replay_a, 8, 0, 5 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+-    _ = motion_start_spring(&replay_b, 8, 0, 5 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+-    _ = motion_tick(&replay_a, 8333); _ = motion_tick(&replay_b, 8333);
+-    _ = motion_tick(&replay_a, 16666); _ = motion_tick(&replay_b, 16666);
++    motion_set_clock(&replay_a, 0); motion_set_clock(&replay_b, 0);
++    motion_start_spring(&replay_a, 8, 0, 5 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_start_spring(&replay_b, 8, 0, 5 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_tick(&replay_a, 8333); motion_tick(&replay_b, 8333);
++    motion_tick(&replay_a, 16666); motion_tick(&replay_b, 16666);
+     expect(state, motion_scheduler_hash(replay_a) == motion_scheduler_hash(replay_b),
+         "identical supplied clocks produce identical full motion evidence");
+
+     let settling: MotionScheduler = motion_scheduler_make(120);
+-    _ = motion_set_clock(&settling, 0);
+-    _ = motion_start_spring(&settling, 9, 0, 5 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+-    _ = motion_tick(&settling, 1000000);
+-    _ = motion_tick(&settling, 2000000);
+-    _ = motion_tick(&settling, 3000000);
+-    _ = motion_tick(&settling, 4000000);
++    motion_set_clock(&settling, 0);
++    motion_start_spring(&settling, 9, 0, 5 * unit_scale(), spec, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_tick(&settling, 1000000);
++    motion_tick(&settling, 2000000);
++    motion_tick(&settling, 3000000);
++    motion_tick(&settling, 4000000);
+     let last: MotionTickResult = motion_tick(&settling, 5000000);
+     let settled: MotionSample = motion_sample(settling, 9);
+     let settled_events: i32 = settling.events.len;
+@@ -92,24 +92,24 @@ fn spring_determinism_contract(state: *TestState) void {
+
+ fn continuity_contract(state: *TestState) void {
+     let scheduler: MotionScheduler = motion_scheduler_make(120);
+-    _ = motion_set_clock(&scheduler, 0);
+-    _ = motion_start_spring(&scheduler, 2, 0, 12 * unit_scale(), spring_spec(240, 30), MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+-    _ = motion_tick(&scheduler, 50000);
++    motion_set_clock(&scheduler, 0);
++    motion_start_spring(&scheduler, 2, 0, 12 * unit_scale(), spring_spec(240, 30), MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_tick(&scheduler, 50000);
+     let before: MotionSample = motion_sample(scheduler, 2);
+-    _ = motion_retarget(&scheduler, 2, 18 * unit_scale(), MotionFrameReason.interrupt, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_retarget(&scheduler, 2, 18 * unit_scale(), MotionFrameReason.interrupt, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+     let interrupted: MotionSample = motion_sample(scheduler, 2);
+     expect(state, interrupted.value == before.value && interrupted.velocity == before.velocity &&
+         interrupted.target == 18 * unit_scale(),
+         "interruption preserves exact position and incoming velocity");
+-    _ = motion_retarget(&scheduler, 2, 0, MotionFrameReason.reverse, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_retarget(&scheduler, 2, 0, MotionFrameReason.reverse, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+     let reversed: MotionSample = motion_sample(scheduler, 2);
+     expect(state, reversed.value == before.value && reversed.velocity == before.velocity && reversed.target == 0,
+         "reversal preserves exact position and incoming velocity");
+-    _ = motion_retarget(&scheduler, 2, 20 * unit_scale(), MotionFrameReason.resize, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_retarget(&scheduler, 2, 20 * unit_scale(), MotionFrameReason.resize, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+     let resized: MotionSample = motion_sample(scheduler, 2);
+     expect(state, resized.value == before.value && resized.velocity == before.velocity && resized.target == 20 * unit_scale(),
+         "resize retargeting preserves continuity while changing destination");
+-    _ = motion_gesture_handoff(&scheduler, 2, 7 * unit_scale(), 90 * unit_scale(), 15 * unit_scale());
++    motion_gesture_handoff(&scheduler, 2, 7 * unit_scale(), 90 * unit_scale(), 15 * unit_scale());
+     let handed: MotionSample = motion_sample(scheduler, 2);
+     expect(state, handed.value == 7 * unit_scale() && handed.velocity == 90 * unit_scale() &&
+         handed.target == 15 * unit_scale() && handed.status == MotionStatus.running,
+@@ -125,14 +125,14 @@ fn continuity_contract(state: *TestState) void {
+ fn keyframe_contract(state: *TestState) void {
+     let frames: ArrayList[MotionKeyframe] = timeline();
+     let scheduler: MotionScheduler = motion_scheduler_make(60);
+-    _ = motion_set_clock(&scheduler, 0);
+-    _ = motion_start_keyframes(&scheduler, 3, frames, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_set_clock(&scheduler, 0);
++    motion_start_keyframes(&scheduler, 3, frames, MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+     frames.data[1].value = 999;
+-    _ = motion_tick(&scheduler, 50000);
++    motion_tick(&scheduler, 50000);
+     let rising: MotionSample = motion_sample(scheduler, 3);
+     expect(state, rising.value == 5 * unit_scale() && rising.velocity == 100 * unit_scale(),
+         "keyframes interpolate exact position and segment velocity from owned data");
+-    _ = motion_tick(&scheduler, 150000);
++    motion_tick(&scheduler, 150000);
+     let falling: MotionSample = motion_sample(scheduler, 3);
+     expect(state, falling.value == 5 * unit_scale() && falling.velocity == -100 * unit_scale(),
+         "keyframe direction changes preserve exact deterministic velocity");
+@@ -151,8 +151,8 @@ fn keyframe_contract(state: *TestState) void {
+
+ fn reduced_motion_contract(state: *TestState) void {
+     let scheduler: MotionScheduler = motion_scheduler_make(60);
+-    _ = motion_set_clock(&scheduler, 0);
+-    _ = motion_start_spring(&scheduler, 4, 0, 20 * unit_scale(), spring_spec(220, 28), MotionPreference.reduced, MotionReducedSubstitution.snap_to_end);
++    motion_set_clock(&scheduler, 0);
++    motion_start_spring(&scheduler, 4, 0, 20 * unit_scale(), spring_spec(220, 28), MotionPreference.reduced, MotionReducedSubstitution.snap_to_end);
+     let snapped: MotionSample = motion_sample(scheduler, 4);
+     expect(state, snapped.value == 20 * unit_scale() && snapped.status == MotionStatus.settled &&
+         scheduler.events.data[0].reason == MotionFrameReason.reduced_motion,
+@@ -161,8 +161,8 @@ fn reduced_motion_contract(state: *TestState) void {
+     let fade: ArrayList[MotionKeyframe] = make[MotionKeyframe](2);
+     push[MotionKeyframe](&fade, MotionKeyframe{ .time_us = 0, .value = 0 });
+     push[MotionKeyframe](&fade, MotionKeyframe{ .time_us = 80000, .value = unit_scale() });
+-    _ = motion_start_keyframes(&scheduler, 5, fade, MotionPreference.reduced, MotionReducedSubstitution.opacity_fade);
+-    _ = motion_tick(&scheduler, 40000);
++    motion_start_keyframes(&scheduler, 5, fade, MotionPreference.reduced, MotionReducedSubstitution.opacity_fade);
++    motion_tick(&scheduler, 40000);
+     let faded: MotionSample = motion_sample(scheduler, 5);
+     expect(state, faded.value == unit_scale() / 2 && faded.status == MotionStatus.running,
+         "reduced motion can use a caller-authored opacity substitution timeline");
+@@ -174,8 +174,8 @@ fn failure_contract(state: *TestState) void {
+     let scheduler: MotionScheduler = motion_scheduler_make(60);
+     expect(state, motion_start_spring(&scheduler, 1, 0, 64, spring_spec(220, 28), MotionPreference.full, MotionReducedSubstitution.snap_to_end) == MotionError.invalid_spec,
+         "tracks cannot start without an authoritative supplied clock");
+-    _ = motion_set_clock(&scheduler, 1000);
+-    _ = motion_start_spring(&scheduler, 1, 0, 64, spring_spec(220, 28), MotionPreference.full, MotionReducedSubstitution.snap_to_end);
++    motion_set_clock(&scheduler, 1000);
++    motion_start_spring(&scheduler, 1, 0, 64, spring_spec(220, 28), MotionPreference.full, MotionReducedSubstitution.snap_to_end);
+     expect(state, motion_start_spring(&scheduler, 1, 0, 64, spring_spec(220, 28), MotionPreference.full, MotionReducedSubstitution.snap_to_end) == MotionError.duplicate_id && scheduler.tracks.len == 1,
+         "duplicate stable motion IDs fail before allocation");
+     let before: MotionSample = motion_sample(scheduler, 1);
+@@ -219,7 +219,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Motion contract: pass="); _zag_print(passed_text);
++    _zag_print("Motion contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/overlay_contract.zag b/tests/overlay_contract.zag
+index 98cd10d..8770966 100644
+--- a/tests/overlay_contract.zag
++++ b/tests/overlay_contract.zag
+@@ -195,7 +195,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Overlay contract: pass="); _zag_print(passed_text);
++    _zag_print("Overlay contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/path_contract.zag b/tests/path_contract.zag
+index f5a6bf3..693e155 100644
+--- a/tests/path_contract.zag
++++ b/tests/path_contract.zag
+@@ -24,18 +24,18 @@ fn bytes_equal(a: ArrayList[u8], b: ArrayList[u8]) i32 {
+
+ fn complete_path(fill_rule: PathFillRule) PathData {
+     let path: PathData = path_make(fill_rule);
+-    _ = path_move_to(&path, path_point(0 - unit_scale(), 2 * unit_scale()));
+-    _ = path_line_to(&path, path_point(3 * unit_scale(), 2 * unit_scale()));
+-    _ = path_quad_to(&path, path_point(4 * unit_scale(), 3 * unit_scale()),
++    path_move_to(&path, path_point(0 - unit_scale(), 2 * unit_scale()));
++    path_line_to(&path, path_point(3 * unit_scale(), 2 * unit_scale()));
++    path_quad_to(&path, path_point(4 * unit_scale(), 3 * unit_scale()),
+         path_point(3 * unit_scale(), 4 * unit_scale()));
+-    _ = path_cubic_to(&path,
++    path_cubic_to(&path,
+         path_point(2 * unit_scale(), 5 * unit_scale()),
+         path_point(0, 5 * unit_scale()),
+         path_point(0 - unit_scale(), 4 * unit_scale()));
+-    _ = path_close(&path);
+-    _ = path_move_to(&path, path_point(0, 0));
+-    _ = path_line_to(&path, path_point(unit_scale(), unit_scale()));
+-    _ = path_seal(&path);
++    path_close(&path);
++    path_move_to(&path, path_point(0, 0));
++    path_line_to(&path, path_point(unit_scale(), unit_scale()));
++    path_seal(&path);
+     return path;
+ }
+
+@@ -188,7 +188,7 @@ fn main() i32 {
+     deterministic_sweep(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Path contract: pass="); _zag_print(passed_text);
++    _zag_print("Path contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/png_decode_contract.zag b/tests/png_decode_contract.zag
+index 32d146a..e0e9122 100644
+--- a/tests/png_decode_contract.zag
++++ b/tests/png_decode_contract.zag
+@@ -26,14 +26,14 @@ fn pixels_equal(decoded: PngDecodeResult, surface: CpuSurface) i32 {
+ fn decoded_image_scene(decoded: PngDecodeResult, size: i32) DisplayList {
+     let list: DisplayList = display_list_make();
+     let spec: RenderResourceSpec = png_decode_resource_spec(decoded, 701);
+-    _ = display_list_add_resource(&list, spec);
++    display_list_add_resource(&list, spec);
+     let draw: DisplayOp = display_op(DisplayOpKind.draw_image, node_key(701));
+     draw.resource_id = 701;
+     draw.bounds = rect(0, 0,
+         (size as i64) * unit_scale(), (size as i64) * unit_scale());
+     draw.paint.alpha = 65535;
+-    _ = display_list_push(&list, draw);
+-    _ = display_list_seal(&list);
++    display_list_push(&list, draw);
++    display_list_seal(&list);
+     return list;
+ }
+
+@@ -1531,7 +1531,7 @@ fn main() i32 {
+     rejection_contract(&state);
+     _zag_print("PNG decode contract: pass=");
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+-    _zag_print(passed); _zag_str_free(passed);
++    _zag_println(passed); _zag_str_free(passed);
+     _zag_print(" fail=");
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+     _zag_println(failed); _zag_str_free(failed);
+diff --git a/tests/png_decode_fuzz.zag b/tests/png_decode_fuzz.zag
+index 5a33f32..8e3385b 100644
+--- a/tests/png_decode_fuzz.zag
++++ b/tests/png_decode_fuzz.zag
+@@ -202,7 +202,7 @@ fn main() i32 {
+     prefix_and_repeat_contract(&state);
+     _zag_print("PNG decode fuzz: pass=");
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+-    _zag_print(passed); _zag_str_free(passed);
++    _zag_println(passed); _zag_str_free(passed);
+     _zag_print(" fail=");
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+     _zag_println(failed); _zag_str_free(failed);
+diff --git a/tests/png_encode_contract.zag b/tests/png_encode_contract.zag
+index b40b3a0..be0b725 100644
+--- a/tests/png_encode_contract.zag
++++ b/tests/png_encode_contract.zag
+@@ -140,7 +140,7 @@ fn main() i32 {
+     rejection_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("PNG encode contract: pass="); _zag_print(passed_text);
++    _zag_print("PNG encode contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/render_resources_contract.zag b/tests/render_resources_contract.zag
+index 11b3b57..ca6c788 100644
+--- a/tests/render_resources_contract.zag
++++ b/tests/render_resources_contract.zag
+@@ -64,12 +64,12 @@ fn canonical_contract(state: *TestState) void {
+     let reverse: RenderResourceStore = render_resource_store_make(4, 64, 32);
+     let one: RenderResourceSpec = render_resource_spec(1, RenderResourceKind.svg_source, "<svg/>", 10);
+     let two: RenderResourceSpec = render_resource_spec(2, RenderResourceKind.png_source, "PNG", 11);
+-    _ = render_resource_add(&forward, one); _ = render_resource_add(&forward, two);
+-    _ = render_resource_add(&reverse, two); _ = render_resource_add(&reverse, one);
++    render_resource_add(&forward, one); render_resource_add(&forward, two);
++    render_resource_add(&reverse, two); render_resource_add(&reverse, one);
+     expect(state, forward.content_hash == reverse.content_hash &&
+         forward.resources.data[0].id == reverse.resources.data[0].id,
+         "insertion order cannot change canonical resource identity");
+-    _ = render_resource_store_seal(&forward); _ = render_resource_store_seal(&reverse);
++    render_resource_store_seal(&forward); render_resource_store_seal(&reverse);
+     expect(state, render_resource_store_verify(forward) == RenderResourceError.none &&
+         render_resource_store_verify(reverse) == RenderResourceError.none,
+         "canonical stores remain independently verifiable after sealing");
+@@ -102,7 +102,7 @@ fn failure_contract(state: *TestState) void {
+     expect(state, render_resource_add(&store, render_resource_spec(1,
+         RenderResourceKind.path, "12345", 1)) == RenderResourceError.payload_limit,
+         "per-resource byte ceilings fail before copying payloads");
+-    _ = render_resource_add(&store, render_resource_spec(1,
++    render_resource_add(&store, render_resource_spec(1,
+         RenderResourceKind.path, "1234", 1));
+     expect(state, render_resource_add(&store, render_resource_spec(1,
+         RenderResourceKind.path, "12", 1)) == RenderResourceError.duplicate_id,
+@@ -119,7 +119,7 @@ fn failure_contract(state: *TestState) void {
+     render_resource_store_free(&store);
+
+     let count_limited: RenderResourceStore = render_resource_store_make(1, 8, 4);
+-    _ = render_resource_add(&count_limited, render_resource_spec(1,
++    render_resource_add(&count_limited, render_resource_spec(1,
+         RenderResourceKind.path, "A", 1));
+     expect(state, render_resource_add(&count_limited, render_resource_spec(2,
+         RenderResourceKind.effect, "B", 1)) == RenderResourceError.too_many_resources,
+@@ -134,7 +134,7 @@ fn main() i32 {
+     failure_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Render resources contract: pass="); _zag_print(passed_text);
++    _zag_print("Render resources contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/replay_contract.zag b/tests/replay_contract.zag
+index 2b5a5af..ce29b48 100644
+--- a/tests/replay_contract.zag
++++ b/tests/replay_contract.zag
+@@ -14,18 +14,18 @@ fn expect(state: *TestState, condition: i32, name: []u8) void {
+
+ fn complete_tape(final_value: i64, pointer_x: i64) ReplayTape {
+     let tape: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&tape, replay_backend_activate_event(7));
+-    _ = replay_tape_push(&tape, replay_clock_event(0));
+-    _ = replay_tape_push(&tape, replay_state_event(1, 0, 1));
+-    _ = replay_tape_push(&tape, replay_pointer_event(9, PointerPhase.down, pointer_x, unit_scale()));
+-    _ = replay_tape_push(&tape, replay_pointer_event(9, PointerPhase.move, pointer_x + unit_scale(), unit_scale()));
+-    _ = replay_tape_push(&tape, replay_pointer_event(9, PointerPhase.up, pointer_x + unit_scale(), unit_scale()));
+-    _ = replay_tape_push(&tape, replay_clock_event(10000));
+-    _ = replay_tape_push(&tape, replay_state_event(1, 1, final_value));
+-    _ = replay_tape_push(&tape, replay_backend_loss_event(7));
+-    _ = replay_tape_push(&tape, replay_backend_recover_event(7));
+-    _ = replay_tape_push(&tape, replay_clock_event(20000));
+-    _ = replay_tape_seal(&tape);
++    replay_tape_push(&tape, replay_backend_activate_event(7));
++    replay_tape_push(&tape, replay_clock_event(0));
++    replay_tape_push(&tape, replay_state_event(1, 0, 1));
++    replay_tape_push(&tape, replay_pointer_event(9, PointerPhase.down, pointer_x, unit_scale()));
++    replay_tape_push(&tape, replay_pointer_event(9, PointerPhase.move, pointer_x + unit_scale(), unit_scale()));
++    replay_tape_push(&tape, replay_pointer_event(9, PointerPhase.up, pointer_x + unit_scale(), unit_scale()));
++    replay_tape_push(&tape, replay_clock_event(10000));
++    replay_tape_push(&tape, replay_state_event(1, 1, final_value));
++    replay_tape_push(&tape, replay_backend_loss_event(7));
++    replay_tape_push(&tape, replay_backend_recover_event(7));
++    replay_tape_push(&tape, replay_clock_event(20000));
++    replay_tape_seal(&tape);
+     return tape;
+ }
+
+@@ -82,10 +82,10 @@ fn mutation_contract(state: *TestState) void {
+     replay_tape_free(&tape);
+
+     let open: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&open, replay_clock_event(1));
++    replay_tape_push(&open, replay_clock_event(1));
+     expect(state, replay_execute(open).error == ReplayError.not_sealed,
+         "unsealed tapes cannot masquerade as replay evidence");
+-    _ = replay_tape_seal(&open);
++    replay_tape_seal(&open);
+     expect(state, replay_tape_push(&open, replay_clock_event(2)) == ReplayError.sealed && open.events.len == 1,
+         "sealed tapes reject appended events without mutation");
+     replay_tape_free(&open);
+@@ -103,9 +103,9 @@ fn mutation_contract(state: *TestState) void {
+
+ fn state_and_clock_failure_contract(state: *TestState) void {
+     let stale: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&stale, replay_clock_event(1));
+-    _ = replay_tape_push(&stale, replay_state_event(1, 4, 3));
+-    _ = replay_tape_seal(&stale);
++    replay_tape_push(&stale, replay_clock_event(1));
++    replay_tape_push(&stale, replay_state_event(1, 4, 3));
++    replay_tape_seal(&stale);
+     let stale_result: ReplayResult = replay_execute(stale);
+     expect(state, stale_result.error == ReplayError.stale_state_revision &&
+         stale_result.error_event == 1 && stale_result.events_applied == 1,
+@@ -113,9 +113,9 @@ fn state_and_clock_failure_contract(state: *TestState) void {
+     replay_tape_free(&stale);
+
+     let regressed: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&regressed, replay_clock_event(10));
+-    _ = replay_tape_push(&regressed, replay_clock_event(9));
+-    _ = replay_tape_seal(&regressed);
++    replay_tape_push(&regressed, replay_clock_event(10));
++    replay_tape_push(&regressed, replay_clock_event(9));
++    replay_tape_seal(&regressed);
+     let clock_result: ReplayResult = replay_execute(regressed);
+     expect(state, clock_result.error == ReplayError.clock_regression &&
+         clock_result.error_event == 1 && clock_result.events_applied == 1,
+@@ -125,25 +125,25 @@ fn state_and_clock_failure_contract(state: *TestState) void {
+
+ fn backend_failure_contract(state: *TestState) void {
+     let loss: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&loss, replay_backend_loss_event(7));
+-    _ = replay_tape_seal(&loss);
++    replay_tape_push(&loss, replay_backend_loss_event(7));
++    replay_tape_seal(&loss);
+     expect(state, replay_execute(loss).error == ReplayError.backend_transition,
+         "device loss without an active backend fails closed");
+     replay_tape_free(&loss);
+
+     let recover: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&recover, replay_backend_activate_event(7));
+-    _ = replay_tape_push(&recover, replay_backend_recover_event(7));
+-    _ = replay_tape_seal(&recover);
++    replay_tape_push(&recover, replay_backend_activate_event(7));
++    replay_tape_push(&recover, replay_backend_recover_event(7));
++    replay_tape_seal(&recover);
+     let recover_result: ReplayResult = replay_execute(recover);
+     expect(state, recover_result.error == ReplayError.backend_transition && recover_result.error_event == 1,
+         "recovery without a recorded loss fails closed");
+     replay_tape_free(&recover);
+
+     let wrong: ReplayTape = replay_tape_make();
+-    _ = replay_tape_push(&wrong, replay_backend_activate_event(7));
+-    _ = replay_tape_push(&wrong, replay_backend_loss_event(8));
+-    _ = replay_tape_seal(&wrong);
++    replay_tape_push(&wrong, replay_backend_activate_event(7));
++    replay_tape_push(&wrong, replay_backend_loss_event(8));
++    replay_tape_seal(&wrong);
+     expect(state, replay_execute(wrong).error == ReplayError.backend_transition,
+         "backend identity cannot silently change during loss");
+     replay_tape_free(&wrong);
+@@ -181,7 +181,7 @@ fn main() i32 {
+     differential_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Replay contract: pass="); _zag_print(passed_text);
++    _zag_print("Replay contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/scroll_viewport_contract.zag b/tests/scroll_viewport_contract.zag
+index 49dc5c1..4bb77e7 100644
+--- a/tests/scroll_viewport_contract.zag
++++ b/tests/scroll_viewport_contract.zag
+@@ -656,7 +656,7 @@ fn main() i32 {
+     deterministic_contract(&state);
+     let passed: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("ScrollViewport contract: pass="); _zag_print(passed);
++    _zag_print("ScrollViewport contract: pass="); _zag_println(passed);
+     _zag_print(" fail="); _zag_println(failed);
+     _zag_str_free(passed); _zag_str_free(failed);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/scroll_virtual_contract.zag b/tests/scroll_virtual_contract.zag
+index e787145..1254185 100644
+--- a/tests/scroll_virtual_contract.zag
++++ b/tests/scroll_virtual_contract.zag
+@@ -235,7 +235,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Scroll/virtual contract: pass="); _zag_print(passed_text);
++    _zag_print("Scroll/virtual contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tests/semantics_contract.zag b/tests/semantics_contract.zag
+index 9f4092b..3f9eff1 100644
+--- a/tests/semantics_contract.zag
++++ b/tests/semantics_contract.zag
+@@ -67,7 +67,7 @@ fn tree_contract(state: *TestState) void {
+     disabled.action_mask = semantic_actions(SemanticAction.focus);
+     disabled.focus_order = 3;
+     disabled.disabled = 1;
+-    _ = semantics_add(&tree, disabled);
++    semantics_add(&tree, disabled);
+     expect(state, node_key_equal(semantics_next_focus(tree, 2), semantic_root_key()) == 1, "disabled nodes are excluded from focus traversal");
+     expect(state, tree.nodes.len == 5 && tree.revision == 5, "tree revision advances exactly once per accepted node");
+     semantics_tree_free(&tree);
+@@ -77,7 +77,7 @@ fn rejection_contract(state: *TestState) void {
+     let tree: SemanticsTree = semantics_tree_make();
+     let root_id: NodeKey = node_key(10);
+     let root: SemanticsSpec = semantics_spec(root_id, semantic_root_key(), SemanticRole.window, "Root");
+-    _ = semantics_add(&tree, root);
++    semantics_add(&tree, root);
+
+     let duplicate: SemanticsSpec = semantics_spec(root_id, semantic_root_key(), SemanticRole.button, "Duplicate");
+     expect(state, semantics_add(&tree, duplicate) == SemanticsError.duplicate_id && tree.nodes.len == 1, "duplicate IDs fail without mutating the tree");
+@@ -91,7 +91,7 @@ fn rejection_contract(state: *TestState) void {
+
+     let first_focus: SemanticsSpec = semantics_spec(node_key(12), root_id, SemanticRole.button, "First");
+     first_focus.focus_order = 1;
+-    _ = semantics_add(&tree, first_focus);
++    semantics_add(&tree, first_focus);
+     let duplicate_focus: SemanticsSpec = semantics_spec(node_key(13), root_id, SemanticRole.button, "Second");
+     duplicate_focus.focus_order = 1;
+     expect(state, semantics_add(&tree, duplicate_focus) == SemanticsError.duplicate_focus_order, "duplicate explicit focus order fails visibly");
+@@ -203,9 +203,9 @@ fn generated_identity_contract(state: *TestState) void {
+
+ fn truncate_contract(state: *TestState) void {
+     let tree: SemanticsTree = semantics_tree_make();
+-    _ = semantics_add(&tree, semantics_spec(node_key(60), semantic_root_key(), SemanticRole.window, "Root"));
++    semantics_add(&tree, semantics_spec(node_key(60), semantic_root_key(), SemanticRole.window, "Root"));
+     let checkpoint: SemanticsCheckpoint = semantics_tree_checkpoint(tree);
+-    _ = semantics_add(&tree, semantics_spec(node_key(61), node_key(60), SemanticRole.button, "Temporary"));
++    semantics_add(&tree, semantics_spec(node_key(61), node_key(60), SemanticRole.button, "Temporary"));
+     let rolled_back: i32 = semantics_tree_rollback(&tree, checkpoint);
+     expect(state, rolled_back == 1 && tree.nodes.len == 1 &&
+         tree.revision == checkpoint.revision &&
+@@ -224,7 +224,7 @@ fn main() i32 {
+     truncate_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Semantics contract: pass="); _zag_print(passed_text);
++    _zag_print("Semantics contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/state_reconcile_contract.zag b/tests/state_reconcile_contract.zag
+index 8480496..db022cd 100644
+--- a/tests/state_reconcile_contract.zag
++++ b/tests/state_reconcile_contract.zag
+@@ -131,7 +131,7 @@ fn main() i32 {
+     reconciliation_property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("State/reconcile contract: pass="); _zag_print(passed_text);
++    _zag_print("State/reconcile contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/surface_v2_contract.zag b/tests/surface_v2_contract.zag
+index 34ce680..c6f3966 100644
+--- a/tests/surface_v2_contract.zag
++++ b/tests/surface_v2_contract.zag
+@@ -87,7 +87,7 @@ fn hierarchy_contract(state: *TestState) void {
+         built_overlay.artifact.effects.elevation_token ==
+             SemanticElevationToken.overlay &&
+         built_overlay.artifact.effects.blur_radius == 36 * unit_scale() &&
+-        built_overlay.artifact.shadow_operations == 7,
++        built_overlay.artifact.shadow_operations == 2,
+         "transient overlay receives one bounded glass treatment and overlay depth");
+
+     expect(state,
+diff --git a/tests/talkback_contract.zag b/tests/talkback_contract.zag
+index 67235fb..9ee4b08 100644
+--- a/tests/talkback_contract.zag
++++ b/tests/talkback_contract.zag
+@@ -15,17 +15,17 @@ fn expect(state: *TestState, condition: i32, name: []u8) void {
+ fn make_tree() SemanticsTree {
+     let tree: SemanticsTree = semantics_tree_make();
+     let root: SemanticsSpec = semantics_spec(node_key(1), semantic_root_key(), SemanticRole.window, "Window");
+-    _ = semantics_add(&tree, root);
++    semantics_add(&tree, root);
+     let button: SemanticsSpec = semantics_spec(node_key(2), node_key(1), SemanticRole.button, "Create part");
+     button.action_mask = semantic_actions_add(semantic_actions(SemanticAction.activate), SemanticAction.focus);
+     button.description = "Creates a part in the active document";
+     button.has_bounds = 1;
+     button.bounds = rect(10, 20, 120, 32);
+     button.selected = 1;
+-    _ = semantics_add(&tree, button);
++    semantics_add(&tree, button);
+     let field: SemanticsSpec = semantics_spec(node_key(3), node_key(1), SemanticRole.text_field, "Part name");
+     field.action_mask = semantic_actions_add(semantic_actions(SemanticAction.set_value), SemanticAction.focus);
+-    _ = semantics_add(&tree, field);
++    semantics_add(&tree, field);
+     return tree;
+ }
+
+@@ -172,7 +172,7 @@ fn main() i32 {
+     capability_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Zagkit Talkback contract: pass="); _zag_print(passed_text);
++    _zag_print("Zagkit Talkback contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text);
+     _zag_str_free(failed_text);
+diff --git a/tests/virtual_collections_contract.zag b/tests/virtual_collections_contract.zag
+index f578d16..db3b387 100644
+--- a/tests/virtual_collections_contract.zag
++++ b/tests/virtual_collections_contract.zag
+@@ -223,8 +223,8 @@ fn lifecycle_contract(state: *TestState) void {
+     virtual_store_free(&store);
+
+     let tight: VirtualRetainedStore = virtual_store_make(4);
+-    let focus_ids: ArrayList[i64] = id_range(1, 1); _ = virtual_store_reconcile(&tight, focus_ids);
+-    _ = virtual_store_focus(&tight, 1);
++    let focus_ids: ArrayList[i64] = id_range(1, 1); virtual_store_reconcile(&tight, focus_ids);
++    virtual_store_focus(&tight, 1);
+     let full_ids: ArrayList[i64] = id_range(10, 4);
+     let full: VirtualLifecycleResult = virtual_store_reconcile(&tight, full_ids);
+     expect(state, full.error == VirtualLifecycleError.too_many_live_nodes &&
+@@ -317,7 +317,7 @@ fn main() i32 {
+     property_contract(&state);
+     let passed_text: []u8 = _zag_i64_to_str(state.passed as i64);
+     let failed_text: []u8 = _zag_i64_to_str(state.failed as i64);
+-    _zag_print("Virtual collections contract: pass="); _zag_print(passed_text);
++    _zag_print("Virtual collections contract: pass="); _zag_println(passed_text);
+     _zag_print(" fail="); _zag_println(failed_text);
+     _zag_str_free(passed_text); _zag_str_free(failed_text);
+     if (state.failed == 0) { return 0; }
+diff --git a/tools/render-headless-reference.zag b/tools/render-headless-reference.zag
+index 5a85a35..b0ff169 100644
+--- a/tools/render-headless-reference.zag
++++ b/tools/render-headless-reference.zag
+@@ -19,15 +19,15 @@ fn reference_push_stroke(list: *DisplayList, owner: i64, bounds: Rect,
+
+ fn reference_add_accent_path(list: *DisplayList) i32 {
+     let path: PathData = path_make(PathFillRule.non_zero);
+-    _ = path_move_to(&path, path_point(238 * unit_scale(), 48 * unit_scale()));
+-    _ = path_cubic_to(&path,
++    path_move_to(&path, path_point(238 * unit_scale(), 48 * unit_scale()));
++    path_cubic_to(&path,
+         path_point(280 * unit_scale(), 34 * unit_scale()),
+         path_point(302 * unit_scale(), 70 * unit_scale()),
+         path_point(276 * unit_scale(), 98 * unit_scale()));
+-    _ = path_quad_to(&path,
++    path_quad_to(&path,
+         path_point(252 * unit_scale(), 116 * unit_scale()),
+         path_point(232 * unit_scale(), 88 * unit_scale()));
+-    _ = path_close(&path);
++    path_close(&path);
+     if (path_seal(&path) != PathError.none) {
+         path_free(&path);
+         return 0;
+@@ -72,37 +72,37 @@ fn reference_add_image(list: *DisplayList) i32 {
+
+ fn reference_scene() DisplayList {
+     let list: DisplayList = display_list_make();
+-    _ = reference_push_fill(&list, 1, rect(0, 0, 320 * unit_scale(), 200 * unit_scale()),
++    reference_push_fill(&list, 1, rect(0, 0, 320 * unit_scale(), 200 * unit_scale()),
+         paint_rgba16(2600, 3900, 8200, 65535));
+-    _ = reference_push_fill(&list, 2, rect(0, 0, 320 * unit_scale(), 28 * unit_scale()),
++    reference_push_fill(&list, 2, rect(0, 0, 320 * unit_scale(), 28 * unit_scale()),
+         paint_rgba16(6200, 8200, 15000, 62000));
+-    _ = reference_push_stroke(&list, 3, rect(0, 28 * unit_scale(),
++    reference_push_stroke(&list, 3, rect(0, 28 * unit_scale(),
+         320 * unit_scale(), unit_scale()), paint_rgba16(16000, 22000, 36000, 36000),
+         unit_scale());
+-    _ = reference_push_fill(&list, 4, rect(12 * unit_scale(), 42 * unit_scale(),
++    reference_push_fill(&list, 4, rect(12 * unit_scale(), 42 * unit_scale(),
+         72 * unit_scale(), 144 * unit_scale()), paint_rgba16(7000, 10000, 18000, 52000));
+-    _ = reference_push_stroke(&list, 5, rect(12 * unit_scale(), 42 * unit_scale(),
++    reference_push_stroke(&list, 5, rect(12 * unit_scale(), 42 * unit_scale(),
+         72 * unit_scale(), 144 * unit_scale()), paint_rgba16(18000, 26000, 43000, 42000),
+         unit_scale());
+-    _ = reference_push_fill(&list, 6, rect(96 * unit_scale(), 42 * unit_scale(),
++    reference_push_fill(&list, 6, rect(96 * unit_scale(), 42 * unit_scale(),
+         112 * unit_scale(), 62 * unit_scale()), paint_rgba16(10000, 13500, 23500, 56000));
+-    _ = reference_push_stroke(&list, 7, rect(96 * unit_scale(), 42 * unit_scale(),
++    reference_push_stroke(&list, 7, rect(96 * unit_scale(), 42 * unit_scale(),
+         112 * unit_scale(), 62 * unit_scale()), paint_rgba16(22000, 34000, 54000, 46000),
+         unit_scale());
+-    _ = reference_push_fill(&list, 8, rect(96 * unit_scale(), 116 * unit_scale(),
++    reference_push_fill(&list, 8, rect(96 * unit_scale(), 116 * unit_scale(),
+         112 * unit_scale(), 70 * unit_scale()), paint_rgba16(8200, 11200, 20500, 54000));
+-    _ = reference_push_stroke(&list, 9, rect(96 * unit_scale(), 116 * unit_scale(),
++    reference_push_stroke(&list, 9, rect(96 * unit_scale(), 116 * unit_scale(),
+         112 * unit_scale(), 70 * unit_scale()), paint_rgba16(18000, 30000, 50000, 42000),
+         unit_scale());
+-    _ = reference_push_fill(&list, 10, rect(24 * unit_scale(), 56 * unit_scale(),
++    reference_push_fill(&list, 10, rect(24 * unit_scale(), 56 * unit_scale(),
+         48 * unit_scale(), 8 * unit_scale()), paint_rgba16(12000, 52000, 65535, 57000));
+-    _ = reference_push_fill(&list, 11, rect(24 * unit_scale(), 76 * unit_scale(),
++    reference_push_fill(&list, 11, rect(24 * unit_scale(), 76 * unit_scale(),
+         36 * unit_scale(), 5 * unit_scale()), paint_rgba16(26000, 33000, 47000, 50000));
+-    _ = reference_push_fill(&list, 12, rect(24 * unit_scale(), 91 * unit_scale(),
++    reference_push_fill(&list, 12, rect(24 * unit_scale(), 91 * unit_scale(),
+         44 * unit_scale(), 5 * unit_scale()), paint_rgba16(26000, 33000, 47000, 50000));
+-    _ = reference_add_accent_path(&list);
+-    _ = reference_add_image(&list);
+-    _ = display_list_seal(&list);
++    reference_add_accent_path(&list);
++    reference_add_image(&list);
++    display_list_seal(&list);
+     return list;
+ }
+
+diff --git a/tools/test-headless.sh b/tools/test-headless.sh
+index 9774cd6..d4d5aca 100755
+--- a/tools/test-headless.sh
++++ b/tools/test-headless.sh
+@@ -104,6 +104,8 @@ printf 'Linux preview CPU snapshot contract: pass=2 fail=0\n'
+ "$tmp/display-list-codec-contract"
+ "$znc" tests/cpu_raster_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/cpu-raster-contract"
+ "$tmp/cpu-raster-contract"
++"$znc" tests/analytic_shadow_render_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/analytic-shadow-contract"
++"$tmp/analytic-shadow-contract"
+ "$znc" tests/input_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/input-contract"
+ "$tmp/input-contract"
+ "$znc" tests/replay_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/replay-contract"
+@@ -111,4 +113,4 @@ printf 'Linux preview CPU snapshot contract: pass=2 fail=0\n'
+ "$znc" tests/motion_contract.zag --no-zagd --analyze-strict --no-foreground-cache -o "$tmp/motion-contract"
+ "$tmp/motion-contract"
+
+-printf 'headless test: PASS (backend truth, state, reconciliation, intrinsic measurement, constraints, Flex, shared Button state/render/hit/semantics/Talkback plus its executable conformance gallery, retained Canvas immediate drawing, bounded accessible performance-chart anatomy, Grid, Overlay, scroll, virtual list, Table, Tree, recycling, Unicode grapheme segmentation, positioned glyph-run transport, collection semantics, Talkback, native-preview semantics, owned render resources, canonical paths and images, bounded PNG decode, display lists, analytic rounded geometry, CPU shape and image raster, deterministic PNG snapshots, input, replay, and motion)\n'
++printf 'headless test: PASS (backend truth, state, reconciliation, intrinsic measurement, constraints, Flex, shared Button state/render/hit/semantics/Talkback plus its executable conformance gallery, retained Canvas immediate drawing, bounded accessible performance-chart anatomy, Grid, Overlay, scroll, virtual list, Table, Tree, recycling, Unicode grapheme segmentation, positioned glyph-run transport, collection semantics, Talkback, native-preview semantics, owned render resources, canonical paths and images, bounded PNG decode, display lists, analytic rounded geometry, constant-operation soft shadows, CPU shape and image raster, deterministic PNG snapshots, input, replay, and motion)\n'

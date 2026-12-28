@@ -1,0 +1,99 @@
+name: Verify Kintsura v2 analytic shadows
+
+on:
+  push:
+    branches: [main, agent/workspace-list]
+    paths:
+      - .github/workflows/kintsura-v2-analytic-shadow-launcher.yml
+      - .github/analytic-shadows.patch
+  pull_request:
+    paths:
+      - .github/workflows/kintsura-v2-analytic-shadow-launcher.yml
+      - .github/analytic-shadows.patch
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  shadows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # This v2 snapshot pairs the renderer with its audited edition-2027 toolchain.
+      # Its source files still use the extension from before the Sylor migration.
+      BASE: 8b10a08595cc936c908b99ab1c86e1260887af72
+      ZNC: ${{ github.workspace }}/candidate/.toolchain/zag/zag-poc/znc
+    steps:
+      - name: Check out the proposed renderer patch
+        uses: actions/checkout@v6
+        with:
+          path: control
+          persist-credentials: false
+
+      - name: Check out the pinned v2 integration tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This historical tree records a gitlink without .gitmodules. Fetch
+          # it without submodule traversal and check out the compiler below.
+          git -C control fetch --no-tags --no-recurse-submodules --depth=1 origin "$BASE"
+          git -C control worktree add --detach ../candidate "$BASE"
+
+      - name: Verify the compiler pin and apply the patch in isolation
+        working-directory: candidate
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          sha=$(jq -er '.zag.commit | select(test("^[0-9a-f]{40}$"))' contracts/toolchain.json)
+          test "$sha" = "$(git rev-parse HEAD:.toolchain/zag)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git apply --index --whitespace=error ../control/.github/analytic-shadows.patch
+          git diff --cached --check
+          git diff --cached --stat
+
+      - name: Check out the matching Sylor compiler
+        uses: actions/checkout@v6
+        with:
+          repository: Sylorlabs/Sylor
+          ref: ${{ steps.pin.outputs.sha }}
+          path: candidate/.toolchain/zag
+          persist-credentials: false
+
+      - name: Verify the toolchain and both shadow contracts
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .toolchain/zag rev-parse HEAD)" = "$(git rev-parse HEAD:.toolchain/zag)"
+          test -x "$ZNC"
+          bash tools/check-contracts.sh
+          # The headless suite runs the new retained shadow, display list, codec
+          # and CPU raster contracts. Keep the original math checks independent.
+          for name in analytic_shadow surface_v2; do
+            "$ZNC" "tests/${name}_contract.zag" --no-zagd --analyze-strict \
+              --no-foreground-cache -o "$RUNNER_TEMP/$name"
+            "$RUNNER_TEMP/$name"
+          done
+
+      - name: Run the full headless suite with the retained shadow contract
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/test-headless.sh
+          git diff --cached --check
+          printf 'Kintsura %s\nSylor %s\n' "$BASE" "$(git rev-parse HEAD:.toolchain/zag)" > ../revisions.txt
+
+      - name: Save the tested patch and both revision IDs
+        uses: actions/upload-artifact@v4
+        with:
+          name: kintsura-v2-analytic-shadows
+          path: |
+            control/.github/analytic-shadows.patch
+            revisions.txt
+          include-hidden-files: true
+          if-no-files-found: error
