@@ -59,3 +59,54 @@ pub fn direct(s: Surface, view: m.V3, light: m.V3, incident: m.V3) m.V3 {
     let brdf: m.V3 = m.v3_add(spec, m.v3_scale(matte, 1.0 - s.metal));
     return m.v3_scale(product(brdf, incident), nl / m.pi());
 }
+
+// An opt-in two-light sample. Reuse only terms identical for this sample;
+// never keep a cache across changes to Surface or view. The original direct
+// and indirect entry points above remain the default.
+fn pair_fresnel(f0: m.V3, cosine: f64) m.V3 {
+    return m.v3_lerp(f0, m.v3(1.0, 1.0, 1.0), m.powi_d(1.0 - m.saturate(cosine), 5));
+}
+
+// Caller already applied the original direct light rejection predicate.
+fn pair_direct(s: Surface, view: m.V3, light: m.V3, incident: m.V3,
+               nl: f64, f0: m.V3, a2: f64, k: f64, gv: f64) m.V3 {
+    let halfdir: m.V3 = m.v3_norm(m.v3_add(view, light));
+    let nh: f64 = m.saturate(m.v3_dot(s.normal, halfdir));
+    let f: m.V3 = pair_fresnel(f0, m.v3_dot(halfdir, view));
+    let d: f64 = nh * nh * (a2 - 1.0) + 1.0;
+    let g: f64 = (nl * (1.0 - k) + k) * gv;
+    let spec: m.V3 = m.v3_scale(f, a2 / (4.0 * d * d * g));
+    let matte: m.V3 = product(s.base, m.v3_sub(m.v3(1.0, 1.0, 1.0), f));
+    let brdf: m.V3 = m.v3_add(spec, m.v3_scale(matte, 1.0 - s.metal));
+    return m.v3_scale(product(brdf, incident), nl / m.pi());
+}
+
+// Identical composition to indirect(...) + (direct(key) + direct(spill)).
+// As before, views/lights point away from the surface and are unit vectors.
+// Keep all f64 arithmetic and the final RGB addition tree in that order.
+pub fn shade_two(s: Surface, view: m.V3, ambient: m.V3, reflected: m.V3,
+                 key_light: m.V3, key_incident: m.V3,
+                 spill_light: m.V3, spill_incident: m.V3) m.V3 {
+    let nv: f64 = m.v3_dot(s.normal, view);
+    let f0: m.V3 = m.v3_lerp(m.v3(0.04, 0.04, 0.04), s.base, s.metal);
+    let f: m.V3 = pair_fresnel(f0, nv);
+    let diffuse: m.V3 = m.v3_scale(product(s.base, ambient), 1.0 - s.metal);
+    let spec: m.V3 = m.v3_scale(reflected, 1.0 - 0.65 * s.roughness);
+    let sky: m.V3 = m.v3_add(s.emission, m.v3_add(diffuse, product(f, m.v3_sub(spec, diffuse))));
+
+    let nl_key: f64 = m.v3_dot(s.normal, key_light);
+    let nl_spill: f64 = m.v3_dot(s.normal, spill_light);
+    // Negate the old <= predicate, not a > test: NaN comparisons differ.
+    let key_live: bool = !(nl_key <= 0.0 || nv <= 0.0);
+    let spill_live: bool = !(nl_spill <= 0.0 || nv <= 0.0);
+    let key: m.V3 = m.v3(0.0, 0.0, 0.0);
+    let spill: m.V3 = m.v3(0.0, 0.0, 0.0);
+    if (key_live || spill_live) {
+        let a2: f64 = m.powi_d(s.roughness, 4);
+        let k: f64 = (s.roughness + 1.0) * (s.roughness + 1.0) / 8.0;
+        let gv: f64 = nv * (1.0 - k) + k;
+        if (key_live) { key = pair_direct(s, view, key_light, key_incident, nl_key, f0, a2, k, gv); }
+        if (spill_live) { spill = pair_direct(s, view, spill_light, spill_incident, nl_spill, f0, a2, k, gv); }
+    }
+    return m.v3_add(sky, m.v3_add(key, spill));
+}

@@ -1,0 +1,149 @@
+@import("../core/math.syl") as m
+@import("../zk/material.syl") as mat
+
+// The existing independent call path is the oracle, including accumulation order.
+fn reference(s: mat.Surface, view: m.V3, ambient: m.V3, reflected: m.V3,
+             key_light: m.V3, key_incident: m.V3,
+             spill_light: m.V3, spill_incident: m.V3) m.V3 {
+    let sky: m.V3 = mat.indirect(s, view, ambient, reflected);
+    let key: m.V3 = mat.direct(s, view, key_light, key_incident);
+    let spill: m.V3 = mat.direct(s, view, spill_light, spill_incident);
+    return m.v3_add(sky, m.v3_add(key, spill));
+}
+
+fn finite(x: f64) bool { return x - x == 0.0; }
+fn same_finite(a: m.V3, b: m.V3) bool {
+    return finite(a.x) && finite(a.y) && finite(a.z) &&
+        a.x == b.x && a.y == b.y && a.z == b.z;
+}
+fn same_class(a: f64, b: f64) bool {
+    return a == b || (a != a && b != b);
+}
+fn same_channels(a: m.V3, b: m.V3) bool {
+    return same_class(a.x, b.x) && same_class(a.y, b.y) && same_class(a.z, b.z);
+}
+
+fn rough(i: i32) f64 {
+    if (i == 0) { return 0.0; }
+    if (i == 1) { return 0.045; }
+    if (i == 2) { return 0.125; }
+    if (i == 3) { return 0.515625; }
+    if (i == 4) { return 0.90625; }
+    if (i == 5) { return 1.0; }
+    return 1.5;
+}
+
+fn metal(i: i32) f64 {
+    if (i == 0) { return -0.25; }
+    if (i == 1) { return 0.0; }
+    if (i == 2) { return 0.5; }
+    if (i == 3) { return 1.0; }
+    return 1.25;
+}
+
+fn normal(i: i32) m.V3 {
+    if (i == 0) { return m.v3(0.0, 0.0, 3.0); }
+    if (i == 1) { return m.v3(0.0, 0.0, -2.0); }
+    if (i == 2) { return m.v3(1.0, 0.0, 0.0); }
+    if (i == 3) { return m.v3(0.0, 0.6, 0.8); }
+    if (i == 4) { return m.v3(-0.6, 0.0, 0.8); }
+    return m.v3(0.0, 0.0, 0.0);
+}
+
+// The last two directions are the actual material_bench.syl pair.
+fn direction(i: i32) m.V3 {
+    if (i == 0) { return m.v3(0.0, 0.0, 1.0); }
+    if (i == 1) { return m.v3(0.0, 0.0, -1.0); }
+    if (i == 2) { return m.v3(1.0, 0.0, 0.0); }
+    if (i == 3) { return m.v3(-1.0, 0.0, 0.0); }
+    if (i == 4) { return m.v3(-0.48, -0.8, 0.36); }
+    return m.v3(-0.96, 0.0, 0.28);
+}
+
+// 7 roughnesses x 5 metals x 6 normals x 4 views x 6 x 6 light
+// directions x 2 palettes = 60,480 finite RGB triplet comparisons.
+fn matrix() i32 {
+    let count: i32 = 0;
+    while (count < 60480) {
+        // Mixed-radix enumeration: one independent tuple per row.
+        let q: i32 = count;
+        let palette: i32 = q % 2; q = q / 2;
+        let si: i32 = q % 6; q = q / 6;
+        let ki: i32 = q % 6; q = q / 6;
+        let vi: i32 = q % 4; q = q / 4;
+        let ni: i32 = q % 6; q = q / 6;
+        let mi: i32 = q % 5; q = q / 5;
+        let ri: i32 = q;
+        let base: m.V3 = m.v3(0.2, 0.4, 0.6);
+        let emission: m.V3 = m.v3(0.0, 0.0, 0.0);
+        let ambient: m.V3 = m.v3(0.13, 0.16, 0.22);
+        let reflected: m.V3 = m.v3(2.0, 1.0, 0.5);
+        let key: m.V3 = m.v3(2.7, 3.1, 3.6);
+        let spill: m.V3 = m.v3(0.8, 0.0928, 0.0048);
+        if (palette == 1) {
+            base = m.v3(0.89, 0.35, 0.12);
+            emission = m.v3(4.0, 0.25, 0.0);
+            ambient = m.v3(0.0, 0.125, 0.5);
+            reflected = m.v3(0.0, 3.0, 0.0);
+            key = m.v3(0.0, 0.0, 0.0);
+            spill = m.v3(-0.5, 0.0, 2.0);
+        }
+        let s: mat.Surface = mat.surface(base, normal(ni), rough(ri), metal(mi), emission);
+        let view: m.V3 = direction(vi);
+        let kl: m.V3 = direction(ki);
+        let sl: m.V3 = direction(si);
+        let want: m.V3 = reference(s, view, ambient, reflected, kl, key, sl, spill);
+        let got: m.V3 = mat.shade_two(s, view, ambient, reflected, kl, key, sl, spill);
+        if (!same_finite(want, got)) { return 1; }
+        count = count + 1;
+    }
+    if (count != 60480) { return 2; }
+    return 0;
+}
+
+// Out-of-contract nonfinite material/radiance and NaN-dot probes.
+// Avoid infinite direction magnitudes: the original sqrt_d(+inf) never
+// reduces its infinite argument. Do not change or exercise that unrelated path.
+fn nonfinite() i32 {
+    let inf: f64 = m.pow2i(1024);
+    let nan: f64 = inf - inf;
+    if (!(inf > 1.0) || inf != inf || nan == nan || !(nan != nan)) { return 3; }
+    // Check ordered comparisons before any NaN reaches the shading kernel.
+    // The last two checks are the sqrt_d scaling-loop predicates.
+    if (nan <= 0.0 || nan >= 0.0 || nan < 0.0 || nan > 0.0 ||
+        nan > 1.0 || nan >= 4.0 || nan < 0.25) { return 3; }
+    let i: i32 = 0;
+    while (i < 12) {
+        let s: mat.Surface = mat.surface(m.v3(0.25, 0.5, 0.75), direction(0), 0.515625, 0.5, m.v3(0.0, 0.0, 0.0));
+        let view: m.V3 = direction(0);
+        let kl: m.V3 = direction(4);
+        let sl: m.V3 = direction(5);
+        let ambient: m.V3 = m.v3(0.13, 0.16, 0.22);
+        let reflected: m.V3 = m.v3(2.0, 1.0, 0.5);
+        let key: m.V3 = m.v3(2.7, 3.1, 3.6);
+        let spill: m.V3 = m.v3(0.8, 0.0928, 0.0048);
+        if (i == 0) { s.normal = m.v3(nan, 0.0, 1.0); }
+        if (i == 1) { s.roughness = nan; }
+        if (i == 2) { s.roughness = inf; }
+        if (i == 3) { s.metal = inf; }
+        if (i == 4) { s.base = m.v3(inf, 0.5, 0.75); }
+        if (i == 5) { s.emission = m.v3(0.0 - inf, 0.0, 0.0); }
+        if (i == 6) { key = m.v3(inf, nan, 0.0); }
+        if (i == 7) { reflected = m.v3(inf, 0.0, 0.0); }
+        if (i == 8) { ambient = m.v3(nan, 0.0, 0.0); }
+        if (i == 9) { kl = direction(1); sl = direction(1); key = m.v3(inf, nan, 0.0); spill = key; }
+        if (i == 10) { kl = direction(2); key = m.v3(inf, nan, 0.0); }
+        if (i == 11) { view = m.v3(nan, 0.0, 1.0); }
+        let want: m.V3 = reference(s, view, ambient, reflected, kl, key, sl, spill);
+        let got: m.V3 = mat.shade_two(s, view, ambient, reflected, kl, key, sl, spill);
+        if (!same_channels(want, got)) { return 4 + i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn main() i32 {
+    let result: i32 = matrix();
+    if (result != 0) { return result; }
+    return nonfinite();
+}
