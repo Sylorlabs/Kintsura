@@ -8,7 +8,7 @@ fn expect(c: i32, what: []u8, fails: *i32) void {
 }
 
 // decode a fixture and compare every decoded byte with the .rgba expected
-// file (4-byte w then h, then w*h*4 RGBA) written by gen_png_fixtures.py
+// file (4-byte w then h, then w*h*4 RGBA) written by kintsura legacy png-fixtures
 fn check_fixture(dir: []u8, name: []u8, fails: *i32) void {
     let img: PngImg = png_decode_file(cat3(dir, "/", name));
     expect(img.err == PNG_OK, cat3("decode ", name, cat(" ", img.msg)), fails);
@@ -35,7 +35,14 @@ fn check_err(dir: []u8, name: []u8, code: i32, fails: *i32) void {
 fn main() i32 {
     let f: i32 = 0;
     let dir: []u8 = "tests/fixtures";
-    if (_zag_file_exists("tests/fixtures/rgb.png") == 0) { dir = "fixtures"; }
+    let logo_file: []u8 = "demo/assets/kory-logo.png";
+    if (_zag_file_exists("kit/tests/fixtures/rgb.png") != 0) {
+        dir = "kit/tests/fixtures";
+        logo_file = "kit/demo/assets/kory-logo.png";
+    } else if (_zag_file_exists("tests/fixtures/rgb.png") == 0) {
+        dir = "fixtures";
+        logo_file = "../demo/assets/kory-logo.png";
+    }
     // every supported color type
     check_fixture(dir, "rgb.png", &f);
     check_fixture(dir, "rgba.png", &f);
@@ -81,7 +88,7 @@ fn main() i32 {
     expect(bad == 0, "round-trip pixels", &f);
 
     // the real logo decodes
-    let logo: PngImg = png_decode_file("/Users/Shared/micah/Documents/koryphaios-mobile/assets/kory-logo.png");
+    let logo: PngImg = png_decode_file(logo_file);
     expect(logo.err == PNG_OK, cat("logo decode ", logo.msg), &f);
     expect(logo.w == 512 && logo.h == 512, "logo is 512x512", &f);
 

@@ -1,0 +1,78 @@
+// Append to the default scalar, batch, dispatch and reverse reference.
+// On a 17 by 17 field one frame needs 2312 doubles plus a wake bit.
+// Compare the full trajectory on each target and across native and Wasm.
+pub fn water_check(hz: i32, mode: i32, p: @borrows_mut *f64, src: @borrows_mut *f64,
+    dst: @borrows_mut *f64, rev: @borrows_mut *f64, log: @borrows_mut *f64) i32 {
+    unsafe {
+        let i: i32 = 0;
+        while (i < 2312) {
+            src[i] = 0.0;
+            if (mode == 1 && i % 8 == 1) { src[i] = 0.35; }
+            if (mode == 2 && i % 8 == 1) {
+                src[i] = 0.23;
+                if (i % 16 == 1) { src[i] = 0.0 - 0.23; }
+            }
+            i = i + 1;
+        }
+        let rate: f64 = hz as f64;
+        let kind: i32 = 4;
+        let tool: i32 = 0;
+        if (mode == 3) { kind = 4 + 9 * 256; tool = 1; }
+        if (mode == 4) { kind = 4 + 65536; }
+        p[0] = 1.0 / rate; p[2] = 58327.0;
+        p[3] = 0.5; p[4] = 0.5; p[5] = 0.5; p[6] = 0.5;
+        p[7] = 1.0; p[8] = 0.0; p[9] = 0.0; p[10] = 0.0;
+        p[11] = 0.0; p[12] = 0.0; p[13] = 1.0;
+        p[14] = 0.4; p[15] = 0.0; p[16] = 0.0;
+        let close: f64 = 0.0;
+        let far: f64 = 0.0;
+        let nearTime: f64 = 0.0;
+        let farTime: f64 = 0.0;
+        let tick: i32 = 0;
+        while (tick < 3 * hz) {
+            p[1] = (tick as f64) / rate;
+            if (mode == 0) {
+                p[8] = 0.14; p[11] = 1.0;
+                if (tick >= hz / 15) { p[8] = 0.0; p[11] = 0.0; }
+            }
+            if (mode == 3 || mode == 4 || mode == 5) {
+                p[3] = p[5]; p[5] = 0.5 + 0.26 * living_wave(p[1] * 1.23);
+                p[9] = (p[5] - p[3]) * rate;
+                p[8] = 0.22; p[11] = 0.83;
+                if (mode == 5) { p[11] = 0.0; }
+                else { p[12] = 0.0 - 1.28; p[13] = 1.48; }
+            }
+            let awake: i32 = advance_surface(kind, tool, 17, 17, p, src, dst);
+            let check: i32 = reference_surface(kind, tool, 17, 17, p, src, rev);
+            if (awake != check) { return 1; }
+            i = 0;
+            while (i < 2312) {
+                if (dst[i] != rev[i]) { return 2; }
+                if (dst[i] != dst[i] || living_abs(dst[i]) >= 100.0) { return 3; }
+                if ((mode == 4 || mode == 5) && dst[i] != 0.0) { return 4; }
+                log[2313 * tick + i] = dst[i];
+                i = i + 1;
+            }
+            log[2313 * tick + 2312] = awake as f64;
+            // A uniform displacement must fade without a local restoring
+            // oscillation. With no pressure differences the velocity is zero.
+            if (mode == 1 && !(dst[1] > 0.0 && dst[1] < src[1] && dst[3] == 0.0)) { return 5; }
+            if (mode == 0) {
+                let a: f64 = dst[(144 + 3) * 8 + 1];
+                let b: f64 = dst[(144 + 6) * 8 + 1];
+                if (a > close) { close = a; nearTime = p[1] + p[0]; }
+                if (b > far) { far = b; farTime = p[1] + p[0]; }
+                if (living_abs(b - dst[(144 - 6) * 8 + 1]) > 0.000000001) { return 6; }
+            }
+            if (tick + 1 == 3 * hz && mode < 3 && awake != 0) { return 7; }
+            i = 0;
+            while (i < 2312) { src[i] = dst[i]; i = i + 1; }
+            tick = tick + 1;
+        }
+        if (mode == 0) {
+            if (!(close > far && far > 0.01)) { return 8; }
+            if (!(nearTime > 0.10 && nearTime < 0.24 && farTime > 0.26 && farTime < 0.42)) { return 9; }
+        }
+    }
+    return 0;
+}

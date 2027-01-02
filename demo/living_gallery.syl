@@ -1,0 +1,124 @@
+// Build from the repository root. Replays an ordinary pointer stroke
+// through sixteen buttons and writes the resulting native HDR frame to PNG.
+@import("std:rt")
+@import("../zk/living_canvas.syl") as live
+@import("../zk/finishes.syl") as named
+@import("../zk/site.syl") as site
+@import("../zk/state.syl") as state
+@import("../zk/glyph.syl") as glyph
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("../render/draw.syl") as shapes
+@import("../render/png.syl") as png
+
+fn recipe(i: i32) site.Finish {
+    if (i == 0) {
+        let grass: site.Finish = site.grass();
+        grass.stick = 0.48;
+        grass.weight = 0.32;
+        grass.adhesion = 0.42;
+        grass.exchange = 0.1;
+        return grass;
+    }
+    if (i == 1) { return site.frost(); }
+    if (i == 2) { return site.oil_paint(); }
+    if (i == 3) { return site.sand(); }
+    if (i == 4) { return site.water(); }
+    if (i == 5) { return site.velvet(); }
+    if (i == 6) { return named.stoneware(); }
+    if (i == 7) { return named.magma(); }
+    if (i == 8) { return named.copper(); }
+    if (i == 9) { return named.honey(); }
+    if (i == 10) { return named.powder_snow(); }
+    if (i == 11) { return named.rain_glass(); }
+    if (i == 12) { return named.agate(); }
+    if (i == 13) { return named.nacre(); }
+    if (i == 14) { return named.dune_grass(); }
+    return named.bristles();
+}
+
+fn icon(i: i32) i32 {
+    if (i == 0) { return glyph.G_HEART(); }
+    if (i == 1) { return glyph.G_LOCK(); }
+    if (i == 2) { return glyph.G_STAR(); }
+    if (i == 3) { return glyph.G_SEARCH(); }
+    if (i == 4) { return glyph.G_WIFI(); }
+    if (i == 5) { return glyph.G_MAIL(); }
+    if (i == 6) { return glyph.G_HOME(); }
+    if (i == 7) { return glyph.G_BOLT(); }
+    if (i == 8) { return glyph.G_GEAR(); }
+    if (i == 9) { return glyph.G_BELL(); }
+    if (i == 10) { return glyph.G_PHOTO(); }
+    if (i == 11) { return glyph.G_CHAT(); }
+    if (i == 12) { return glyph.G_CHECK(); }
+    if (i == 13) { return glyph.G_CLOCK(); }
+    if (i == 14) { return glyph.G_PERSON(); }
+    return glyph.G_PLUS();
+}
+
+fn left(i: i32) f64 { return 40.0 + 254.0 * ((i % 4) as f64); }
+fn top(i: i32) f64 { return 52.0 + 146.0 * ((i / 4) as f64); }
+
+fn controls(s: @borrows_mut *live.Controls, io: @borrows_mut *state.State,
+    x: f64, y: f64, down: i32) i32 {
+    state.begin(io, x, y, down, 1.0 / 60.0);
+    live.begin(s, io.*.dt);
+    let i: i32 = 0;
+    let selected: i32 = 0;
+    while (i < 16) {
+        let tool: i32 = 0;
+        if (i == 0 || i == 2 || i == 15) { tool = 1; }
+        if (live.button(s, io, 100 + i, recipe(i), tool, left(i), top(i), 212.0, 94.0, 1054.0, 628.0)) {
+            selected = 100 + i;
+        }
+        i = i + 1;
+    }
+    return selected;
+}
+
+fn gallery(fb: @borrows_mut *hdr.Fb, s: @borrows *live.Controls) bool {
+    hdr.fb_clear(fb, 0.029, 0.034, 0.043);
+    let i: i32 = 0;
+    while (i < 16) {
+        let x: f64 = left(i);
+        let y: f64 = top(i);
+        let ink: m.V3 = m.v3(0.007, 0.014, 0.021);
+        let white: m.V3 = m.v3(1.5, 1.4, 1.26);
+        shapes.fill_box(fb, x, y + 5.0, 212.0, 94.0, 36.0, ink, 0.72);
+        if (!live.draw(fb, s, 100 + i, recipe(i), x, y, 212.0, 94.0, 36.0)) { return false; }
+        shapes.fill_circle(fb, x + 106.0, y + 47.0, 25.5, ink, 0.63);
+        glyph.draw_glyph(fb, icon(i), x + 106.0, y + 47.0, 29.0, white, 1.0);
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() i32 {
+    let io: state.State = state.state_new();
+    let s: live.Controls = live.init(16, 27, 12);
+    let activated: i32 = controls(&s, &io, 0.0, 0.0, 0);
+    let i: i32 = 0;
+    while (i < 16) {
+        let t: i32 = 0;
+        while (t < 9) {
+            let x: f64 = left(i) + 27.0 + 19.0 * (t as f64);
+            let y: f64 = top(i) + 62.0 - (t as f64)*4.0;
+            activated = activated + controls(&s, &io, x, y, 1);
+            t = t + 1;
+        }
+        activated = activated + controls(&s, &io, 0.0, 0.0, 0);
+        i = i + 1;
+    }
+    let fb: hdr.Fb = hdr.fb_new(1054, 628);
+    let pixels: *u8 = _zag_malloc(1054*628*3) as *u8;
+    let result: i32 = 1;
+    if (activated == 0 && gallery(&fb, &s)) {
+        hdr.fb_to_rgb8(&fb, pixels);
+        result = png.write_rgb8("out/native_living.png", 1054, 628, pixels);
+    }
+    _zag_free(pixels as *i8);
+    hdr.fb_free(&fb);
+    live.destroy(&s);
+    state.state_free(&io);
+    return result;
+}

@@ -31,7 +31,7 @@ demo/build_batch.sh --bench
 demo/build_gpu.sh --retained "$ASSETS" 1080p
 ```
 
-For one repeatable check, run `python3 tests/check_effects.py "$ASSETS" --require-fps 30`. It exits unsuccessfully if a correctness check fails or any warm workload exceeds the p95 budget. It reports presses, small moving rings, overlapping rings, fixed-camera deformation and orbit separately. Choose 30, 60, 90 or 120, or omit the flag to measure without enforcing a speed. The first frame is reported separately for the CPU demo.
+For one repeatable check, run `kintsura legacy check-effects "$ASSETS" --require-fps 30`. It exits unsuccessfully if a correctness check fails or any warm workload exceeds the p95 budget. It reports presses, small moving rings, overlapping rings, fixed-camera deformation and orbit separately. Choose 30, 60, 90 or 120, or omit the flag to measure without enforcing a speed. The first frame is reported separately for the CPU demo.
 
 The CPU tests check every channel against a separate pixel-first reference, including overlapping translucent images, opaque clipping, removal, resizing, budget failure and interrupted paint. The 1080p CPU demo measures the first composition separately, then 60 idle frames and 60 updates of one fur button among 1,000. It also moves all instances offscreen and checks for zero resident skin pixels.
 

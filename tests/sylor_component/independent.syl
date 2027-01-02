@@ -1,0 +1,101 @@
+// Independent WABT execution of an existing Greenhouse export. Event checks
+// run directly on the release file. For the batch check the interpreter
+// needs a caller in the module to access linear memory between calls.
+@import("../../tools/sylor/cli_base.syl")
+
+fn required_tool(folder: []u8,program: []u8) []u8 {
+    let p: []u8=path(folder,program);
+    if (!exists(p)) { p=capture(cat("command -v ",program)); }
+    if (p.len==0) { fail(cat("Pass --wabt DIR containing ",program)); }
+    return quote(full_path(p));
+}
+fn expect_i32(cmd: []u8,expected: i32) void {
+    let reply: []u8=trim(capture(cmd));
+    if (!ends(reply,cat("=> i32:",num(expected)))) {
+        _zag_eprintln(cmd); _zag_eprintln(reply); fail(cat("Expected i32 ",num(expected)));
+    }
+}
+fn release_events(interp: []u8,wasm: []u8) void {
+    let launch: []u8=tri(interp," ",quote(wasm));
+    let press: []u8=cat(launch," -r plant_press -a i32:2 -a i32:2 -a f64:");
+    expect_i32(cat(press,"4.99 -a i32:0"),1);
+    expect_i32(cat(press,"5.0 -a i32:0"),0);
+    let gate: []u8=cat(launch," -r plant_event -a i32:8 -a i32:1 -a i32:1 -a i32:");
+    expect_i32(cat(gate,"59 -a i32:1"),8);
+    expect_i32(cat(gate,"60 -a i32:1"),9);
+    _zag_println("✓ Release Greenhouse event boundary at 60% and press boundary at 5 px");
+}
+fn address(base: i32,i: i32) []u8 { return tri("(i32.const ",num(base+i*8),")"); }
+fn load(base: i32,i: i32) []u8 { return tri("(f64.load ",address(base,i),")"); }
+fn store(base: i32,i: i32,value: []u8) []u8 {
+    return tri("    (f64.store ",address(base,i),tri(" ",value,")\n"));
+}
+fn harness() []u8 {
+    // 64..199 parameters, 256..319 source, 512..575 destination,
+    // 768..831 snapshot for asserting that input was never overwritten.
+    let b: Buf=buf();
+    add(&b,"  (func (export \"verify_steps\") (param $kind i32) (result i32)\n");
+    add(&b,"    (local $frame i32) (local $lane i32) (local $tool i32) (local $got f64)\n");
+    let parameters: Strings=split("0.016666666666666666 0 2 0.5 0.5 0.5 0.5 1 0.2 -2 1 0.7 -0.5 1 0.4 0.3 0.6"," ");
+    let i:i32=0;
+    while (i<parameters.n) { add(&b,store(64,i,tri("(f64.const ",parameters.data[i],")"))); i=i+1; }
+    i=0;
+    while (i<8) { add(&b,store(256,i,"(f64.const 0)")); i=i+1; }
+    add(&b,"    (loop $tick\n    (local.set $tool (i32.rem_u (local.get $frame) (i32.const 3)))\n");
+    add(&b,store(64,1,tri("(f64.mul ",load(64,0)," (f64.convert_i32_u (local.get $frame)))")));
+    i=0;
+    while (i<8) { add(&b,store(512,i,"(f64.const nan)")); add(&b,store(768,i,load(256,i))); i=i+1; }
+    add(&b,"    (drop (call $advance_surface (local.get $kind) (local.get $tool) (i32.const 1) (i32.const 1) (i32.const 64) (i32.const 256) (i32.const 512)))\n");
+    i=0;
+    while (i<8) {
+        add(&b,tri("    (if (i64.ne (i64.load ",address(256,i),") (i64.load "));
+        add(&b,tri(address(768,i),")) (then (return (i32.const ",cat(num(100+i),"))))\n"))); i=i+1;
+    }
+    add(&b,"    (local.set $lane (i32.const 0))\n    (loop $check\n");
+    add(&b,"    (local.set $got (f64.load (i32.add (i32.const 512) (i32.mul (i32.const 8) (local.get $lane)))))\n");
+    add(&b,"    (if (f64.ge (f64.abs (local.get $got)) (f64.const inf)) (then (return (i32.const 200))))\n");
+    add(&b,"    (if (f64.ne (local.get $got) (call $living_step (local.get $lane) (local.get $kind) (local.get $tool) ");
+    add(&b,load(64,0)); add(&b,load(64,1));
+    add(&b," (f64.const 0.5) (f64.const 0.5) (f64.const 2)\n");
+    // Each family owns its contact shape, including effective drag.
+    let channel:i32=0;
+    while (channel<3) {
+        add(&b,tri(" (call $living_brush (i32.const ",num(channel),") (local.get $kind) (local.get $tool) (f64.const 0.5) (f64.const 0.5)"));
+        i=3; while (i<12) { add(&b,load(64,i)); i=i+1; }
+        add(&b," (f64.const 2))\n"); channel=channel+1;
+    }
+    i=11; while (i<17) { add(&b,load(64,i)); i=i+1; }
+    i=0; while (i<8) { add(&b,load(256,i)); i=i+1; }
+    add(&b," (f64.const -1) (f64.const -1))) (then (return (i32.add (i32.const 1) (i32.add (local.get $lane) (i32.mul (local.get $frame) (i32.const 8)))))))\n");
+    add(&b,"    (local.set $lane (i32.add (local.get $lane) (i32.const 1)))\n    (br_if $check (i32.lt_u (local.get $lane) (i32.const 8))))\n");
+    i=0; while (i<8) { add(&b,store(256,i,load(512,i))); i=i+1; }
+    add(&b,"    (local.set $frame (i32.add (local.get $frame) (i32.const 1)))\n    (br_if $tick (i32.lt_u (local.get $frame) (i32.const 12))))\n");
+    i=0;
+    while (i<8) {
+        add(&b,tri("    (if (f64.ne ",load(256,i)," (f64.const 0)) (then (return (i32.const 0))))\n"));
+        i=i+1;
+    }
+    add(&b,"    (i32.const 201)))\n");
+    return text(b);
+}
+fn main() i32 {
+    if (supplied(1).len==0) { fail("Pass Greenhouse app.wasm [--wabt DIR] [--out DIR]"); }
+    let file: []u8=full_path(supplied(1));
+    let tools: []u8=full_path(parameter("--wabt","out/native/wabt/wabt-1.0.42/bin"));
+    let interp: []u8=required_tool(tools,"wasm-interp");
+    let base: []u8=full_path(parameter("--out","out/sylor-live"));
+    ensure(base); let work: []u8=temp_dir(base);
+    let wat: []u8=path(work,"greenhouse.wat"); let next: []u8=path(work,"checked.wasm");
+    release_events(interp,file);
+    run(tri(required_tool(tools,"wasm2wat")," --generate-names ",tri(quote(file)," -o ",quote(wat))));
+    let source: []u8=trim(read(wat));
+    if (contains(source,"(import ") || !ends(source,")")) { fail("Expected freestanding Greenhouse Wasm"); }
+    write(wat,tri(source[0..source.len-1],"\n",harness()));
+    run(tri(required_tool(tools,"wat2wasm")," ",tri(quote(wat)," -o ",quote(next))));
+    let launch: []u8=tri(interp," ",cat(quote(next)," -r verify_steps -a i32:"));
+    let kind:i32=0;
+    while (kind<14) { expect_i32(cat(launch,num(kind)),0); kind=kind+1; }
+    if (option("--keep")==0) { dispose_temp(work); }
+    _zag_println("✓ WABT matched 168 independent material steps, all 1,344 lanes and immutable source buffers");
+    return 0;
+}

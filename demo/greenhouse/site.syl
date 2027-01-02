@@ -1,0 +1,125 @@
+// Static website and layout. Event rules for all three hosts live in app.syl.
+@import("../../zk/site.syl") as ui
+
+pub fn meadow() ui.Finish {
+    let f: ui.Finish = ui.grass();
+    f.wind = 0.76;
+    f.height = 1.06;
+    f.tint = "#43701E";
+    f.paint = "#FFBC45";
+    return f;
+}
+
+pub fn sage() ui.Finish {
+    let f: ui.Finish = ui.grass();
+    f.wind = 0.44;
+    f.height = 0.77;
+    f.tint = "#386F56";
+    f.paint = "#ED7748";
+    return f;
+}
+
+pub fn silk() ui.Finish {
+    let f: ui.Finish = ui.velvet();
+    f.tint = "#6C4972";
+    f.height = 0.74;
+    return f;
+}
+
+pub fn glacier() ui.Finish { return ui.frost(); }
+pub fn ochre() ui.Finish { return ui.oil_paint(); }
+pub fn dunes() ui.Finish { return ui.sand(); }
+pub fn cove() ui.Finish { return ui.water(); }
+
+fn leaf() void {
+    ui.html("<svg aria-hidden=\"true\" viewBox=\"0 0 42 42\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20 37C21 25 26 17 36 6M20 32Q16 23 6 17M22 29C17 15 26 8 37 5C37 20 32 27 22 29ZM18 32C8 32 4 24 4 15C14 16 20 21 18 32Z\"/><path d=\"M25 23L25 16M27 19L32 18M14 27L9 26\"/></svg>");
+}
+
+fn header() void {
+    ui.html("<a class=\"skip\" href=\"#bench\">Skip to planting</a><header><a href=\"#top\" class=\"brand\">");
+    leaf();
+    ui.text("Glasshouse");
+    ui.html("</a><nav aria-label=\"Main\">");
+    ui.link("#bench","Potting bench");
+    ui.link("#journal","Journal");
+    ui.link("#materials","Materials");
+    ui.html("</nav><div class=\"display\">");
+    ui.settings();
+    ui.html("</div></header>\n");
+}
+
+fn bench() void {
+    ui.region("bench", "Potting bench");
+    ui.html("<div class=\"bench-layout\"><div class=\"form\">");
+    ui.collection("plants","plant_event","plant-name","auto");
+    ui.html("<div class=\"row\"><h2>Potting bench</h2>");
+    ui.action("swap","Swap beds");
+    ui.html("</div><div class=\"row plant-input\">");
+    ui.input("plant-name","Plant name","Maidenhair");
+    ui.toggle("auto","Auto-water","plant_water");
+    ui.html("</div>");
+    ui.layer("beds");
+    ui.button("meadow-bed", "Grow in meadow", "meadow", meadow());
+    ui.button("sage-bed", "Grow in moss", "sage", sage());
+    ui.end_layer();
+    ui.html("<div class=\"row brushbar\">");
+    ui.tools();
+    ui.html("<span data-tool-hint>Drag to brush. Click to grow.</span></div>");
+    ui.end_collection();
+    ui.html("</div><aside id=\"journal\" aria-label=\"Plant journal\"><div class=\"row\"><h2>Plant journal</h2><span data-count=\"plants\"></span></div>");
+    ui.entries("plants","Choose a bed to plant your first seedling.");
+    ui.html("</aside></div>");
+    ui.end_region();
+}
+
+fn materials() void {
+    ui.region("materials","Material library");
+    ui.html("<div class=\"row\"><h2>Material library</h2><div class=\"playback\">");
+    ui.action("pause","Pause motion");
+    ui.action("reset","Reset");
+    ui.html("</div></div>");
+    ui.paragraph("Use the same brush across different surfaces. Follow the way each one settles.");
+    ui.layer("samples");
+    ui.button("tufts", "Meadow", "meadow", meadow());
+    ui.button("pigment", "Oil paint", "ochre", ochre());
+    ui.button("pool", "Water", "cove", cove());
+    ui.button("ripple", "Sand", "dunes", dunes());
+    ui.button("fabric", "Velvet", "silk", silk());
+    ui.button("dew", "Frost", "glacier", glacier());
+    ui.end_layer();
+    ui.html("<div class=\"row brushbar\">");
+    ui.tools();
+    ui.html("<span>Selected <strong data-selection>Meadow</strong></span></div>");
+    ui.end_region();
+
+    ui.region("gate","Frost behavior");
+    ui.html("<div data-gate=\"plant_ready\"><div><h2>Frost on glass</h2>");
+    ui.paragraph("Try an ordinary button or require a clear window before it opens. Wipe the frost or set the amount with the slider.");
+    ui.html("<label class=\"k-toggle\"><input type=\"checkbox\" role=\"switch\" data-require><span>Require 60% clear</span></label></div><div>");
+    ui.layer("gate");
+    ui.button("window", "Open window", "glacier", glacier());
+    ui.end_layer();
+    ui.html("<label class=\"clearance\"><span data-coverage>0% clear</span><input aria-label=\"Clear frost\" type=\"range\" min=\"0\" max=\"100\" value=\"0\"></label>");
+    ui.html("<p class=\"open\" data-unlocked hidden>The window is open. Press again to close it.</p></div></div>");
+    ui.end_region();
+}
+
+pub fn main() i32 {
+    ui.page("Glasshouse · An interactive garden", "Plant a seedling and explore living surfaces, from windblown grass to frost on glass.", "en");
+    ui.html("<div id=\"top\" class=\"shell\">");
+    header();
+    ui.html("<main><section class=\"hero\" aria-labelledby=\"hero-title\"><img src=\"./assets/fern.webp\" fetchpriority=\"high\" width=\"1983\" height=\"793\" alt=\"A newly unfurled fern catching the morning light\">");
+    ui.html("<div><p class=\"kicker\">The interactive garden</p><h1 id=\"hero-title\">A place to <em>grow.</em></h1>");
+    ui.link("#bench","Start planting");
+    ui.html("</div></section>");
+    bench();
+    materials();
+    ui.html("</main><footer><span>");
+    leaf();
+    ui.text("Glasshouse");
+    ui.html("</span><small>Made with Kintsura and Sylor</small>");
+    ui.link("#top","Back to top ↑");
+    ui.html("</footer></div>");
+    ui.end_page();
+    return 0;
+}

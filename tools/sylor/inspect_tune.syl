@@ -1,0 +1,190 @@
+// Opt-in numeric parameters in an authored law or lighting formula.
+@import("inspect_source.syl")
+
+struct Functions { names: Strings, bodies: Strings, starts: Strings, ends: Strings }
+fn function_spans(code: []u8) Functions {
+    let fs: Functions=Functions{.names=strings(),.bodies=strings(),.starts=strings(),.ends=strings()};
+    let i: i32=next_word(code,0,"fn");
+    while (i>=0) {
+        let j: i32=skip_ws(code,i+2);
+        let k: i32=word_end(code,j);
+        let a: i32=seek(code,k,"{");
+        if (a<0) { break; }
+        let z: i32=block_end(code,a);
+        if (z<0) { break; }
+        append(&fs.names,code[j..k]); append(&fs.bodies,code[a+1..z]);
+        append(&fs.starts,num(a+1)); append(&fs.ends,num(z));
+        i=next_word(code,z+1,"fn");
+    }
+    return fs;
+}
+fn contains_call(code: []u8,name: []u8) bool {
+    let i: i32=next_word(code,0,name);
+    while (i>=0) {
+        if (at(code,skip_ws(code,i+name.len))==40) { return true; }
+        i=next_word(code,i+name.len,name);
+    }
+    return false;
+}
+fn shade_tags(fs: Functions,name: []u8,published: Strings) []u8 {
+    // Walk from the declaration to its callers to include shared helper inputs.
+    let seen: Strings=strings(); let tags: Strings=strings();
+    append(&seen,name);
+    let i: i32=0;
+    while (i<seen.n) {
+        let child: []u8=seen.data[i]; i=i+1;
+        let j: i32=0;
+        while (j<fs.names.n) {
+            let fn_name: []u8=fs.names.data[j];
+            if (position(seen,fn_name)<0 && contains_call(fs.bodies.data[j],child)) { append(&seen,fn_name); }
+            j=j+1;
+        }
+    }
+    i=0;
+    while (i<published.n) {
+        let key: []u8=published.data[i]; i=i+1;
+        if (starts(key,0,"shade_") && position(seen,key)>=0) {
+            let number: []u8=key[6..key.len];
+            let n: JsonIntResult=json_parse_int(number);
+            if (n.ok==1 && n.value>=1 && n.value<=255) { append(&tags,number); }
+        }
+    }
+    return tri("[",join(tags,","),"]");
+}
+fn tune_uses(code: []u8,from: i32,end: i32,line: i32,name: []u8) []u8 {
+    let uses: Strings=strings(); let i: i32=from; let n: i32=line;
+    while (i<end) {
+        let j: i32=seek(code,i,"\n"); if (j<0 || j>end) { j=end; }
+        let src: []u8=trim(code[i..j]);
+        if (next_word(src,0,name)>=0) {
+            append(&uses,cat(tri("{\"line\":",num(n),",\"expression\":"),cat(json(src),"}")));
+        }
+        i=j+1; n=n+1;
+    }
+    return tri("[",join(uses,","),"]");
+}
+fn tune_words(raw: []u8,where: []u8) Strings {
+    let xs: Strings=strings();
+    let i: i32=skip_ws(raw,0);
+    while (i<raw.len) {
+        let a: i32=i;
+        if (at(raw,i)==34) {
+            i=json_string_end(raw,a);
+            if (i<0) { fail(cat(where,"Unterminated annotation string")); }
+            let v: JsonStringResult=json_parse_string(raw[a..i]);
+            if (v.ok==0 || xs.n<3) { fail(cat(where,"Check the @tune values")); }
+            append(&xs,json(v.value));
+        } else {
+            while (i<raw.len && at(raw,i)>32) { i=i+1; }
+            let raw_value: []u8=raw[a..i];
+            let number: JsonFloatResult=json_parse_float(raw_value);
+            if (number.ok==0 || xs.n>=3) { fail(cat(where,"Use three numbers followed by optional quoted text")); }
+            append(&xs,raw_value);
+        }
+        i=skip_ws(raw,i);
+    }
+    if (xs.n<3 || xs.n>5) { fail(cat(where,"Use @tune min max step \"unit\" \"help\"")); }
+    while (xs.n<5) { append(&xs,"\"\""); }
+    return xs;
+}
+fn tune_marker(line: []u8) i32 {
+    let i: i32=0;
+    while (i<line.len) {
+        if (starts(line,i,"//")) {
+            let marker: i32=skip_ws(line,i+2);
+            if (starts(line,marker,"@tune") && !word(at(line,marker+5))) { return i; }
+            return -1;
+        }
+        if (at(line,i)==34) {
+            i=json_string_end(line,i); if (i<0) { return -1; }
+        } else { i=i+1; }
+    }
+    return -1;
+}
+struct Formula { description: []u8, after: []u8 }
+fn tune_formula(source: []u8,file: []u8,doc: JsonDocument,changes: i32) Formula {
+    let light: bool=eq(file,"shade.syl");
+    let code: []u8=syl_code(source);
+    let fs: Functions=function_spans(code);
+    let published: Strings=public_functions(code);
+    let keys: Strings=strings();
+    if (changes>=0) { keys=edit_keys(doc,changes); }
+    let copy: Buf=buf(); let cursor: i32=0;
+    let fields: Strings=strings(); let seen: Strings=strings();
+    let i: i32=0; let n: i32=0;
+    while (i<source.len) {
+        let e: i32=seek(source,i,"\n"); if (e<0) { e=source.len; }
+        let a: i32=i; i=e+1; n=n+1;
+        let s: []u8=source[a..e];
+        if (!contains(s,"@tune")) { continue; }
+        let pos: i32=tune_marker(s);
+        if (pos<0 || (eq(trim(code[a..e]),"") && !starts(trim(s),0,"//"))) { continue; }
+        let where: []u8=cat(tri(file," line ",num(n))," · ");
+        let message: []u8=cat(where,"Use let rate: f64 = 2.0; // @tune 0.1 8 0.1 \"1/s\" \"Drying rate\"");
+        let start: i32=skip_ws(s,0);
+        if (!starts(s,start,"let") || at(s,start+3)>32) { fail(message); }
+        let j: i32=skip_ws(s,start+3); let k: i32=word_end(s,j);
+        let name: []u8=s[j..k];
+        if (!simple_id(name)) { fail(message); }
+        let op: i32=seek(s,k,"=");
+        let stop: i32=seek(s,op,";");
+        if (op<0 || stop<0 || stop>=pos || !eq(compact_code(s[k..op]),":f64") ||
+                skip_ws(s,stop+1)!=pos) { fail(message); }
+        let first: i32=skip_ws(s,op+1); let past: i32=left_space(s,stop);
+        if (first>=past) { fail(message); }
+        let raw: []u8=s[first..past]; let literal: []u8=compact_code(raw);
+        if (starts(literal,0,"0.0-")) { literal=cat("-",literal[4..literal.len]); }
+        let initial: JsonFloatResult=json_parse_float(literal);
+        if (initial.ok==0 || !contains(literal,".")) { fail(message); }
+        if (position(seen,name)>=0) { fail(cat(where,"Give each @tune parameter a unique name.")); }
+        append(&seen,name);
+        let params: Strings=tune_words(s[skip_ws(s,pos+2)+5..s.len],where);
+        let low: i64=decimal_units(params.data[0]); let high: i64=decimal_units(params.data[1]);
+        let step: i64=decimal_units(params.data[2]); let value: i64=decimal_units(literal);
+        if (low>=high || step<=0 || value<low || value>high || (high-low)%step!=0 || (value-low)%step!=0) {
+            fail(cat(where,"Choose a positive step that reaches the initial value and maximum from the minimum."));
+        }
+        let fn_index: i32= -1; j=0;
+        while (j<fs.names.n) {
+            if (_zag_str_to_i64(fs.starts.data[j])<=a && _zag_str_to_i64(fs.ends.data[j])>a) { fn_index=j; }
+            j=j+1;
+        }
+        if (fn_index<0) { fail(cat(where,"Place @tune inside a function.")); }
+        let owner: []u8=fs.names.data[fn_index];
+        let end: i32=_zag_str_to_i64(fs.ends.data[fn_index]) as i32;
+        let body: []u8=fs.bodies.data[fn_index];
+        let shadow: i32=0; j=next_word(body,0,name);
+        while (j>=0) {
+            if (at(body,skip_ws(body,j+name.len))==58) { shadow=shadow+1; }
+            j=next_word(body,j+name.len,name);
+        }
+        if (shadow!=1) { fail(cat(where,"Avoid shadowing a parameter.")); }
+        let info: Buf=buf(); add(&info,"{\"name\":"); add(&info,json(name));
+        add(&info,",\"file\":"); add(&info,json(file)); add(&info,",\"line\":"); add(&info,num(n));
+        add(&info,",\"function\":"); add(&info,json(owner)); add(&info,",\"expression\":"); add(&info,json(raw));
+        add(&info,",\"default\":"); add(&info,literal); add(&info,",\"min\":"); add(&info,params.data[0]);
+        add(&info,",\"max\":"); add(&info,params.data[1]); add(&info,",\"step\":"); add(&info,params.data[2]);
+        add(&info,",\"unit\":"); add(&info,params.data[3]); add(&info,",\"help\":"); add(&info,params.data[4]);
+        add(&info,",\"uses\":"); add(&info,tune_uses(code,i,end,n+1,name));
+        if (light) { add(&info,",\"tags\":"); add(&info,shade_tags(fs,owner,published)); }
+        add(&info,"}"); append(&fields,text(info));
+        if (position(keys,name)>=0) {
+            let edit: JsonValue=member(doc,changes,name);
+            if (edit.kind!=json_kind_number()) { fail(cat(name," needs a finite number")); }
+            let next: i64=decimal_units(edit.text);
+            if (next<low || next>high || (next-low)%step!=0) {
+                fail(cat(tri("Choose ",name," from "),cat(tri(params.data[0]," to ",params.data[1]),cat(" in steps of ",params.data[2]))));
+            }
+            add(&copy,source[cursor..a+first]); add(&copy,decimal_literal(next,true)); cursor=a+past;
+        }
+    }
+    i=0;
+    while (i<keys.n) {
+        if (position(seen,keys.data[i])<0) { fail(cat("Choose one or more named @tune parameters from ",file)); }
+        i=i+1;
+    }
+    add(&copy,source[cursor..source.len]);
+    let result: []u8=tri("{\"fields\":[",join(fields,","),"]");
+    if (!light) { result=cat(result,cat(",\"tagged\":",json_stringify_bool((position(published,"living_effect")>=0) as i32))); }
+    return Formula{.description=cat(result,"}"),.after=text(copy)};
+}

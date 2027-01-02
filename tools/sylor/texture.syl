@@ -1,0 +1,89 @@
+// Encode linear RGB8 texture data directly. Deliberately omit color
+// profiles, exif and transfer curves so slopes and labels survive upload.
+@import("deflate.syl")
+@import("../../core/math.syl") as m
+
+fn big32(b: *Buf, n: i64) void {
+    byte(b,((n>>24)&255) as i32);
+    byte(b,((n>>16)&255) as i32);
+    byte(b,((n>>8)&255) as i32);
+    byte(b,(n&255) as i32);
+}
+
+fn chunk(b: *Buf, name: []u8, payload: []u8) void {
+    big32(b,payload.len as i64);
+    let offset: i32=b.*.n;
+    add(b,name);
+    add(b,payload);
+    let span: []u8=text(b.*);
+    let digest: i64=checksum_crc32(span[offset..span.len]);
+    big32(b,digest);
+}
+
+fn component8(x: f64) u8 {
+    if (x<=0.0) { return 0; }
+    if (x>=255.0) { return 255; }
+    return ((x+0.5) as i32) as u8;
+}
+
+fn reduced_row(pixels: *u8, x: i32, y: i32, pitch: i32, mode: i32) i32 {
+    let i: i32=y*pitch+x;
+    let a: i32=pixels[i] as i32;
+    if (mode==1 && x>=3) { return (a-(pixels[i-3] as i32))&255; }
+    if (mode==2 && y>=1) { return (a-(pixels[i-pitch] as i32))&255; }
+    return a;
+}
+
+fn texture_png(w: i32,h: i32,pixels: *u8) []u8 {
+    if (w<=0||h<=0||w>8192||h>8192) { fail("Invalid optical data resolution"); }
+    let pitch: i32=w*3;
+    let rows: Buf=buffer(h*(pitch+1));
+    let y: i32=0;
+    while (y<h) {
+        let mode: i32=0;
+        let best: i32=2147483647;
+        let filter: i32=0;
+        while (filter<3) {
+            let score: i32=0;
+            let x: i32=0;
+            while (x<pitch) {
+                let v: i32=reduced_row(pixels,x,y,pitch,filter);
+                if (v>127) { v=256-v; }
+                score=score+v;
+                x=x+1;
+            }
+            if (score<best) { mode=filter; best=score; }
+            filter=filter+1;
+        }
+        byte(&rows,mode);
+        let i: i32=0;
+        while (i<pitch) {
+            byte(&rows,reduced_row(pixels,i,y,pitch,mode));
+            i=i+1;
+        }
+        y=y+1;
+    }
+    let z: Buf=buf();
+    byte(&z,120); byte(&z,1); add(&z,deflated(text(rows)));
+    big32(&z,checksum_adler32(text(rows)));
+    let hdr: Buf=buf();
+    big32(&hdr,w as i64); big32(&hdr,h as i64);
+    byte(&hdr,8); byte(&hdr,2);
+    byte(&hdr,0); byte(&hdr,0); byte(&hdr,0);
+    let png: Buf=buffer(z.n+99);
+    byte(&png,137); add(&png,"PNG"); byte(&png,13); byte(&png,10); byte(&png,26); byte(&png,10);
+    chunk(&png,"IHDR",text(hdr));
+    chunk(&png,"IDAT",text(z));
+    chunk(&png,"IEND","");
+    return text(png);
+}
+
+struct RandomSource { x: i64 }
+fn uniform(r: *RandomSource) f64 {
+    let t: i64=(r.*.x*48271)%2147483647;
+    r.*.x=t;
+    return (t as f64)/2147483647.0;
+}
+fn spread(r: *RandomSource, lo: f64, hi: f64) f64 {
+    return lo+(hi-lo)*uniform(r);
+}

@@ -1,0 +1,6 @@
+// Keep existing eight-argument rules working on all hosts.
+pub fn living_apply(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    return living_unit(living_rule(kind, dt, time, u, v, touch, press, memory));
+}

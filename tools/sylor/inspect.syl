@@ -1,0 +1,75 @@
+// Run a local preview or an inspector on the same Sylor site build.
+@import("inspect_session.syl")
+@import("inspect_http.syl")
+
+fn inspect_editor(work: []u8) Editor {
+    let root: []u8=kit_root();
+    let project: []u8="";
+    let rule: []u8="";
+    let i: i32=2;
+    while (i<_zag_argc()) {
+        let key: []u8=supplied(i); i=i+1;
+        if (eq(key,"--profile")) { continue; }
+        if (in_words(" --compiler --rule --port ",key)) {
+            let value: []u8=supplied(i); i=i+1;
+            if (value.len==0) { fail(cat("Expected a value for ",key)); }
+            if (eq(key,"--rule")) { rule=full_path(value); }
+        } else if (starts(key,0,"-") || project.len>0) { fail(cat("Unexpected argument ",key)); }
+        else { project=full_path(key); }
+    }
+    if (project.len==0) {
+        project=full_path(".");
+        if (!exists(path(project,"site.syl"))) { project=path(root,"demo/greenhouse"); }
+    }
+    let e: Editor=Editor{.work=work,.root=root,.project=project,.compiler=find_compiler(root),.rule=rule,
+        .inspector=eq(supplied(1),"inspect"),.profile=option("--profile")>0};
+    write(scratch(e,"root"),e.root); write(scratch(e,"project"),e.project);
+    write(scratch(e,"compiler"),e.compiler); write(scratch(e,"rule"),e.rule);
+    write(scratch(e,"profile"),boolean(e.profile));
+    return e;
+}
+fn handle_edit(work: []u8,action: []u8) void {
+    let e: Editor=Editor{.work=work,.root=read(path(work,"root")),.project=read(path(work,"project")),
+        .compiler=read(path(work,"compiler")),.rule=read(path(work,"rule")),.inspector=true,
+        .profile=eq(read(path(work,"profile")),"true")};
+    let doc: JsonDocument=json_parse_value(read(scratch(e,"request.json")));
+    let result: []u8=session_request(e,action,doc);
+    write(scratch(e,"response.json"),result);
+    json_document_free(&doc);
+}
+fn main() i32 {
+    let mode: []u8=supplied(1);
+    if (eq(mode,"--describe")) {
+        let doc: JsonDocument=json_parse_value("{}");
+        let formula: Formula=tune_formula(read(supplied(2)),supplied(3),doc,-1);
+        _zag_println(formula.description);
+        json_document_free(&doc); return 0;
+    }
+    if (eq(mode,"--request")) { handle_edit(supplied(2),supplied(3)); return 0; }
+    if (!in_words(" serve inspect run ",mode)) {
+        _zag_println("Usage: kintsura-inspect inspect|serve [PROJECT] [--port N] [--compiler PATH] [--rule PATH] [--profile]");
+        return 0;
+    }
+    let port: JsonIntResult=json_parse_int(parameter("--port","0"));
+    if (port.ok==0 || port.value<0 || port.value>65535) { fail("Choose --port 0 to 65535"); }
+    let work: []u8=temp_dir("/tmp");
+    if (eq(mode,"serve") && option("--dist")>0) {
+        let dir: []u8=full_path(parameter("--dist",""));
+        if (is_link(dir) || !exists(path(dir,"index.html")) ||
+            _zag_exec_cmd(tri("test -z \"$(find ",quote(dir)," ! -type d ! -type f -print -quit)\""))!=0) {
+            dispose_temp(work); fail("Choose a compiled website containing regular files and index.html");
+        }
+        cp_folder(dir,path(work,"live"));
+        serve_http(work,port.value as i32,false,"");
+        dispose_temp(work); return 0;
+    }
+    let e: Editor=inspect_editor(work);
+    let key: []u8="";
+    if (e.inspector) { key=snapshot(e).key; }
+    rebuild_preview(e,key);
+    let worker: []u8=tri(quote(inspector_exe())," --request ",quote(work));
+    worker=cat(worker,tri(" > ",quote(scratch(e,"error.log"))," 2>&1"));
+    serve_http(work,port.value as i32,e.inspector,worker);
+    dispose_temp(work);
+    return 0;
+}

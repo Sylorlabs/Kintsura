@@ -1,0 +1,9 @@
+[
+  {"id":"cabochon","ticks":17,"at":[0.31,0.36]},
+  {"id":"channel","ticks":24,"start":[0.13,0.46],"end":[0.87,0.46]},
+  {"id":"channel","ticks":22,"start":[0.87,0.46],"end":[0.13,0.46]},
+  {"id":"channel","ticks":9,"at":[0.52,0.46]},
+  {"rest":90},
+  {"id":"cabochon","ticks":11,"at":[0.65,0.52]},
+  {"rest":150}
+]

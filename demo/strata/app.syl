@@ -1,0 +1,3 @@
+pub fn collect(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    return value + 1;
+}

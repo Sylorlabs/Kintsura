@@ -7,7 +7,7 @@ case "${1:---bench}" in
     *) echo "usage: $0 [--test | --bench]" >&2; exit 2 ;;
 esac
 mkdir -p out
-"${ZNC:-../Sylor/zag-poc/znc}" "$src" --no-zagd --analyze-strict --dynamic \
+"${ZNC:-${ARCHIMEDES:-../Sylor/zag-poc/znc}}" "$src" --no-zagd --no-foreground-cache --analyze-strict --dynamic \
     --needed libEGL.so.1 --needed libGLESv2.so.2 -o "$bin"
 export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"
 exec "$bin"

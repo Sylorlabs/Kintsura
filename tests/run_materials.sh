@@ -2,7 +2,7 @@
 # Build every fixture from scratch. No window system or GPU required.
 set -eu
 cd "$(dirname "$0")/.."
-ZNC=$(command -v "${ZNC:-$PWD/../Sylor/zag-poc/znc}") || {
+ZNC=$(command -v "${ARCHIMEDES:-${ZNC:-$PWD/out/toolchain-fields/archimedes}}") || {
     echo "Set ZNC to the path to the Sylor compiler." >&2
     exit 1
 }
@@ -20,12 +20,12 @@ for src in tests/w3_math.syl tests/w3_glass.syl tests/material.syl tests/nature.
 do
     echo "== $src =="
     bin="$work/$(basename "$src" .syl)"
-    "$ZNC" "$src" --no-zagd --analyze-strict -o "$bin"
+    "$ZNC" "$src" --no-zagd --no-foreground-cache --analyze-strict -o "$bin"
     "$bin" || { code=$?; echo "$src failed ($code)" >&2; exit "$code"; }
 done
-python3 tests/check_study.py
-python3 tests/check_presets.py
-python3 tests/check_live.py
+tools/legacy.sh check-study
+tools/legacy.sh check-presets
+tools/legacy.sh check-live
 node tests/flow_web.js
-python3 tests/check_optics_mutations.py
+tools/legacy.sh check-optics
 echo "Material checks passed"

@@ -1,0 +1,569 @@
+--- a/web/living/renderer.mjs
++++ b/web/living/renderer.mjs
+@@ -2,6 +2,8 @@
+ 
+ const glsl = '#version 300 es\n';
+ const stride = 16;
++const minPairs = 16;  // Avoid an extra program and staging for small groups.
++const rectStride = 5; // slot, left, top, width, height
+ const rgb = (dest, offset, hex) => {
+   const color = Number.parseInt(hex.slice(1),16);
+   dest[offset] = (color >> 16) / 255;
+@@ -9,12 +11,13 @@
+   dest[offset+2] = (color & 255) / 255;
+ };
+ 
+-export function link(g, light=fragment) {
++export function link(g, light=fragment, pairs=false) {
+   const p = g.createProgram();
+   try {
+     for (const [kind, code] of [[g.VERTEX_SHADER,vertex], [g.FRAGMENT_SHADER,light]]) {
+       const s = g.createShader(kind);
+-      g.shaderSource(s,glsl+"#define KINTSURA_SPLIT\n"+code);
++      const variant=pairs && kind===g.VERTEX_SHADER ? '#define KINTSURA_PAIRS\n' : '';
++      g.shaderSource(s,glsl+"#define KINTSURA_SPLIT\n"+variant+code);
+       g.compileShader(s);
+       g.attachShader(p,s);
+       g.deleteShader(s);
+@@ -60,8 +63,13 @@
+     if (!this.strip || this.width > limit) throw RangeError('This material layer exceeds the texture limit');
+     this.ext = g.getExtension('EXT_disjoint_timer_query_webgl2');
+     this.pending = [];
+-    this.program=link(g,this.light);
+-    this.split = this.texture = this.coat = this.coating = null;
++    this.compact=this.pairQueue=this.staleBounds=null;
++    this.extra=0;
++    this.program=this.standardProgram=link(g,this.light);
++    this.pairProgram=null;
++    this.failedPairs=false;
++    this.split=this.pairs=null;
++    this.texture=this.pixels=this.coat=this.coating=this.bare=null;
+     g.enable(g.BLEND);
+     g.blendFunc(g.ONE,g.ONE_MINUS_SRC_ALPHA);
+     this.buffer = g.createBuffer();
+@@ -92,17 +100,56 @@
+     g.bindBuffer(g.ARRAY_BUFFER,this.buffer);
+     g.bufferData(g.ARRAY_BUFFER,this.entries.byteLength,g.DYNAMIC_DRAW);
+   }
+-  activate(split) {
+-    if (this.split===split) return;
++  activate(split,transfer,items,invalid) {
++    // The address has 16 bits for an absolute RG texel index, 5 for
++    // each horizontal field and 4 for each vertical field. The extra
++    // quarter strip fits both the index and the existing GL size limit.
++    let pairs=split && transfer && !this.failedPairs && this.capacity>=minPairs &&
++      this.strip===this.capacity && this.cols===32 && this.rows<=16 &&
++      this.capacity*this.cols*this.rows<=49152;
++    if (pairs && (!this.compact || invalid)) {
++      // Leave a populated split atlas alone on a sparse edit. A recycled
++      // layer may have lost its fibres and can give up its extra rows.
++      const partial=this.split && this.texture && !this.compact && !invalid;
++      let fibres=0;
++      if (this.compact || items.length===this.capacity) {
++        for (const item of items) {
++          if (!item.visible || (partial && !item.record.dirty)) continue;
++          const kind=item.record.recipe.kind;
++          if ((kind===0 || kind===5) && ++fibres>=minPairs) break;
++        }
++      }
++      pairs=fibres>=minPairs;
++    }
++    if (this.split===split && this.pairs===pairs) return;
++    this.pairs=pairs;
+     this.dropTextures();
+     this.split=split;
++    this.program=this.standardProgram;
+     this.bindUniforms();
++  }
++  usePairs() {
++    // Link only when a batch will actually use the second program. Keep
++    // the original available for reference lock and priority changes.
++    if (this.program===this.pairProgram) return true;
++    if (!this.pairProgram) {
++      try { this.pairProgram=link(this.context,this.light,true); }
++      catch {
++        this.failedPairs=true;
++        return false;
++      }
++    }
++    this.program=this.pairProgram;
++    this.bindUniforms();
++    return true;
+   }
+   bindUniforms() {
+     const {context:g,split}=this;
+     this.count=g.getUniformLocation(this.program,'uBlades');
+     this.viewport=g.getUniformLocation(this.program,'uViewport');
+     g.useProgram(this.program);
++    // A lens may have been evicted while this program was inactive.
++    if (this.photos) g.uniform1i(g.getUniformLocation(this.program,'uScene'),0);
+     g.uniform2i(g.getUniformLocation(this.program,'uGrid'),this.cols,this.rows);
+     g.uniform1i(g.getUniformLocation(this.program,'uState'),0);
+     g.uniform1i(g.getUniformLocation(this.program,'uCoating'),split?1:0);
+@@ -127,8 +174,17 @@
+       this.coating=new Float32Array(cells*4);
+       this.bare=new Uint8Array(this.capacity);
+       this.coat=this.makeTexture(g.TEXTURE1,g.RGBA32F,this.height/2);
+-      this.pixels=new Float32Array(cells*2);
+-      this.texture=this.makeTexture(g.TEXTURE0,g.RG32F,this.height/2);
++      // A short continuation of the XY rows can carry a stream of
++      // [tip,wet] pairs. Keep every address exact in float attributes.
++      const h=this.height/2;
++      if (this.pairs) {
++        this.compact=new Uint32Array(this.capacity*2);
++        this.staleBounds=new Uint8Array(this.capacity*4);
++        this.pairQueue=new Uint16Array(this.capacity*rectStride);
++        this.extra=Math.ceil(h/4);
++      }
++      this.pixels=new Float32Array((cells+this.extra*this.cols)*2);
++      this.texture=this.makeTexture(g.TEXTURE0,g.RG32F,h+this.extra);
+     } else {
+       this.pixels=new Float32Array(cells*8);
+       this.texture=this.makeTexture(g.TEXTURE0,g.RGBA32F,this.height);
+@@ -138,11 +194,14 @@
+     if (this.texture) this.context.deleteTexture(this.texture);
+     if (this.coat) this.context.deleteTexture(this.coat);
+     this.texture=this.pixels=this.coat=this.coating=this.bare=null;
++    this.compact=this.pairQueue=this.staleBounds=null;
++    this.extra=0;
+   }
+   get memory() {
+     // Known payloads only. Does not claim to include driver-private copies.
+-    return {atlas:this.texture?this.width*this.height*(this.split?12:16):0,
+-      staging:(this.pixels?.byteLength || 0)+(this.coating?.byteLength||0)+
++    return {atlas:this.texture?this.width*this.height*(this.split?12:16)+this.extra*this.cols*8:0,
++      staging:(this.compact?.byteLength||0)+(this.pairQueue?.byteLength||0)+(this.staleBounds?.byteLength||0)+
++        (this.pixels?.byteLength||0)+(this.coating?.byteLength||0)+
+         (this.bare?.byteLength||0)+this.entries.byteLength+(this.indexBytes||0),
+       photos:this.photos?.bytes||0,color:this.canvas.width*this.canvas.height*4};
+   }
+@@ -165,7 +224,8 @@
+     this.trim();
+     if (!g) return;
+     for (const {query} of this.pending) g.deleteQuery(query);
+-    g.deleteProgram(this.program);
++    g.deleteProgram(this.standardProgram);
++    if (this.pairProgram) g.deleteProgram(this.pairProgram);
+     g.deleteBuffer(this.buffer);
+     g.deleteBuffer(this.indices);
+     g.getExtension('WEBGL_lose_context')?.loseContext();
+@@ -207,6 +267,9 @@
+   packSplit({slot,record},crop) {
+     const v=record.read, xy=this.pixels, coat=this.coating;
+     let changed=false, bare=true;
++    const old=this.compact?.[slot*2+1];
++    const kind=record.recipe.kind;
++    let eligible=this.wholeStrip && (kind===0 || kind===5);
+     let left=this.cols,right=-1,first=-1,last=-1;
+     for (let i=0,j=slot*v.length/4,b=j*2;i<v.length;i+=8,j+=2,b+=4) {
+       xy[j]=v[i];xy[j+1]=v[i+1];
+@@ -216,6 +279,7 @@
+       if (x!==coat[b] || y!==coat[b+1] || z!==coat[b+2] || w!==coat[b+3]) {
+         coat[b]=x;coat[b+1]=y;coat[b+2]=z;coat[b+3]=w;
+         if (crop) {
++          if (x!==0 || w!==0) eligible=false;
+           const cell=i/8, col=cell%this.cols;
+           left=Math.min(left,col);
+           right=Math.max(right,col);
+@@ -223,20 +287,120 @@
+           last=cell;
+         }
+         changed=true;
++      } else if (eligible && (x!==0 || y!==0 || z!==0 || w!==0)) {
++        // A nonempty unchanged cell might be outside the changed bounds.
++        eligible=false;
+       }
+     }
+     this.bare[slot]=bare;
++    // A new sheet or tagged recipe can reuse the numerical lanes of a
++    // fibre. Its fragment shader must receive a regular atlas origin.
++    if (old && kind!==0 && kind!==5) {
++      this.compact[slot*2+1]=0;
++      return true;
++    }
++    if (!changed && old && this.wholeStrip) {
++      // Retain an unchanged neighbour only if coalescing saves bytes.
++      const x=this.compact[slot*2],y=old-1;
++      this.retainedCells+=(((x>>5)&31)+1)*(((y>>4)&15)+1);
++    }
+     if (changed && crop) {
+       const top=Math.floor(first/this.cols);
+       const w=right-left+1,h=Math.floor(last/this.cols)-top+1;
+-      // Dense updates still join the normal runs. A patch includes newly
+-      // empty texels so a cleared mark cannot survive a later slot change.
+-      if (w!==this.cols || h!==this.rows) {
+-        this.uploadPatch(slot,left,top,w,h);
++      // Queue only complete two-lane rectangles. Defer assigning offsets
++      // until we know whether an unchanged owner still needs its old data.
++      if (eligible && !bare && w*h>1 && w*h<this.cols*this.rows &&
++          this.pairCells+w*h<=this.extra*this.cols) {
++        const q=this.pairQueue,k=this.queueLength;
++        q[k]=slot;q[k+1]=left;q[k+2]=top;q[k+3]=w;q[k+4]=h;
++        this.queueLength+=rectStride;
++        this.pairCells+=w*h;
+         return false;
+       }
++      return this.patchOrTile(slot,left,top,w,h);
+     }
+     return changed;
++  }
++  patchOrTile(slot,left,top,w,h) {
++    if (this.compact?.[2*slot+1]) {
++      // The regular atlas still has its pre-stream values. Their support
++      // is contained in the first rectangle. Include the previous compact
++      // rectangle and today's changes, including all freshly cleared cells.
++      const s=this.staleBounds,k=4*slot;
++      const x=this.compact[2*slot],y=this.compact[2*slot+1]-1;
++      const prevX=x&31,prevY=y&15,prevW=((x>>5)&31)+1,prevH=((y>>4)&15)+1;
++      // A single tip or wetness edit inside the current rectangle can
++      // stay in place. An eventual demotion still repairs that rectangle.
++      if (w===1 && h===1 && !this.wholeStrip) {
++        const u=left-prevX,v=top-prevY;
++        const b=((slot*this.rows+top)*this.cols+left)*4;
++        if (u>=0 && u<prevW && v>=0 && v<prevH &&
++            this.coating[b]===0 && this.coating[b+3]===0) {
++          const g=this.context, i=(y>>8)+v*prevW+u;
++          g.texSubImage2D(g.TEXTURE_2D,0,i&31,i>>5,1,1,g.RG,g.FLOAT,this.coating,b+1);
++          this.stats.uploadBytes+=8;
++          this.stats.uploads++;
++          this.stats.coatingPatches++;
++          this.stats.coatingBytesSaved+=this.cols*this.rows*16-8;
++          return false;
++        }
++      }
++      const right=Math.max(left+w,s[k+2],prevX+prevW);
++      const bottom=Math.max(top+h,s[k+3],prevY+prevH);
++      left=Math.min(left,s[k],prevX);
++      top=Math.min(top,s[k+1],prevY);
++      w=right-left;h=bottom-top;
++      this.compact[2*slot+1]=0;
++    }
++    if (w===this.cols && h===this.rows) return true;
++    this.uploadPatch(slot,left,top,w,h);
++    return false;
++  }
++  flushPairs() {
++    const {pixels,coating,compact,pairQueue:q,cols,rows,stats}=this;
++    const count=this.pairCells+this.retainedCells;
++    const rounded=Math.ceil(count/cols)*cols;
++    // Never link an optional program for isolated edits. When neighbours
++    // would cost more than the original patches, keep the original path.
++    if (this.queueLength<minPairs*rectStride || rounded>this.extra*cols ||
++        rounded>2*this.pairCells || !this.usePairs()) {
++      for (let k=0;k<this.queueLength;k+=rectStride)
++        if (this.patchOrTile(q[k],q[k+1],q[k+2],q[k+3],q[k+4])) this.upload(q[k],q[k],true);
++      this.pairCells=0;
++      return;
++    }
++    let offset=cols*rows*this.capacity,k=0;
++    for (let slot=0;slot<this.capacity;slot++) {
++      let left,top,w,h;
++      if (k<this.queueLength && q[k]===slot) {
++        left=q[k+1];top=q[k+2];w=q[k+3];h=q[k+4];k+=rectStride;
++        if (!compact[2*slot+1]) {
++          const s=this.staleBounds,b=slot*4;
++          s[b]=left;s[b+1]=top;s[b+2]=left+w;s[b+3]=top+h;
++        }
++        stats.coatingPatches++;
++        stats.coatingBytesSaved+=cols*rows*16;
++      } else {
++        const x=compact[2*slot],y=compact[2*slot+1]-1;
++        if (y<0) continue;
++        left=x&31;top=y&15;w=((x>>5)&31)+1;h=((y>>4)&15)+1;
++      }
++      // X encodes the XY row plus two five-bit fields. Negative Y
++      // encodes the pair offset and two four-bit fields. Both are exact
++      // integers below 2^24. A row boundary may split any rectangle.
++      compact[2*slot]=slot*rows*1024+(w-1)*32+left;
++      compact[2*slot+1]=1+offset*256+(h-1)*16+top;
++      for (let y=top;y<top+h;y++) {
++        const b=((slot*rows+y)*cols+left)*4;
++        for (let i=b;i<b+4*w;i+=4) {
++          pixels[2*offset]=coating[i+1];
++          pixels[2*offset+1]=coating[i+2];
++          offset++;
++        }
++      }
++    }
++    this.pairCells=rounded;
++    stats.coatingBytesSaved-=rounded*8;
+   }
+   uploadPatch(slot,left,top,w,h) {
+     const g=this.context;
+@@ -255,8 +419,10 @@
+     const g=this.context;
+     const x=Math.floor(start/this.strip)*this.cols;
+     const h=(this.split?1:2)*this.rows;
+-    const y=(start%this.strip)*h, rows=(end-start+1)*h;
++    const y=(start%this.strip)*h;
++    let rows=(end-start+1)*h;
+     const rg=this.split && !coating;
++    if (rg && this.wholeStrip) rows+=this.pairCells/this.cols;
+     const lanes=rg?2:4;
+     if (coating) g.activeTexture(g.TEXTURE1);
+     g.texSubImage2D(g.TEXTURE_2D,0,x,y,this.cols,rows,rg?g.RG:g.RGBA,
+@@ -297,13 +463,17 @@
+       invalid=true;
+     }
+     if (g?.isContextLost()) return;
+-    if (g) this.activate(!policy.reference && !policy.interleaved);
++    if (g) this.activate(!policy.reference && !policy.interleaved,transfer,items,invalid);
+     const rebuilt = !!g && !this.texture;
+     this.allocate();
+     const query = timing && g && this.draws++%4===0 && this.timeGPU();
+     // Each strip is packed with a constant row pitch even when only a
+-    // narrow rectangle is submitted. No per-stroke allocation or repack.
++    // narrow rectangle is submitted. Only a complete strip can replace
++    // the pair stream. Partial draws leave sleeping slots undisturbed.
+     const crop=transfer && g && this.split;
++    this.wholeStrip=!!this.compact && items.length===this.capacity &&
++      items.every((i,n)=>i.visible && i.slot===n && (rebuilt || i.record.dirty));
++    this.pairCells=this.queueLength=this.retainedCells=0;
+     if (crop) g.pixelStorei(g.UNPACK_ROW_LENGTH,this.cols);
+     let start=-1, end=-1, coatStart=-1, coatEnd=-1;
+     for (const item of items) {
+@@ -324,6 +494,7 @@
+         end=item.slot;
+       }
+     }
++    if (this.queueLength) this.flushPairs();
+     if (g && start>=0) this.upload(start,end);
+     if (g && coatStart>=0) this.upload(coatStart,coatEnd,true);
+     if (crop) g.pixelStorei(g.UNPACK_ROW_LENGTH,0);
+@@ -374,6 +545,10 @@
+           e[s+4]=Math.floor(slot/this.strip)*this.cols;
+           if (this.split && this.bare[slot]) e[s+4]=-1-e[s+4];
+           e[s+5]=(slot%this.strip)*(this.split?1:2)*this.rows;
++          if (this.compact?.[2*slot+1]) {
++            e[s+4]=this.compact[2*slot];
++            e[s+5]=-this.compact[2*slot+1];
++          }
+           // The tag occupies exactly representable bits below the half-way
+           // material boundary. This preserves the 16-float instance layout.
+           e[s+6]=seed;e[s+7]=(f.kind & 255)+(f.kind >>> 8)/512;
+--- a/web/living/light_preview.mjs
++++ b/web/living/light_preview.mjs
+@@ -24,8 +24,14 @@
+       throw e;
+     }
+     for (const [r,program] of pending) {
+-      const previous=r.program;
+-      r.program=program;
++      // An optional pair variant belongs to the old light. Rebuild its
++      // texture layout and link on demand, after the transaction succeeds.
++      if (r.program===r.pairProgram) r.dropTextures();
++      if (r.pairProgram) r.context.deleteProgram(r.pairProgram);
++      r.pairProgram=null;
++      r.failedPairs=false;
++      const previous=r.standardProgram;
++      r.program=r.standardProgram=program;
+       r.light=next;
+       r.bindUniforms();
+       r.context.deleteProgram(previous);
+--- a/render/living.vert
++++ b/render/living.vert
+@@ -38,6 +38,30 @@
+     uvec4 r = uvec4(x, x >> 8, x >> 16, x >> 24);
+     return vec4(r & uvec4(255u)) * (1.0 / 255.0);
+ }
++
++#ifdef KINTSURA_PAIRS
++// The XY stream ends with complete rectangular patches. Missing texels
++// around the rectangle are guaranteed to be exact zero in all four lanes.
++vec2 pairAt(int offset, ivec2 size, ivec2 p) {
++    if (any(greaterThanEqual(uvec2(p),uvec2(size)))) return vec2(0.0);
++    int i = offset + p.y * size.x + p.x;
++    return texelFetch(uState, ivec2(i & 31, i >> 5), 0).xy;
++}
++vec4 pairSample(ivec2 meta, vec2 unit) {
++    int key = -1 - meta.y;
++    ivec2 pos = ivec2(meta.x & 31, key & 15);
++    ivec2 size = ivec2((meta.x >> 5) & 31, (key >> 4) & 15) + 1;
++    int offset = key >> 8;
++    vec2 p = clamp(unit * vec2(uGrid) - 0.5, vec2(0.0), vec2(uGrid - 1));
++    ivec2 a = ivec2(p) - pos;
++    ivec2 b = min(ivec2(p) + 1, uGrid - 1) - pos;
++    if (any(greaterThanEqual(a,size)) || any(lessThan(b,ivec2(0)))) return vec4(0.0);
++    vec2 t = fract(p);
++    vec2 pair = mix(mix(pairAt(offset,size,a), pairAt(offset,size,ivec2(b.x,a.y)),t.x),
++                    mix(pairAt(offset,size,ivec2(a.x,b.y)), pairAt(offset,size,b),t.x),t.y);
++    return vec4(0.0,pair,0.0);
++}
++#endif
+ 
+ // Clamp to this instance's tile before interpolation. A blade samples
+ // pigment in material space, never at its displaced screen position.
+@@ -92,7 +116,17 @@
+         // With a pristine surface, skip the second four-tap read entirely.
+         bool bare = origin.x < 0;
+         if (bare) origin.x = -1 - origin.x;
++#ifdef KINTSURA_PAIRS
++        vec4 aux;
++        if (origin.y < 0) {
++            aux = pairSample(origin, attachment);
++            origin = ivec2(0,origin.x >> 10);
++        } else {
++            aux = bare ? vec4(0.0) : rootSample(uCoating, origin + ivec2(0, uCoatRow), attachment);
++        }
++#else
+         vec4 aux = bare ? vec4(0.0) : rootSample(uCoating, origin + ivec2(0, uCoatRow), attachment);
++#endif
+         vec4 blade = rootSample(uState, origin, attachment);
+         if (uCoatRow == 0) blade.zw = aux.xy;
+ #else
+--- a/tests/site_transfers.mjs
++++ b/tests/site_transfers.mjs
+@@ -39,7 +39,8 @@
+         renderer.height=2*rows*renderer.strip;
+         return renderer;
+       };
+-      const raw=make(),small=make(),across=meadow?10:6;
++      const raw=make(),across=meadow?10:6;
++      let small=make();
+       const w=meadow?121:128,h=meadow?65:72;
+       const W=across*w,H=all.length/across*h;
+       const cells=rows*cols;
+@@ -54,14 +55,14 @@
+       const assert=(value,msg)=>{if(!value)throw Error(msg)};
+       const report={case:meadow?'Meadow':'Atelier',bytes:0,comparisons:0,frames:[]};
+       let prior;
+-      function draw(label,{scale=1,invalid=false,transfer=true,lock=false}={}) {
++      function draw(label,{scale=1,invalid=false,transfer=true,lock=false,interleaved=false}={}) {
+         const {uploadBytes,coatingBytesSaved,coatingPatches,uploads}=small.stats;
+         const before=items.map(i=>i.record.read.slice());
+         // Reference always refreshes all its textures, including sleeping
+         // slots, so a missing dirty flag in the test subject is observable.
+         const ref=items.map(i=>({...i,record:{...i.record,read:i.record.read,dirty:true}}));
+         raw.draw(ref,W,H,scale,{density:1,reference:true},true,false);
+-        small.draw(items,W,H,scale,{density:1,reference:lock},invalid,false,null,transfer);
++        small.draw(items,W,H,scale,{density:1,reference:lock,interleaved},invalid,false,null,transfer);
+         const read=r=>{
+           const g=r.context;
+           const data=new Uint8Array(g.drawingBufferWidth*g.drawingBufferHeight*4);
+@@ -81,7 +82,7 @@
+         assert(items.every((i,n)=>before[n].every((v,j)=>Object.is(v,i.record.read[j]))),'State mutation');
+         const bytes=small.stats.uploadBytes-uploadBytes,saved=small.stats.coatingBytesSaved-coatingBytesSaved;
+         const patches=small.stats.coatingPatches-coatingPatches;
+-        assert(!((!transfer||lock) && (saved || patches)),'Patches outside transfer preference');
++        assert(!((!transfer||lock||interleaved) && (saved || patches)),'Patches outside transfer preference');
+         prior=b;
+         report.bytes+=b.length;
+         report.comparisons++;
+@@ -154,6 +155,117 @@
+       draw('hidden',{invalid:true});
+       for(const i of items) i.visible=true;
+       draw('clear on return',{invalid:true});
++      // Return to the natural strip limit. The preceding assertions also
++      // cover old devices where the full Meadow cannot fit one strip.
++      if (meadow) {
++        small.resizeSlots(items.length);
++        if (small.strip===items.length) {
++          const g=small.context,standard=small.program;
++          assert(!small.pairProgram,'Optional shader linked on a split strip');
++          for (const [slot,i] of items.entries()) {
++            i.slot=slot;
++            s.reset(i.id);
++          }
++          draw('original split',{transfer:false,invalid:true});
++          const standardMemory=small.memory;
++          const prepare=()=>{
++            for(const i of items) s.reset(i.id);
++            tick(1,.21,.33);
++          };
++          const packed=()=>items.reduce((n,i)=>n+Number(!!small.compact?.[2*i.slot+1]),0);
++          const seed=items[0];
++          mark(seed,0,5,.375);
++          const isolated=draw('isolated deposit');
++          assert(isolated.bytes===cells*8+16+64,'Isolated edit rebuilt the split atlas');
++          assert(!small.pairProgram && small.program===standard,'Linked for isolated edit');
++          prepare();
++          const first=draw('all fibre patches');
++          const paired=small.pairProgram;
++          assert(paired && paired!==standard && small.program===paired,'Missing optional program');
++          assert(first.uploads===1 && first.patches===100 && first.bytes+first.saved===928000 &&
++            first.bytes<403632 && packed()===100,'Expected a complete packet');
++          assert(small.memory.atlas===standardMemory.atlas+76800 &&
++            small.memory.staging===standardMemory.staging+79000,'Retained pair payload');
++          const on=seed.record.read.findIndex((v,j)=>j%8===6 && v!==0);
++          assert(on>=0,'Missing wet cell');
++          mark(seed,(on-6)/8,6,.58125);
++          const point=draw('single in-place wetness');
++          assert(point.uploads===2 && point.bytes===cells*8+8+64 &&
++            point.saved===cells*16-8 && packed()===100,'In-place accounting');
++          mark(seed,(on-6)/8,6,.58125+1e-12);
++          const noise=draw('in-place binary32 noise');
++          assert(noise.uploads===1 && noise.patches===0 && !noise.changed,'Unnecessary pair update');
++          const recipe=seed.record.recipe;
++          seed.record.recipe={...recipe,kind:256};
++          mark(seed,(on-6)/8,6,.495);
++          draw('single texel and tagged owner');
++          assert(packed()===99 && !small.compact[1],'Tag inherited a pair offset');
++          seed.record.recipe=recipe;
++          seed.record.dirty=true;
++          draw('untagged owner returns');
++          tick(null);
++          draw('repack after tag');
++          for(const i of items) i.record.dirty=true;
++          const unchanged=draw('retained pairs');
++          assert(unchanged.uploads===1 && !unchanged.patches && !unchanged.saved,'Unchanged stream transfer');
++          tick(null);
++          draw('priority off',{transfer:false});
++          assert(small.program===standard && !small.compact &&
++            small.memory.atlas===standardMemory.atlas,'Original layout not restored');
++          tick(null);
++          draw('priority on');
++          assert(paired===small.program,'Recompiled optional program');
++          tick(null);
++          draw('pin interleaved',{interleaved:true});
++          assert(small.program===standard && !small.compact,'Pair shader for interleaved');
++          tick(null);
++          draw('resume split');
++          draw('lock after pairs',{lock:true});
++          assert(small.program===standard && !small.compact,'Pair shader under lock');
++          draw('restore after lock');
++          assert(paired===small.program,'Program cache after reference');
++          small.trim(true);
++          assert(!small.memory.atlas && !small.compact && !small.pairQueue && !small.staleBounds,'Pair cache leaked');
++          draw('rebuild pair cache');
++          assert(paired===small.program && packed()===100,'Pair cache restore');
++          // Change a whole footprint more than once before demotion. The
++          // regular atlas can still contain the original left-hand mark.
++          for (const i of items) s.reset(i.id);
++          tick(1,.62,.68);
++          draw('move patches right');
++          tick(null);
++          draw('shrink moved bounds');
++          mark(seed,0,7,.791);
++          draw('materialize after moves');
++          draw('verify idle neighbours',{invalid:true});
++          small.resizeSlots(items.length+1);
++          draw('unused last slot');
++          assert(!packed(),'Packet over an inactive slot');
++          small.resizeSlots(items.length);
++          prepare();
++          draw('all slots used');
++          assert(small.program===paired,'Program lost on resize');
++          // Simulate failure of the optional variant only. Both the current
++          // draw and subsequent changes must continue on the base shader.
++          const fallback=make();
++          fallback.resizeSlots(items.length);
++          const gl=fallback.context,query=gl.getProgramParameter.bind(gl);
++          let failed=0;
++          gl.getProgramParameter=(p,key)=>{
++            if (key===gl.LINK_STATUS && p!==fallback.standardProgram) { failed++;return false; }
++            return query(p,key);
++          };
++          const primary=small;
++          small=fallback;
++          draw('optional link failure');
++          tick(null);
++          draw('failed link stays on patches');
++          assert(failed===1 && small.program===small.standardProgram && !small.compact,
++            'Optional link failure must fall back once');
++          small.destroy();
++          small=primary;
++        }
++      }
+       small.destroy();raw.destroy();
+       return report;
+     },meadow);

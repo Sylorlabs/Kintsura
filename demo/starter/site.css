@@ -1,0 +1,7 @@
+body { background:#f5f4ec; color:#1e3726; margin:0; font:16px/1.5 system-ui,sans-serif }
+main { width:min(90%,37rem);margin:clamp(2rem,10vh,8rem) auto }
+h1 {font:normal clamp(2.25rem,6vw,4rem)/1.15 Georgia,serif;letter-spacing:-.04em;margin:0}
+main>p {color:var(--k-description,currentColor)}
+.k-layer {margin:2rem 0 1rem}
+.k-material {min-height:clamp(9rem,22vw,14rem)}
+main>[data-command] {background:none;color:inherit;border:0;font:inherit;cursor:pointer;text-decoration:underline;margin:1rem}

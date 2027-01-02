@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<link rel="icon" href="data:,">
+<title>Kintsura · Stroke replay</title>
+<style>
+:root {
+  --paper:#f8f6ee; --ink:#163b32; --quiet:#51665e; --line:#d4d9ca; --wash:#e9ede1;
+  --first:#217665; --second:#b95b2a; --serif:Georgia, 'Times New Roman', serif;
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  color:var(--ink); background:var(--paper); font-variant-numeric:tabular-nums;
+}
+* {box-sizing:border-box}
+body {margin:0 auto; width:min(92%,1320px); padding:28px 0; overflow-wrap:anywhere}
+h1,h2,p,figure {margin:0}
+h1,h2 {font:normal 2rem/1.1 var(--serif); letter-spacing:-.025em}
+h1 {font-size:clamp(2rem,3.3vw,3rem)}
+button,a,select {font:inherit; color:inherit; cursor:pointer}
+button,select {border:0; background:none; padding:0}
+a {text-underline-offset:4px}
+:focus-visible {outline:3px solid #af5526; outline-offset:2px}
+button[aria-disabled=true] {opacity:.4; cursor:default}
+button:hover:not([aria-disabled=true]), a:hover {background:var(--wash)}
+small,.fine {font-size:.87rem; color:var(--quiet)}
+.eyebrow {font-size:.72rem; text-transform:uppercase; font-weight:650; letter-spacing:.16em; color:var(--quiet)}
+.row,.pair {display:flex; align-items:center; gap:12px}
+.pair {justify-content:space-between}
+.brand {letter-spacing:.26em; white-space:nowrap}
+#guide {padding:6px; border-radius:6px; gap:7px}
+#guide svg {color:var(--first)}
+.head {margin:10px 0 18px}
+#nav {flex:none; gap:6px}
+.round {width:42px; height:42px; border-radius:50%; border:1px solid #b6c2b5; display:grid; place-items:center}
+.picker {position:relative; overflow:hidden; min-height:42px; border-radius:5px; gap:5px; font-weight:600; padding:0 8px}
+.picker:hover {background:var(--wash)}
+select {position:absolute; inset:0; width:100%; height:100%; opacity:0; font-size:16px}
+.picker:focus-within {outline:3px solid #af5526; outline-offset:6px}
+main {display:grid; grid-template-columns:minmax(0,1fr) clamp(342px,31vw,418px); gap:clamp(24px,3.5vw,52px)}
+article,figure {min-width:0}
+.tabs {gap:clamp(12px,2vw,28px)}
+.tabs button,.open {padding:10px 0; font-weight:550; color:var(--quiet); font-size:.92rem; border-bottom:2px solid transparent}
+.tabs button[aria-pressed=true] {border-color:var(--ink); color:var(--ink)}
+.open {gap:4px; text-decoration:none; padding-inline:6px; margin-right:-6px}
+.open[aria-disabled=true] {visibility:hidden}
+#frame {display:grid; place-items:center; background:var(--wash); border-radius:12px; margin-top:12px; overflow:hidden;
+  box-shadow:0 1px 2px #163b321a, 0 12px 26px -14px #163b3230; aspect-ratio:1280/800}
+img {width:100%; display:block}
+#zoom {width:100%; cursor:zoom-in}
+#zoom:empty {display:none}
+#missing {padding:15px; text-align:center}
+#missing button {padding:7px; text-decoration:underline; text-underline-offset:3px}
+#time {margin:12px 0 9px}
+#gesture {font-size:clamp(1.7rem,2.1vw,2.1rem); margin-bottom:8px}
+#stroke {margin:17px 0; display:grid; grid-template-columns:36% 1fr; align-items:center; gap:16px}
+#map {width:100%; overflow:visible}
+#stroke p {font-size:.88rem}
+#path {font-weight:550; margin-bottom:3px}
+#readings {border-top:1px solid var(--line); padding:3px 0 12px}
+#details {text-decoration:underline; text-underline-offset:4px; padding:9px 0}
+table {border-collapse:collapse; width:100%; table-layout:fixed}
+th,td {font-weight:normal; text-align:right; padding:7px 0 7px 5px}
+th:first-child {text-align:left; padding-left:0; width:40%}
+thead th {font-size:.83rem; color:var(--quiet); padding-bottom:2px}
+tbody th {font-weight:600}
+tbody small {display:block; font-weight:400; font-size:.81rem}
+td {font-size:1.06rem}
+td:nth-child(2) {font-size:1.36rem; font-weight:550; letter-spacing:-.025em}
+tr:first-child,.key:first-of-type {--swatch:var(--first)}
+tr:nth-child(2),.key:nth-of-type(2) {--swatch:var(--second)}
+.key:before,tbody th:before {content:''; display:inline-block; height:10px; width:10px; margin-right:7px; border-radius:3px; background:var(--swatch)}
+#result {border-top:1px solid var(--line); padding:14px 0; display:flex; align-items:baseline; gap:8px; flex-wrap:wrap}
+#result strong {font-size:1.15rem}
+#action {margin-left:auto}
+#call {grid-column:1/-1; max-width:47ch}
+nav {margin-top:24px; border-top:1px solid var(--line); padding-top:16px}
+nav .pair {flex-wrap:wrap; gap:5px; margin-bottom:10px}
+#legend {flex-wrap:wrap}
+#rail {display:flex; overflow-x:auto; padding:5px; margin:0 -5px; scrollbar-width:thin; gap:3px}
+#rail button {flex:1 0 96px; max-width:200px; padding:8px; border-radius:8px; font-size:.84rem}
+#rail button[aria-current=step] {background:var(--ink); color:white}
+#rail button[aria-current=step] i {background:#8cccc0}
+#rail button[aria-current=step] i+i {background:#ffbc8f}
+#rail button[aria-current=step] small {color:inherit}
+.plot {display:flex; align-items:end; justify-content:center; gap:3px; height:42px; border-bottom:1px solid #83988966; margin:3px 0 6px}
+.plot i {background:var(--first); width:17%; max-width:18px; border-radius:2px 2px 0 0}
+.plot i+i {background:var(--second)}
+footer {margin-top:18px; padding-top:16px; border-top:1px solid var(--line); flex-wrap:wrap}
+dialog {width:min(92%,540px); max-height:86vh; background:var(--paper); color:var(--ink); border:none; border-radius:14px; padding:26px}
+dialog::backdrop {background:#0b2923a8}
+dialog h2 {font-size:1.65rem}
+dialog p,pre {margin-top:16px}
+dialog button {flex:none}
+pre {white-space:pre-wrap; font: .86rem/1.55 ui-monospace,Menlo,monospace; padding:12px; background:var(--wash); border-radius:8px}
+[hidden] {display:none!important}
+body {background:radial-gradient(ellipse at 10% 2%,#fffef8a6,transparent 45%)}
+#views button[aria-pressed=true],#fields button[aria-pressed=true] {font-weight:650}
+#rail {overscroll-behavior-x:contain; scroll-padding-inline:6px}
+#rail button:focus-visible {outline-offset:1px}
+tbody tr:nth-child(2) th:before,.key:nth-of-type(2):before {border-radius:50%}
+#frame:focus-within {outline:3px solid #af5526; outline-offset:3px}
+@media(prefers-color-scheme:dark) {
+  :root {
+    color-scheme:dark;
+    --paper:#10241f; --ink:#e5f1e3; --quiet:#afc5b8; --line:#37534a; --wash:#233d35;
+    --first:#83d5ba; --second:#ffb586;
+  }
+  body {background:none}
+  .brand svg path:first-child {stroke:var(--first)}
+  .brand svg path:nth-child(2) {fill:var(--first)}
+  .brand svg path:last-child {fill:var(--second)}
+  #rail button[aria-current=step] {background:#254c43; box-shadow:inset 0 0 0 1px #6d988a}
+  .round {border-color:#5e7d71}
+  :focus-visible,.picker:focus-within {outline-color:var(--second)}
+}
+@media(min-width:1180px) {
+  #stroke {margin:22px 0}
+  #readings {padding:10px 0 17px}
+  td {padding:15px 0}
+  td:nth-child(2) {font-size:1.55rem}
+  #result {padding-top:18px}
+}
+@media(min-width:901px) and (max-height:930px) {
+  body {padding-top:15px}
+  .head {margin:4px 0 8px}
+  nav {margin-top:16px; padding-top:10px}
+}
+@media(max-width:900px) {
+  body {width:min(92%,700px); padding-top:16px}
+  main {grid-template-columns:1fr; gap:12px}
+  article {display:grid; grid-template-columns:1fr 1fr; gap:0 20px}
+  #readings {border:none; grid-row:1/3; grid-column:2}
+  #result {grid-column:1/-1}
+  nav {margin-top:8px}
+}
+@media(max-width:680px) {
+  article {display:block}
+  #readings {border-top:1px solid var(--line)}
+  .head {align-items:start; flex-direction:column; margin:8px 0 0}
+  #nav {width:100%; justify-content:space-between}
+  .optional {display:none}
+  .tabs,.pair {gap:12px}
+  #views button {font-size:.86rem}
+  #frame {margin-top:6px}
+  #result {padding-bottom:8px}
+  .brand {gap:7px; font-size:.65rem}
+  #guide {padding:5px 0; font-size:.8rem}
+  dialog {padding:16px}
+}
+@media(max-width:480px) {
+  #rail button {flex-basis:calc((100% - 6px)/3)}
+}
+@media(max-width:355px) {
+  #views {gap:8px}
+  #views button {font-size:.78rem}
+  .brand {letter-spacing:.14em; gap:4px}
+  #guide {gap:4px; font-size:.73rem}
+  #guide svg {display:none}
+  #samples td {font-size:1rem}
+}
+</style>
+<header>
+  <div class="pair">
+    <div class="row eyebrow brand">
+      <svg width="27" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <path d="M14 26Q14 8 24 5M14 22Q14 15 5 11" stroke="#1b6550" stroke-width="1.7"/>
+        <path d="M15 14 Q12 2 27 1Q27 14 15 14M12 18Q1 20 1 8Q13 6 12 18" fill="#1b6550"/>
+        <path d="M17 21Q18 15 25 15Q25 22 17 21" fill="#b95b2a"/>
+      </svg>
+      Kintsura <span>·</span> Replay
+    </div>
+    <button id="guide" class="row fine" aria-haspopup="dialog">
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <circle cx="10" cy="10" r="8.4"/><path d="m5.5 10 3.1 3 6-6"/>
+      </svg>
+      <span><span class="optional">State check · </span><span id="ticks"></span> · Guide</span>
+    </button>
+  </div>
+  <div class="pair head">
+    <h1 dir="auto" id="title"></h1>
+    <div class="row" id="nav">
+      <button class="round" id="prev" aria-label="Previous stage" title="Previous stage (←)">
+        <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M19 11H3m7-7-7 7 7 7"/></svg>
+      </button>
+      <label class="row picker">
+        <span id="position"></span>
+        <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 5 5 5 5-5"/></svg>
+        <select id="jump" aria-label="Jump to stage"></select>
+      </label>
+      <button class="round" id="next" aria-label="Next stage" title="Next stage (→)">
+        <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 11h16m-7-7 7 7-7 7"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+<main>
+  <figure>
+    <figcaption class="pair">
+      <div id="views" role="group" aria-label="Recorded view" class="tabs row"></div>
+      <a class="row open" id="open" target="_blank" rel="noopener" aria-label="Open full-size PNG in a new tab" title="Open full-size PNG">
+        <span class="optional">Full size</span>
+        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9 4H4v12h12v-5M10 10l7-7m-6 0h6v6"/></svg>
+      </a>
+    </figcaption>
+    <div id="frame">
+      <a id="zoom" target="_blank" rel="noopener" tabindex="-1" title="Open full-size PNG in a new tab"></a>
+      <div hidden id="missing">
+        <p id="reason"></p>
+        <button id="early">Stage 12</button><button id="last">Final stage</button>
+      </div>
+    </div>
+  </figure>
+  <article aria-label="Stage readings" aria-live="polite" aria-atomic="true">
+    <div>
+      <p class="eyebrow" id="time"></p>
+      <h2 id="gesture"></h2>
+      <p id="duration"></p>
+      <div id="stroke">
+        <svg id="map" viewBox="0 0 150 52" aria-hidden="true">
+          <defs>
+            <pattern id="dots" width="8" height="8" patternUnits="userSpaceOnUse">
+              <circle cx="3" cy="2" r=".8" fill="#a3b2a0"/>
+            </pattern>
+          </defs>
+          <rect width="150" height="52" rx="6" fill="#e9ede1"/>
+          <rect width="150" height="52" rx="6" fill="url(#dots)"/>
+          <line id="sweep" stroke="#217665" stroke-width="3"/>
+          <circle id="start" r="3" fill="#f8f6ee" stroke="#217665" stroke-width="1.5"/>
+          <circle id="end" r="3.5" fill="#163b32"/>
+          <circle id="sample" r="6.5" fill="none" stroke="#b95b2a" stroke-width="1.8"/>
+        </svg>
+        <div><p id="path"></p><p class="fine" id="point"></p></div>
+      </div>
+    </div>
+    <div id="readings">
+      <div class="pair">
+        <div class="row tabs" id="fields" role="group" aria-label="Measurement">
+          <button aria-pressed="true">Memory</button><button aria-pressed="false">Wetness</button>
+        </div>
+        <button class="fine" id="details" aria-haspopup="dialog">Stage data</button>
+      </div>
+      <table aria-label="Stage readings">
+        <thead><tr><th scope="col">Control</th><th scope="col">At point</th><th scope="col">Control avg.</th></tr></thead>
+        <tbody id="samples"></tbody>
+      </table>
+    </div>
+    <p id="result"><span id="readout"></span> <strong id="value"></strong> <small id="action"></small></p>
+    <p class="fine" id="call"></p>
+  </article>
+</main>
+<nav aria-label="Stages">
+  <div class="pair">
+    <div id="legend" class="row fine"><b id="metric"></b></div>
+    <span class="fine optional">Use ← and → to step through the replay</span>
+  </div>
+  <div id="rail"></div>
+</nav>
+<footer class="pair fine">
+  <span id="summary"></span>
+  <div class="row"><a href="input.json">input.json</a> <a href="report.json">report.json</a></div>
+</footer>
+<dialog id="help" aria-labelledby="guideTitle">
+  <div class="pair"><h2 id="guideTitle">Reading a replay</h2><button class="round" aria-label="Close">✕</button></div>
+  <p>Step through the strokes and rests with the arrows. Each column shows one stage, regardless of duration. Bars show the point readings, and labels give the tool and pressure or the rest time. One tick is 1/60 second of simulated time.</p>
+  <p><b>Memory</b> measures the mark stored by the material. It starts at zero. A control can move, take paint or trigger an action even with no memory. Check <b>Wetness</b> separately.</p>
+  <p>The orange ring marks the same sample point on both controls. Compare the cell at that point with the average across each control. On activation the Sylor handler receives whole-control percentages as integers.</p>
+  <p>Use the pressure shown next to the gesture. The desktop and game images show the mouse setting, which is independent of the recorded touch pressure.</p>
+  <p id="checks"></p>
+  <p>State checks compare material hashes each tick. The images show each layout for visual inspection. The checks do not compare pixels or measure hardware speed.</p>
+</dialog>
+<dialog id="data" aria-labelledby="dataTitle">
+  <div class="pair"><h2 id="dataTitle"></h2><button class="round" aria-label="Close">✕</button></div>
+  <p id="exact"></p>
+  <pre id="raw"></pre>
+</dialog>
+<noscript>Enable JavaScript to step through this local replay.</noscript>
+<script id="record" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const put = (id, text) => { $(id).textContent = text; };
+const {report,input,sequence,model,geometry,calls} = JSON.parse($('record').textContent);
+const {trace,controls,sample,browsers} = report;
+const {fields,units} = sequence;
+const count = trace.length;
+const names = controls.map(id => model.buttons?.find(b => b.id === id)?.label || id);
+const labels = names[0] === names[1] ? controls : names;
+const seconds = ticks => +(ticks / 60).toFixed(2) + ' s';
+const ticks = n => n + (n === 1 ? ' tick' : ' ticks');
+const percent = v => v > 0 && v < .0001 ? '<0.01%' : v < 1 && v > .9999 ? '>99.99%' : +(100*v).toFixed(2) + '%';
+const pair = p => '(' + p.join(', ') + ')';
+const place = n => String(n).padStart(2,'0');
+const tool = i => input[i].rest ? 'Rest' : ['Brush','Paint','Erase'][fields[i][2]];
+const force = i => Math.round(Math.fround(fields[i][3] / units) * units) / units;
+const pressure = i => +(100 * force(i)).toFixed(5) + '%';
+const actionCount = n => n + (n === 1 ? ' action' : ' actions');
+function element(tag, parent, value = '') {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  parent.append(node);
+  return node;
+}
+let index = 0, view = 'desktop', metric = 'memory';
+const engines = {desktop:'Desktop', game:'Game'};
+for (const {engine} of browsers) {
+  if (engine === 'chromium') engines.chromium = 'Chromium';
+  if (engine === 'webkit') engines.webkit = 'WebKit';
+}
+put('title', model.title || model.id || 'Stroke replay');
+document.title = $('title').textContent + ' · Kintsura replay';
+put('ticks', ticks(report.ticks));
+put('readout', model.readout || 'Model value');
+put('point', 'Sample ' + pair(sample));
+put('summary', count + (count === 1 ? ' stage' : ' stages') + ' · ' + seconds(report.ticks) + ' · ' + actionCount(report.actions));
+put('checks', 'Checked ' + ['Desktop', 'Game', 'Node ' + report.node, ...browsers.map(b =>
+  engines[b.engine] + ' ' + b.version + (b.software ? ' (software)' : ''))].join(' · ') + '.' +
+  (report.software ? ' The native run used software rendering.' : '') +
+  (browsers.length ? '' : ' No browser was recorded.'));
+for (const name of labels) element('span', $('legend'), name).className = 'key';
+for (const [key, label] of Object.entries(engines)) {
+  const button = element('button', $('views'), label);
+  button.onclick = () => { view = key; showImage(); };
+}
+function showImage() {
+  for (const button of $('views').children) button.setAttribute('aria-pressed', button.textContent === engines[view]);
+  const n = index + 1;
+  const file = n <= 12 ? 'stage-' + String(n).padStart(3,'0') : n === count ? 'final' : null;
+  $('frame').style.aspectRatio = view === 'game' || view === 'desktop' ? '1280/800' : '1280/900';
+  $('zoom').replaceChildren();
+  $('missing').hidden = true;
+  function unavailable(message) {
+    $('zoom').removeAttribute('href');
+    $('open').removeAttribute('href');
+    $('open').setAttribute('aria-disabled',true);
+    $('missing').hidden = false;
+    $('early').hidden = $('last').hidden = !!file;
+    put('reason', message);
+  }
+  if (!file) return unavailable('Images were saved for the first 12 stages and the final stage.');
+  const img = element('img',$('zoom'));
+  img.alt = engines[view] + ' after stage ' + n + ' · ' + $('gesture').textContent;
+  img.onerror = () => {
+    if (!img.isConnected) return;
+    img.remove();
+    unavailable('This image is missing. Keep the replay folder together when moving it.');
+  };
+  $('open').removeAttribute('aria-disabled');
+  img.src = $('zoom').href = $('open').href = view + '/' + file + '.png';
+}
+function position(id, point, x='cx', y='cy') {
+  $(id).setAttribute(x, 8 + point[0] * 134);
+  $(id).setAttribute(y, 8 + point[1] * 36);
+}
+position('sample', sample);
+function gesture(i) {
+  const [target,n,,,x,y,u,v] = fields[i];
+  const start = [x/units,y/units], end = [u/units,v/units];
+  const hold = x === u && y === v;
+  put('time','Tick ' + trace[i].tick + ' · ' + seconds(trace[i].tick) + ' elapsed');
+  put('gesture',target ? tool(i) + ' on ' + labels[target-1] : 'Rest');
+  put('duration',(target ? pressure(i) + ' pressure' : 'No contact') + ' · ' + ticks(n) + ' · ' + seconds(n));
+  for (const id of ['start','end','sweep']) $(id).style.display = target ? '' : 'none';
+  position('start',start);
+  position('end',end);
+  position('sweep',start,'x1','y1');
+  position('sweep',end,'x2','y2');
+  put('path', !target ? 'No stroke' : hold ? 'Hold at ' + pair(start) : pair(start) + ' → ' + pair(end));
+}
+function change(before, current) {
+  if (!before && !current) return metric === 'memory' ? 'No mark here' : 'Dry here';
+  if (!before) return metric === 'memory' ? 'Mark appears' : 'Gets wet';
+  if (!current) return metric === 'memory' ? 'Mark clears' : 'Dries';
+  if (current === before) return 'Holds steady';
+  if (percent(before) === percent(current)) return current < before ? 'Slight drop' : 'Slight rise';
+  return (before < current ? 'Up from ' : 'Down from ') + percent(before);
+}
+function readings(i) {
+  const state = trace[i], previous = trace[i-1];
+  $('samples').replaceChildren();
+  state.samples.forEach((s,k) => {
+    const row = element('tr',$('samples'));
+    const label = element('th',row,labels[k]);
+    label.scope = 'row';
+    const here = s.at[metric];
+    element('small',label,change(previous?.samples[k].at[metric] ?? 0,here));
+    element('td',row,percent(here));
+    element('td',row,percent(metric === 'memory' ? s.coverage : s.wetness));
+  });
+  const before = previous?.value ?? model.initial;
+  const actions = state.actions - (previous?.actions ?? 0);
+  put('value', (before != null && before !== state.value ? before + ' → ' : '') + state.value);
+  put('action',actions ? 'Activated on release' : 'No new action');
+  const call = calls[state.tick];
+  const handler = model.handler ? model.handler + '()' : 'The handler';
+  put('call',call ? handler + ' received ' + call.coverage + '% memory and ' + call.wetness +
+    '% wetness from the whole control.' : '');
+}
+function stageData() {
+  const [target,n,,p,x,y,u,v] = fields[index];
+  const [w,h] = geometry[index] || [];
+  const pixel = (a,b) => [Math.min(w-1,Math.round(a*w/units)), Math.min(h-1,Math.round(b*h/units))];
+  put('dataTitle','Stage ' + (index + 1) + ' data');
+  put('exact',target ? 'The stroke uses a grid of ' + units.toLocaleString('en-US') +
+    ' units per axis, starting at the top left. Pressure uses the same scale before touch input rounding.' : 'Rest for ' + ticks(n) + '.');
+  const info = {input:input[index]};
+  if (target) {
+    info.grid = {pressure:p,start:[x,y],end:[u,v]};
+    info.appliedPressure = force(index);
+    if (w && h) info.pixels = {width:w,height:h,start:pixel(x,y),end:pixel(u,v)};
+  }
+  info.sample = sample;
+  info.handler = calls[trace[index].tick];
+  info.state = trace[index];
+  put('raw',JSON.stringify(info,null,2));
+  $('data').showModal();
+  $('data').scrollTop = 0;
+}
+function revealStage() {
+  const rail = $('rail'), current = rail.children[index];
+  const x = current.getBoundingClientRect().left - rail.getBoundingClientRect().left;
+  if (x < 4 || x + current.offsetWidth + 4 > rail.clientWidth)
+    rail.scrollLeft += x - (rail.clientWidth - current.offsetWidth) / 2;
+}
+function select(i) {
+  if (i < 0 || i >= count) return;
+  const rail = $('rail'), focused = rail.contains(document.activeElement);
+  const old = rail.children[index], current = rail.children[i];
+  old.tabIndex = -1;
+  old.removeAttribute('aria-current');
+  index = i;
+  current.tabIndex = 0;
+  current.setAttribute('aria-current','step');
+  if (focused) current.focus({preventScroll:true});
+  revealStage();
+  $('jump').selectedIndex = i;
+  put('position','Stage ' + (i+1) + ' of ' + count);
+  $('prev').setAttribute('aria-disabled',!i);
+  $('next').setAttribute('aria-disabled',i === count-1);
+  gesture(i);
+  readings(i);
+  showImage();
+}
+trace.forEach((state,i) => {
+  const summary = tool(i) + (state.id === null ? ' · ' + ticks(input[i].rest) : ' · ' + state.id + ' · ' + pressure(i));
+  element('option',$('jump'),(i+1) + ' · ' + summary).value = i;
+  const button = element('button',$('rail'));
+  button.tabIndex = -1;
+  button.onclick = () => select(i);
+  button.title = 'Stage ' + (i+1) + ' · ' + summary;
+  element('small',button,place(i+1));
+  const plot = element('span',button);
+  plot.className = 'plot';
+  state.samples.forEach(() => element('i',plot));
+  element('span',button,tool(i) + ' ' + (state.id === null ? seconds(input[i].rest) : pressure(i)));
+});
+function measure(name) {
+  metric = name;
+  put('metric',name === 'memory' ? 'Point memory' : 'Point wetness');
+  for (const b of $('fields').children) b.setAttribute('aria-pressed', b.textContent.toLowerCase() === metric);
+  trace.forEach((stage,i) => {
+    const button = $('rail').children[i];
+    const values = stage.samples.map((s,k) => {
+      const v = s.at[metric];
+      button.querySelector('.plot').children[k].style.height = v ? 'max(1px,' + (100*v) + '%)' : '0';
+      return labels[k] + ' ' + percent(v);
+    });
+    button.setAttribute('aria-label', button.title + ' · ' + $('metric').textContent + ' · ' + values.join(', '));
+  });
+  readings(index);
+}
+for (const b of $('fields').children) b.onclick = () => measure(b.textContent.toLowerCase());
+$('prev').onclick = () => select(index-1);
+$('next').onclick = () => select(index+1);
+$('jump').onchange = () => select($('jump').selectedIndex);
+$('early').onclick = () => select(11);
+$('last').onclick = () => select(count-1);
+$('guide').onclick = () => $('help').showModal();
+$('details').onclick = stageData;
+for (const modal of document.querySelectorAll('dialog')) modal.querySelector('button').onclick = () => modal.close();
+window.addEventListener('resize', revealStage);
+document.addEventListener('keydown',e => {
+  if (e.target === $('jump') || document.querySelector('dialog[open]') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    select(index + (e.key === 'ArrowRight' ? 1 : -1));
+  } else if ($('rail').contains(e.target) && (e.key === 'Home' || e.key === 'End')) {
+    e.preventDefault();
+    select(e.key === 'Home' ? 0 : count-1);
+  }
+});
+measure('memory');
+select(0);
+</script>
+</html>

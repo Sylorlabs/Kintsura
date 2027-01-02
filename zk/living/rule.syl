@@ -1,0 +1,6 @@
+// Replace this function with your own rule for lane 7. One memory value
+// per root, initialized to zero. On frost it controls the cleared fraction.
+pub fn living_rule(kind: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64) f64 {
+    return living_default(kind, dt, time, u, v, touch, press, memory);
+}

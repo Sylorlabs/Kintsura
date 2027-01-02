@@ -1,4 +1,4 @@
-@import("../std/rt.syl")
+@import("std:rt")
 
 // ============================================================================
 //  raster.syl — antialiased coverage rasterizer for native Sylor UI.

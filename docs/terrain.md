@@ -1,9 +1,9 @@
 # Interactive material strokes
 
-Use `tools/materials.py` to list the available calls. For an editable Sylor function, run the following from the repository root.
+Use `kintsura legacy materials` to list the available calls. For an editable Sylor function, run the following from the repository root.
 
 ```sh
-tools/materials.py brush --example --advanced > demo/grass_stroke.syl
+kintsura legacy materials brush --example --advanced > demo/grass_stroke.syl
 ```
 
 The generated function accepts a sample position, two stroke endpoints and elapsed time. All coordinates are in the same local pixel space, with positive y pointing down. Pass seconds since the gesture ended. Use zero while pressing and equal endpoints for a tap.
@@ -22,7 +22,7 @@ Each call returns a surface for your lighting pass. Cache the undisturbed materi
 | `rake` | `sand` | 40 px | 6 s | radius, depth, settle, seed |
 | `pour` | `molasses` | 85 px | 12 s | radius, height, viscosity, seed |
 
-All three use the same argument order. Run `tools/materials.py rake --advanced` to see current defaults and units. The JSON catalog includes controls and a command for each editable example. Without `--advanced`, `--example` generates a small static preview with fixed inputs.
+All three use the same argument order. Run `kintsura legacy materials rake --advanced` to see current defaults and units. The JSON catalog includes controls and a command for each editable example. Without `--advanced`, `--example` generates a small static preview with fixed inputs.
 
 ## Tuning the stroke
 
@@ -33,4 +33,4 @@ All three use the same argument order. Run `tools/materials.py rake --advanced` 
 
 The functions sample a single segment without allocating or storing input history. For a longer curved track, retain successive pointer segments and sample the closest active segment for each pixel. The web demonstration has a separate persistent simulation with airborne particles.
 
-Run `python3 tests/check_presets.py` to compile all generated examples and check native interactions.
+Run `kintsura legacy check-presets` to compile all generated examples and check native interactions.

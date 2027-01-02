@@ -5,8 +5,14 @@
 #
 # No frameworks: the lint imports only std:rt, so this is a quick build.
 set -eu
-ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
+ZNC="${ARCHIMEDES:-${ZNC:-$PWD/out/toolchain-fields/archimedes}}"
 OUT="${OUT:-$(pwd)/out}"
 mkdir -p "$OUT"
-"$ZNC" tools/kintsura_lint.syl --target macos-arm64 -o "$OUT/kintsura_lint"
+case "$(uname -sm)" in
+    "Darwin arm64") target=macos-arm64 ;;
+    "Linux aarch64") target=arm64 ;;
+    "Linux x86_64") target=x86_64 ;;
+    *) echo "Unsupported build host" >&2; exit 1 ;;
+esac
+"$ZNC" tools/kintsura_lint.syl --no-zagd --no-foreground-cache --target "$target" -o "$OUT/kintsura_lint"
 echo "== built $OUT/kintsura_lint =="

@@ -1,0 +1,82 @@
+// CPU surface recipes. Each function accepts the original interaction
+// coordinates, so copying a recipe preserves its response to future input.
+@import("../../core/math.syl") as m
+@import("../../render/glass.syl") as lens
+@import("../../zk/material.syl") as mat
+@import("../../zk/nature.syl") as field
+@import("../../zk/terrain.syl") as terrain
+@import("../../zk/syrup.syl") as syrup
+@import("../../zk/clay.syl") as earth
+@import("../../zk/basalt.syl") as basalt
+
+pub fn sand(x: f64, y: f64) mat.Surface {
+    return field.sand(x, y, 1.0);
+}
+
+pub fn turf(x: f64, y: f64) mat.Surface {
+    return field.turf_bent(x, y, 1.0, 0.0, 0.0, 0.0);
+}
+
+pub fn molasses(x: f64, y: f64) mat.Surface {
+    return field.molasses(x, y, 1.0, 0.0, -1.0);
+}
+
+pub fn ripple(x: f64, y: f64, hit_x: f64, hit_y: f64, age: f64) mat.Surface {
+    return field.molasses_at(x, y, 1.0, x - hit_x, y - hit_y, age);
+}
+
+pub fn rake(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64, age: f64) mat.Surface {
+    let options: terrain.Sand = terrain.Sand{ .radius = 16.0, .depth = 10.0, .settle = 6.0, .seed = 1.0 };
+    return terrain.rake(x, y, ax, ay, bx, by, age, options);
+}
+
+pub fn brush(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64, age: f64) mat.Surface {
+    let options: terrain.Grass = terrain.Grass{ .radius = 48.0, .bend = 1.0, .recovery = 1.25, .seed = 1.0 };
+    return terrain.brush(x, y, ax, ay, bx, by, age, options);
+}
+
+pub fn pour(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64, age: f64) mat.Surface {
+    let options: syrup.Syrup = syrup.Syrup{ .radius = 50.0, .height = 24.0, .viscosity = 1.0, .seed = 1.0 };
+    return syrup.deposit(molasses(x, y), x, y, ax, ay, bx, by, age, options);
+}
+
+pub fn lava(x: f64, y: f64, heat: f64) mat.Surface {
+    return basalt.sample(x, y, m.clamp_d(heat, 0.0, 1.0), m.v3(0.0, 0.0, 1.0));
+}
+
+pub fn clay(x: f64, y: f64, hit_x: f64, hit_y: f64, pressure: f64) mat.Surface {
+    let dx: f64 = x - hit_x;
+    let dy: f64 = y - hit_y;
+    let strength: f64 = m.saturate(pressure);
+    let bed: earth.Cell = earth.blank();
+    return earth.shade(earth.press(bed, dx, dy, strength, false),
+        earth.press(bed, dx - 1.0, dy, strength, false), earth.press(bed, dx + 1.0, dy, strength, false),
+        earth.press(bed, dx, dy - 1.0, strength, false), earth.press(bed, dx, dy + 1.0, strength, false));
+}
+
+pub fn liquid_glass(x: f64, y: f64, w: f64, h: f64) lens.Glass {
+    return lens.Glass{
+        .x = x, .y = y, .w = w, .h = h, .radius = 0.0, .expn = 4.5, .bevel = 22.0, .thickness = 27.0,
+        .ior = 1.46, .refr = 1.0, .dispersion = 0.012, .blur = 0.75, .absorb = 0.0, .gain = 1.0,
+        .tint = m.v3(1.0, 1.0, 1.0), .frost = 0.0,
+        .lx = -0.42, .ly = -0.74, .lz = 0.52, .spec = 0.04, .rough = 0.30, .refl = 0.22,
+        .fx = 0.45, .fy = 0.80, .fz = 0.40, .fill = 0.30,
+        .rim = 0.82, .rim_w = 0.95, .sheen = 0.012, .inner_ao = 0.0, .edge_dark = 0.09,
+        .vib = 1.06, .adapt = 0.38, .glow = 0.02, .mx = 0.0, .my = 0.0, .pglow = 0.0,
+        .uk = 0.0, .ax = 0.0, .ay = 0.0, .aw = 0.0, .ah = 0.0,
+        .bx = 0.0, .by = 0.0, .bw = 0.0, .bh = 0.0, .legibility = 0.0, .milk = 0.0 };
+}
+
+pub fn sea_glass(x: f64, y: f64, w: f64, h: f64) lens.Glass {
+    let g: lens.Glass = liquid_glass(x, y, w, h);
+    g.ior = 1.52;
+    g.tint = m.v3(0.13, 0.91, 0.76);
+    g.absorb = 0.029;
+    g.blur = 9.0;
+    g.vib = 0.84;
+    g.glow = 0.065;
+    g.rim = 0.48;
+    g.rim_w = 1.45;
+    g.milk = 0.18;
+    return g;
+}

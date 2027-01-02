@@ -1,0 +1,65 @@
+// Use Kintsura's ordinary hit testing, capture, z-order and press edges.
+// Import unaliased alongside living_core.syl and one living_rule.
+@import("state.syl") as state
+@import("site.syl") as site
+
+pub fn intersects(x: f64, y: f64, w: f64, h: f64, viewW: f64, viewH: f64) bool {
+    return w > 0.0 && h > 0.0 && viewW > 0.0 && viewH > 0.0
+        && x < viewW && y < viewH && x + w > 0.0 && y + h > 0.0;
+}
+
+// Consume an existing widget slot after state.begin and before layout
+// overwrites the rectangle on which the hit test was performed.
+pub fn attach(s: @borrows_mut *Controls, io: @borrows *state.State, slot: i32,
+    tag: i32, recipe: site.Finish, tool: i32) bool {
+    if (slot < 0 || slot >= state.cap()) { return false; }
+    let w: f64 = state.rect_w(io, slot);
+    let h: f64 = state.rect_h(io, slot);
+    let held: bool = state.held(io, slot);
+    let hot: bool = state.hovered(io, slot);
+    let input: Stroke = idle();
+    if (hot && (io.*.down == 0 || held) && w > 0.0 && h > 0.0) {
+        let pressure: f64 = 0.0;
+        if (held) { pressure = 1.0; }
+        input = stroke((io.*.mx - state.rect_x(io, slot)) / w,
+            (io.*.my - state.rect_y(io, slot)) / h, w / h, pressure, tool);
+    }
+    if (!update(s, tag, recipe, input)) { return false; }
+    let i: i32 = index(s, tag);
+    let t: Slot = s.*.items[i];
+    if (held && io.*.press != 0) {
+        t.startX = io.*.mx;
+        t.startY = io.*.my;
+        t.pressed = true;
+        t.dragged = false;
+    }
+    // Measure release too, even if the OS coalesced all moves.
+    let dx: f64 = io.*.mx - t.startX;
+    let dy: f64 = io.*.my - t.startY;
+    if (!hot || tool != 0 || dx * dx + dy * dy >= 25.0) { t.dragged = true; }
+    let fire: bool = t.pressed && !t.dragged && state.clicked(io, slot);
+    if (!held) { t.pressed = false; }
+    s.*.items[i] = t;
+    return fire;
+}
+
+// Standalone immediate-mode button. Register only visible, admitted
+// controls. Call in paint order, with one stable positive tag per button.
+pub fn button(s: @borrows_mut *Controls, io: @borrows_mut *state.State,
+    tag: i32, recipe: site.Finish, tool: i32,
+    x: f64, y: f64, w: f64, h: f64, viewW: f64, viewH: f64) bool {
+    if (!intersects(x, y, w, h, viewW, viewH)) { return false; }
+    if (tag <= 0 || s.*.frame == 0) { return false; }
+    let i: i32 = index(s, tag);
+    if (i < 0) {
+        if (s.*.count >= s.*.capacity) { return false; }
+    } else {
+        if (s.*.items[i].seen == s.*.frame) { return false; }
+    }
+    // Mapping by addition keeps distinct positive i32 tags injective.
+    let slot: i32 = state.slot_for(io, 2147483648 + (tag as i64));
+    if (slot < 0) { return false; }
+    let fire: bool = attach(s, io, slot, tag, recipe, tool);
+    state.register(io, slot, x, y, w, h);
+    return fire;
+}

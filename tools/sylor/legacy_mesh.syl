@@ -1,0 +1,176 @@
+// Stable 48-bit Morton ordering for opaque study meshes. No vertices are
+// removed, including coincident seam vertices and unused vertex records.
+@import("legacy_base.syl")
+
+fn le_write(dst: *Buf,n: i64,bytes: i32) void {
+    while (bytes>0) { byte(dst,(n&255) as i32); n=n>>8; bytes=bytes-1; }
+}
+fn le_read(s: []u8,p: i32,n: i32) i32 {
+    let v: i32=0;
+    while (n>0) { n=n-1; v=v*256+(s[p+n] as i32); }
+    return v;
+}
+fn coordinate(s: []u8,p: i32) i32 {
+    let n: i32=le_read(s,p,2);
+    if (n>=32768) { return n-65536; }
+    return n;
+}
+fn index_array(n: i32) *i32 {
+    return _zag_malloc(n*@sizeOf[i32]()) as *i32;
+}
+struct Mesh { raw: []u8, vertices: i32, indices: i32, start: i32, stride: i32 }
+
+fn read_mesh(raw: []u8) Mesh {
+    if (raw.len<8) { fail("Truncated study mesh header"); }
+    let nv: i32=le_read(raw,0,4);
+    let ni: i32=le_read(raw,4,4);
+    if (nv<=0 || nv>300000 || ni<=0 || ni%3!=0) { fail("Invalid mesh counts"); }
+    let stride: i32=2;
+    if (nv>=65536) { stride=4; }
+    let offset: i32=8+10*nv;
+    if (raw.len<offset || (raw.len-offset)%stride!=0 || (raw.len-offset)/stride!=ni) { fail("Truncated or oversized mesh"); }
+    return Mesh{.raw=raw,.vertices=nv,.indices=ni,.start=offset,.stride=stride};
+}
+
+fn vertex(mesh: *Mesh,i: i32) i32 {
+    let v: i32=le_read(mesh.*.raw,mesh.*.start+i*mesh.*.stride,mesh.*.stride);
+    if (v<0 || v>=mesh.*.vertices) { fail("Mesh vertex index outside stream"); }
+    return v;
+}
+
+fn face_order(mesh: *Mesh) *i32 {
+    let n: i32=mesh.*.indices/3;
+    let lo: *i32=index_array(3); let hi: *i32=index_array(3);
+    let centers: *i32=index_array(n*3);
+    let face: i32=0;
+    while (face<n) {
+        let a: i32=8+6*vertex(mesh,3*face);
+        let b: i32=8+6*vertex(mesh,3*face+1);
+        let c: i32=8+6*vertex(mesh,3*face+2);
+        let j: i32=0;
+        while (j<3) {
+            let v: i32=coordinate(mesh.*.raw,a+2*j)+coordinate(mesh.*.raw,b+2*j)+coordinate(mesh.*.raw,c+2*j);
+            if (face==0 || v<lo[j]) { lo[j]=v; }
+            if (face==0 || v>hi[j]) { hi[j]=v; }
+            centers[3*face+j]=v; j=j+1;
+        }
+        face=face+1;
+    }
+    let scale: i64=1; let j: i32=0;
+    while (j<3) { if (hi[j]-lo[j]>scale) { scale=(hi[j]-lo[j]) as i64; } j=j+1; }
+    let key: *i64=_zag_malloc(n*8) as *i64;
+    let src: *i32=index_array(n); let dst: *i32=index_array(n); let counts: *i32=index_array(256);
+    face=0;
+    while (face<n) {
+        key[face]=0; src[face]=face; j=0;
+        while (j<3) {
+            let norm: i64=((centers[3*face+j]-lo[j]) as i64)*65535/scale;
+            let bit: i32=0;
+            while (bit<16) {
+                key[face]=key[face] | (((norm>>bit)&1)<<(3*bit+j)); bit=bit+1;
+            }
+            j=j+1;
+        }
+        face=face+1;
+    }
+    let shift: i32=0;
+    while (shift<48) {
+        j=0; while (j<256) { counts[j]=0; j=j+1; }
+        face=0;
+        while (face<n) {
+            let bin: i32=((key[src[face]]>>shift)&255) as i32;
+            counts[bin]=counts[bin]+1; face=face+1;
+        }
+        j=0;
+        let next: i32=0;
+        while (j<256) { let k: i32=counts[j]; counts[j]=next; next=next+k; j=j+1; }
+        face=0;
+        while (face<n) {
+            let bin: i32=((key[src[face]]>>shift)&255) as i32;
+            dst[counts[bin]]=src[face]; counts[bin]=counts[bin]+1; face=face+1;
+        }
+        let swap: *i32=src; src=dst; dst=swap; shift=shift+8;
+    }
+    face=1;
+    while (face<n) {
+        let a: i32=src[face-1]; let b: i32=src[face];
+        if (key[a]>key[b] || (key[a]==key[b] && a>=b)) { fail("Unstable Morton order"); }
+        face=face+1;
+    }
+    _zag_free(centers as *i8); _zag_free(lo as *i8); _zag_free(hi as *i8);
+    _zag_free(counts as *i8); _zag_free(dst as *i8); _zag_free(key as *i8);
+    return src;
+}
+
+fn reorder_mesh(raw: []u8) Buf {
+    let old: Mesh=read_mesh(raw);
+    let order: *i32=face_order(&old);
+    let nv: i32=old.vertices;
+    let inv: *i32=index_array(nv); let ids: *i32=index_array(nv);
+    let i: i32=0;
+    while (i<nv) { inv[i]=-1; i=i+1; }
+    i=0;
+    let n: i32=0;
+    while (i<old.indices+nv) {
+        let v: i32=i-old.indices;
+        if (i<old.indices) { v=vertex(&old,3*order[i/3]+i%3); }
+        if (inv[v]<0) { ids[n]=v; inv[v]=n; n=n+1; }
+        i=i+1;
+    }
+    let out: Buf=buffer(raw.len);
+    add(&out,raw[0..8]);
+    i=0;
+    while (i<nv) { let j: i32=8+6*ids[i]; add(&out,raw[j..j+6]); i=i+1; }
+    i=0;
+    while (i<nv) { let j: i32=8+6*nv+4*ids[i]; add(&out,raw[j..j+4]); i=i+1; }
+    i=0;
+    while (i<old.indices) {
+        let v: i32=vertex(&old,3*order[i/3]+i%3);
+        le_write(&out,inv[v] as i64,old.stride); i=i+1;
+    }
+    // Read back every vertex byte, normal, ambient occlusion and oriented
+    // triangle from the packed output before writing it to disk.
+    let fresh: Mesh=read_mesh(text(out));
+    i=0;
+    while (i<nv) {
+        let j: i32=0;
+        while (j<10) {
+            let before: i32=8+i*6+j; let after: i32=8+inv[i]*6+j;
+            if (j>=6) { before=8+6*nv+4*i+j-6; after=8+6*nv+4*inv[i]+j-6; }
+            if (raw[before]!=fresh.raw[after]) { fail("Mesh attribute mismatch"); }
+            j=j+1;
+        }
+        i=i+1;
+    }
+    i=0;
+    while (i<old.indices) {
+        if (ids[vertex(&fresh,i)]!=vertex(&old,3*order[i/3]+i%3)) { fail("Triangle mismatch"); }
+        i=i+1;
+    }
+    _zag_free(order as *i8); _zag_free(inv as *i8); _zag_free(ids as *i8);
+    return out;
+}
+
+fn mesh_locality() void {
+    if (_zag_argc()!=4) { usage_error("mesh-locality SOURCE OUTPUT"); }
+    let src: []u8=full_path(_zag_arg(2)); let dst: []u8=full_path(_zag_arg(3));
+    run(cat("test -d ",quote(src)));
+    run(cat("mkdir -p ",quote(dst)));
+    if (_zag_exec_cmd(tri(cat("test ",quote(src))," -ef ",quote(dst)))==0) { usage_error("Supply a separate output directory"); }
+    let list: []u8=capture(tri("for f in ",quote(src),"/*.bin; do test -f \"$f\" && printf '%s\\n' \"$f\"; done"));
+    let inputs: Strings=split(list,"\n");
+    let i: i32=0;
+    while (i<inputs.n) {
+        let file: []u8=inputs.data[i];
+        if (!starts(file,0,src) || !ends(file,".bin")) { fail("Unexpected file name"); }
+        let target: []u8=path(dst,file[src.len+1..file.len]);
+        if (_zag_exec_cmd(tri(cat("test -L ",quote(target))," || test ",tri(quote(target)," -ef ",quote(file))))==0) {
+            fail("Mesh target aliases an input");
+        }
+        let data: []u8=read(file);
+        let ordered: Buf=reorder_mesh(data);
+        write(target,text(ordered));
+        _zag_free(ordered.bytes as *i8); _zag_str_free(data);
+        i=i+1;
+    }
+}

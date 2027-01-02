@@ -1,0 +1,64 @@
+@import("../../zk/site.syl") as ui
+
+pub fn Lagoon() ui.Finish {
+    let f: ui.Finish = ui.surface(13, "#067077", "#C7A1FF");
+    f.radius = 0.17;
+    f.roughness = 0.13;
+    f.recovery = 0.78;
+    return ui.tagged(f, 41);
+}
+
+pub fn Ember() ui.Finish {
+    let f: ui.Finish = ui.surface(13, "#A73341", "#7DF7EF");
+    f.radius = 0.17;
+    f.roughness = 0.11;
+    f.recovery = 0.86;
+    return ui.tagged(f, 42);
+}
+
+fn crest() void {
+    ui.html("<svg aria-hidden='true' viewBox='0 0 38 42' stroke='currentColor' stroke-linejoin='round' fill='none' stroke-width='1.5'>");
+    ui.html("<path d='M19 2L35 14V27L19 40L3 27V14ZM3 14L19 21L35 14M19 2V40M3 27L19 21L35 27'/>");
+    ui.html("<path d='M19 2L12 10V31L19 40L26 31V10Z'/></svg>");
+}
+
+// The same engraved fan on both sides, reflected about the title.
+fn fan() void {
+    ui.html("<svg class='fan' viewBox='0 0 142 70' aria-hidden='true' stroke='currentColor' fill='none' stroke-linecap='round'>");
+    ui.html("<path d='M28 35H139M50 28L126 33M83 23L119 30M95 18L113 26M100 10L110 20M50 42L126 37M83 47L119 40M95 52L113 44M100 60L110 50'/>");
+    ui.html("<g fill='currentColor' stroke='none'><path d='M12 35Q20 35 20 27Q20 35 28 35Q20 35 20 43Q20 35 12 35M74 35L109 33L131 35L109 37Z'/>");
+    ui.html("<circle cx='3' cy='35' r='1.4'/><circle cx='44' cy='27.4' r='1.2'/><circle cx='44' cy='42.6' r='1.2'/></g></svg>");
+}
+
+pub fn main() i32 {
+    ui.page("Lucent · Kintsura", "Draw gold lines in two opals. Change the pressure of your brush to split the gold.", "en");
+    ui.html("<main><header><div class='brand'>");
+    crest();
+    ui.html("Kintsura</div><nav aria-label='Studio'>");
+    ui.action("reset", "Reset stones");
+    ui.settings();
+    ui.html("</nav></header><div class='title'>");
+    fan();
+    ui.heading("Lucent");
+    fan();
+    ui.html("</div>");
+    ui.model("marks", "stamp", 0);
+    ui.guide("Brush either opal at 25% or more. Try 50% for one gold line or 75% for two. Lift to keep your mark.");
+    ui.html("<p class='pressure'>Set mouse or touch pressure in Display settings.</p>");
+    ui.layer("stones");
+    ui.html("<article>");
+    ui.button("lagoon", "Stamp Lagoon", "Lagoon", Lagoon());
+    ui.html("</article><article>");
+    ui.button("ember", "Stamp Ember", "Ember", Ember());
+    ui.html("</article>");
+    ui.end_layer();
+    ui.html("<footer><div class='work'>");
+    ui.tools();
+    ui.html("<div class='tally' aria-live='polite' aria-atomic='true'>");
+    ui.readout("Stamps");
+    ui.html("</div></div><p class='keys'>Tap in Brush or press <kbd>Enter</kbd> or <kbd>Space</kbd> to stamp.</p></footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

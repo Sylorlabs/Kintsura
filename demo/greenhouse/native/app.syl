@@ -1,0 +1,18 @@
+// Integer ABI for the decision functions shared with the browser.
+pub fn ui_grow(count: i32, named: i32, activate: i32, cleared: i32, lock: i32) i32 @cabi_export {
+    return plant_event(count, named, activate, cleared, lock);
+}
+pub fn ui_water(current: i32, activate: i32) i32 @cabi_export {
+    return plant_water(current, activate);
+}
+pub fn ui_click(pressed: i32, released: i32, moved: i32, cancelled: i32) i32 @cabi_export {
+    return plant_press(pressed, released, moved as f64, cancelled);
+}
+pub fn ui_ready(cleared: i32, lock: i32) i32 @cabi_export {
+    return plant_ready(cleared, lock);
+}
+// The seed's x86-64 object uses a full register for each signed scalar.
+// Require the C caller to sign-extend negative offscreen coordinates.
+pub fn ui_visible(x: i64, y: i64, w: i64, h: i64, view_w: i64, view_h: i64) i32 @cabi_export {
+    return plant_visible(x as f64, y as f64, w as f64, h as f64, view_w as f64, view_h as f64);
+}

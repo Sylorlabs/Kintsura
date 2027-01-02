@@ -18,14 +18,14 @@ OUT="${OUT:-$(pwd)/out/gpu}"
 mkdir -p "$OUT"
 
 echo "== embedding the Metal shader =="
-python3 tools/embed_shader.py
+tools/legacy.sh embed-shader
 
 echo "== compiling GLSL to SPIR-V =="
 if [ -z "$GLSL" ]; then
     echo "glslc not found: skipping Vulkan shader (render/vulkan/glass_spv.syl left as is)"
 else
     "$GLSL" -O -fshader-stage=compute render/vulkan/glass.comp -o "$OUT/glass.spv"
-    python3 tools/embed_spv.py "$OUT/glass.spv" render/vulkan/glass_spv.syl
+    tools/legacy.sh embed-spv "$OUT/glass.spv" render/vulkan/glass_spv.syl
 fi
 
 echo "== done =="

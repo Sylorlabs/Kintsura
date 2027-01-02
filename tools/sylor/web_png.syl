@@ -1,0 +1,78 @@
+// The two renderers require the same single-frame, 8-bit RGB(A) texture.
+// Check the PNG and compressed row sizes before shipping or embedding it.
+@import("web_util.syl")
+@import("std:zlib_inflate")
+
+struct Size { width: i32, height: i32 }
+
+fn png_word(data: []u8, pos: i32) i64 {
+    let value: i64 = 0;
+    let i: i32 = 0;
+    while (i < 4) {
+        value = value*256 + data[pos+i] as i64;
+        i = i+1;
+    }
+    return value;
+}
+
+fn png_dimensions(p: []u8) Size {
+    let size: i64 = _zag_str_to_i64(capture(cat("wc -c < ",quote(p))));
+    if (size > 75497472) { fail(cat(p,": PNG exceeds 72 MiB")); }
+    let data: []u8 = read(p);
+    if (data.len < 45 || png_word(data,0) != 2303741511 || png_word(data,4) != 218765834) {
+        fail(cat(p,": expected a PNG file"));
+    }
+    let chunks: Buf = buffer(data.len);
+    let pos: i32 = 8;
+    let w: i32 = 0;
+    let h: i32 = 0;
+    let row: i32 = 0;
+    while (pos+12 <= data.len) {
+        let n: i64 = png_word(data,pos);
+        if (n > (data.len-pos-12) as i64) { fail(cat(p,": truncated PNG")); }
+        let kind: []u8 = data[pos+4..pos+8];
+        let start: i32 = pos+8;
+        let end: i32 = start+n as i32;
+        if (checksum_crc32(data[pos+4..end]) != png_word(data,end)) {
+            fail(cat(p,": corrupt PNG checksum"));
+        }
+        if (eq(kind,"IHDR") && n == 13 && pos == 8) {
+            let x: i64 = png_word(data,16);
+            let y: i64 = png_word(data,20);
+            if (x < 1 || x > 4096 || y < 1 || y > 4096) {
+                fail(cat(p,": PNG dimensions must be within 4096 x 4096"));
+            }
+            w=x as i32; h=y as i32;
+            if (data[24] != 8 || (data[25] != 2 && data[25] != 6) ||
+                data[26] != 0 || data[27] != 0 || data[28] != 0) {
+                fail(cat(p,": use non-interlaced 8-bit RGB or RGBA PNG"));
+            }
+            row = w * 3 + 1;
+            if (data[25] == 6) { row = w * 4 + 1; }
+        } else if (eq(kind,"IDAT") && w > 0) {
+            add(&chunks,data[start..end]);
+        } else if (eq(kind,"IEND")) {
+            if (w > 0 && n == 0 && end+4 == data.len) {
+                let pixels: ZlibInflateResult = zlib_inflate(text(chunks),(row*h) as i64);
+                if (pixels.error != ZlibInflateError.none || pixels.bytes.len != row*h) {
+                    fail(cat(p,": corrupted PNG pixel data"));
+                }
+                let i: i32 = 0;
+                while (i < h) {
+                    if (pixels.bytes.data[i*row] > 4) { fail(cat(p,": invalid PNG filter")); }
+                    i=i+1;
+                }
+                zlib_inflate_free(&pixels);
+                _zag_free(chunks.bytes as *i8);
+                _zag_str_free(data);
+                return Size{.width=w,.height=h};
+            }
+            break;
+        } else if (w == 0 || eq(kind,"acTL") || eq(kind,"tRNS") || (kind[0] < 97 && !eq(kind,"PLTE"))) {
+            fail(cat(p,": use a single RGB or RGBA PNG frame"));
+        }
+        pos = end+4;
+    }
+    fail(cat(p,": incomplete PNG"));
+    return Size{.width=0,.height=0};
+}

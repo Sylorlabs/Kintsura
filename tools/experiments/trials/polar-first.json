@@ -1,0 +1,17 @@
+[
+  {"rest":8},
+  {"id":"dial","at":[0.5,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"dial","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.5999999,"tool":"brush"},
+  {"id":"dial","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"rest":60},
+  {"rest":420},
+  {"id":"seal","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"dial","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.6,"tool":"brush"},
+  {"id":"dial","start":[0.85,0.5],"end":[0.15,0.5],"ticks":30,"pressure":0.5999999,"tool":"brush"},
+  {"id":"dial","start":[0.85,0.5],"end":[0.15,0.5],"ticks":30,"pressure":0.6,"tool":"brush"},
+  {"id":"dial","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.6,"tool":"brush"},
+  {"id":"dial","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.8,"tool":"paint"},
+  {"id":"dial","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.8,"tool":"erase"},
+  {"id":"seal","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"rest":120}
+]

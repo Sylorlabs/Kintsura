@@ -2,7 +2,7 @@
 // Usage: node tests/web_export.mjs ../luna-input
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, existsSync} from 'node:fs';
+import {realpathSync,mkdtempSync, readFileSync, rmSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -10,13 +10,13 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const assets=process.argv[2];
 if(!assets) throw Error('Supply a directory containing the licensed study meshes');
 const root=fileURLToPath(new URL('../',import.meta.url));
-const temp=mkdtempSync(join(tmpdir(),'zk kit '));
+const temp=realpathSync(mkdtempSync(join(tmpdir(),'zk kit ')));
 const dest=join(temp,'nested','kit');
-const script=join(root,'tools','export_web.py');
-const args=[script,assets,dest];
+const script=join(root,'tools','legacy.sh');
+const args=['export-web',assets,dest];
 const bytes=p=>readFileSync(join(dest,p));
 try {
-  execFileSync('python3',args);
+  execFileSync(script,args);
   assert.equal(existsSync(join(dest,'index.html')),false);
   assert.deepEqual(bytes('credits.txt'),readFileSync(join(assets,'credits.txt')));
   const entry=pathToFileURL(join(dest,'materials.mjs'));
@@ -44,7 +44,7 @@ try {
   const solver=bytes('materials/flow.mjs').toString();
   assert.equal(solver,generated.replace("(() => {\n","").replace("window.Flow = {Field, defaults};\n})();","export {Field, defaults};"));
   const original=bytes('materials.mjs');
-  assert.notEqual(spawnSync('python3',args).status,0);
+  assert.notEqual(spawnSync(script,args).status,0);
   assert.deepEqual(bytes('materials.mjs'),original);
   console.log('PASS relocatable exports, entry points, attribution, fluid data and overwrite guard');
 } finally {

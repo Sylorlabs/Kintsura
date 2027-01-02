@@ -1,0 +1,20 @@
+@import("ui.syl") as ui
+
+pub fn main() i32 {
+    ui.page("Sun & Shade", "A pair of living controls", "en");
+    ui.model("balance", "settle", -7);
+    ui.readout("Energy collected");
+    ui.layer("garden");
+    let f: ui.Finish = ui.grass();
+    f.tint = "#16745B";
+    f.paint = "#FFCE61";
+    f.weight = 0.4;
+    f.radius = 0.34;
+    ui.tap_button("sun", "Collect light", "Sunlit meadow", ui.tagged(f, 1));
+    ui.button("shade", "Spend energy", "Evening velvet", ui.velvet());
+    ui.end_layer();
+    ui.end_model();
+    ui.tools();
+    ui.end_page();
+    return 0;
+}

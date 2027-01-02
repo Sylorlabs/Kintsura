@@ -1,0 +1,68 @@
+// Read only the ten Sylor here-documents. Never execute the patch as a script.
+@import("../../sylor/cli_base.syl")
+@import("../../sylor/web_html.syl")
+
+fn fields_source(patch: []u8,name: []u8) []u8 {
+    let marker: []u8=tri("+cat > ",name,".syl <<'SYL'\n+");
+    let start: i32=cut(patch,marker)+marker.len;
+    let end: i32=seek(patch,start,"\n+SYL\n");
+    if (end<=start) { fail(cat("Missing end of fixture ",name)); }
+    return cat(replace(patch[start..end],"\n+","\n"),"\n");
+}
+
+fn fields_compile(prefix: []u8,name: []u8,target: []u8,library: bool) []u8 {
+    let file: []u8=tri(name,".",target);
+    let args: []u8=tri(cat(name,".syl")," --target ",target);
+    if (library) { args=cat(args," --wasm-exports reading"); file="library.wasm"; }
+    run(cat(prefix,tri(args," --no-zagd --no-foreground-cache -o ",file)));
+    return file;
+}
+
+fn fields_guest(prefix: []u8,dir: []u8,names: Strings,target: []u8,arch: []u8) void {
+    let args: Buf=buf();
+    add(&args,"docker run --pull=never --rm --network none --platform linux/");
+    add(&args,arch); add(&args," -v "); add(&args,quote(cat(dir,":/cases:ro")));
+    add(&args," debian:bookworm-slim sh -ec 'for f do \"$f\"; done' fields");
+    let i: i32=0;
+    while (i<names.n) {
+        add(&args," /cases/"); add(&args,fields_compile(prefix,names.data[i],target,false));
+        i=i+1;
+    }
+    run(text(args));
+    _zag_println(tri("Passed 10 Linux ",arch," fixtures"));
+}
+
+fn main() i32 {
+    let guests: bool=eq(supplied(2),"--linux-guests");
+    if (_zag_argc()!=2+(guests as i32)) { fail("Usage: check-fields OUTPUT_PARENT [--linux-guests]"); }
+    let root: []u8=kit_root();
+    let compiler: []u8=find_compiler(root);
+    let patch: []u8=read(path(root,"tools/archimedes-fields.patch"));
+    let dir: []u8=temp_dir(full_path(supplied(1)));
+    let here: []u8=tri("cd ",quote(dir)," && ");
+    let prefix: []u8=tri(here,quote(compiler)," ");
+    let host: []u8=native_target();
+    let names: Strings=split("pair finish reuse overwrite nested narrow_packed shadow flat fields wide"," ");
+    let wasm: Strings=split("shadow flat fields wide"," ");
+    write(path(dir,"sylor.mod"),"name = \"fields\"\nversion = \"0\"\nedition = \"2027\"\n");
+    let i: i32=0;
+    while (i<names.n) {
+        let name: []u8=names.data[i];
+        write(path(dir,cat(name,".syl")),fields_source(patch,name));
+        let exe: []u8=fields_compile(prefix,name,host,false);
+        run(tri(here,"./",exe));
+        if (position(wasm,name)>=0) {
+            if (!exists(path(dir,fields_compile(prefix,name,"wasm",false)))) { fail(name); }
+        }
+        i=i+1;
+    }
+    if (!exists(path(dir,fields_compile(prefix,"fields","wasm",true)))) { fail("Missing fields library"); }
+    run(tri(here,"node ",quote(path(root,"tools/experiments/fields/wasm.mjs"))));
+    if (guests) {
+        fields_guest(prefix,dir,names,"arm64","arm64");
+        fields_guest(prefix,dir,names,"x86_64","amd64");
+    }
+    dispose_temp(dir);
+    _zag_println(tri("Passed 10 ",host," fixtures and 5 Wasm probes"));
+    return 0;
+}

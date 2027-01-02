@@ -1,0 +1,147 @@
+@import("legacy_checks.syl")
+
+fn hundredths(value: i64) []u8 {
+    let tail: []u8=num((value%100) as i32);
+    if (tail.len<2) { tail=cat("0",tail); }
+    return tri(_zag_i64_to_str(value/100),".",tail);
+}
+
+fn time_integer(s: []u8) i32 {
+    let v: JsonIntResult=json_parse_int(s);
+    ensure(v.ok==1 && v.value>=0 && v.value<=2147483647,cat("Invalid timing field ",s));
+    return v.value as i32;
+}
+
+fn check_stage(dir: []u8,target: []u8) void {
+    let image: ZlibInflateResult=rgb_readback(path(dir,"stage.png"),720,420);
+    let p: *u8=image.bytes.data;
+    let tissue: i32=0; let shell: i32=0; let edges: i32=0;
+    let y: i32=0;
+    while (y<420) {
+        let x: i32=0;
+        while (x<720) {
+            let i: i32=y*2161+1+3*x;
+            let r: i32=p[i] as i32; let g: i32=p[i+1] as i32; let b: i32=p[i+2] as i32;
+            if (r>=12 || g>=12 || b>=12) {
+                if (x<3 || x>=717 || y<3 || y>=417) { edges=edges+1; }
+                if (r-g>30 && b+8>g && y>65 && y<246) { tissue=tissue+1; }
+                if (native_abs(r-g)<22 && r>80 && native_abs(g-b)<30) { shell=shell+1; }
+            }
+            x=x+1;
+        }
+        y=y+1;
+    }
+    _zag_print(tri("Visible tissue ",num(tissue),cat(", bone ",num(shell))));
+    _zag_println(cat(", clipped edge pixels ",num(edges)));
+    ensure(tissue>4500 && shell>17000 && edges==0,"Stage pixel check failed");
+    let rows: Strings=split(read(path(dir,"stage.log")),"\n");
+    ensure(position(rows,"MSAA samples 4")>=0,"Expected four MSAA samples");
+    let times: *i32=index_array(60);
+    let count: i32=0; let total: i64=0; let i: i32=0;
+    while (i<rows.n) {
+        let row: []u8=rows.data[i]; i=i+1;
+        if (!starts(row,0,"frame_us ")) { continue; }
+        let fields: Strings=split(row," ");
+        ensure(count<60 && fields.n==4 && eq(fields.data[2],"width") && eq(fields.data[3],"720"),cat("Invalid stage timing ",row));
+        let micros: i32=time_integer(fields.data[1]); ensure(micros>0,"Zero frame time");
+        let j: i32=count;
+        while (j>0 && times[j-1]>micros) { times[j]=times[j-1]; j=j-1; }
+        times[j]=micros; total=total+micros; count=count+1;
+    }
+    ensure(count==60,"Expected 60 measured stage frames");
+    let p95: i64=times[56] as i64;
+    let median: i64=(times[29] as i64)+(times[30] as i64);
+    _zag_print(cat(hundredths((6000000000+total/2)/total)," fps, median "));
+    _zag_println(tri(hundredths((median+10)/20)," ms, p95 ",cat(hundredths((p95+5)/10)," ms")));
+    if (target.len>0) {
+        let hz: JsonFloatResult=json_parse_float(target);
+        ensure(hz.ok==1 && hz.value>0.0,"Expected positive --require-fps");
+        ensure((p95 as f64)*hz.value<=1000000.0,tri("p95 missed ",target," fps budget"));
+    }
+}
+
+fn timing_row(log: []u8,label: []u8,n: i32,target: i32,missed: *Strings) void {
+    let prefix: []u8=tri(label," frames ",cat(num(n)," mean_us "));
+    let lines: Strings=split(log,"\n"); let i: i32=0;
+    while (i<lines.n) {
+        let line: []u8=lines.data[i]; i=i+1;
+        if (!starts(line,0,prefix)) { continue; }
+        let fields: Strings=split(line[prefix.len..line.len]," ");
+        ensure(fields.n==7 && eq(fields.data[1],"p95_us") && eq(fields.data[3],"max_us") &&
+            eq(fields.data[5],"over_33ms"),cat("Invalid timing for ",label));
+        let mean: i32=time_integer(fields.data[0]); let p95: i32=time_integer(fields.data[2]);
+        let worst: i32=time_integer(fields.data[4]); let count: i32=time_integer(fields.data[6]);
+        ensure(mean>0 && mean<=worst && p95>0 && p95<=worst && count<=n,cat("Inconsistent timing for ",label));
+        if ((p95 as i64)*target>1000000) { append(missed,label); }
+        return;
+    }
+    fail(cat("Missing timing for ",label));
+}
+
+fn effects_checks(fur: []u8,batch: []u8,study: []u8,hz: []u8) void {
+    ensure(contains(study,"PASS 16 RGBA frames"),"Missing reference comparison");
+    let fps: i32=0;
+    if (hz.len>0) {
+        fps=time_integer(hz);
+        ensure(fps==30 || fps==60 || fps==90 || fps==120,"Choose 30, 60, 90 or 120 fps");
+    }
+    let missed: Strings=strings();
+    timing_row(fur,"one pressing",60,fps,&missed);
+    timing_row(batch,"1000 visible moving effects, diameter 36 at 1920x1080",90,fps,&missed);
+    timing_row(batch,"1000 visible moving effects, diameter 96 at 1920x1080",90,fps,&missed);
+    timing_row(study,"retained",30,fps,&missed);
+    timing_row(study,"orbit",30,fps,&missed);
+    if (missed.n>0) { fail(tri("Missed ",hz,cat(" fps p95 budget for ",join(missed,", ")))); }
+    _zag_println("PASS all five warm workloads");
+}
+
+fn capture_workload(dir: []u8,name: []u8,cmd: []u8) []u8 {
+    let file: []u8=path(dir,name);
+    let rc: i32=_zag_exec_cmd(tri(cmd," > ",quote(file)));
+    let output: []u8=read(file);
+    _zag_print(output); ensure(rc==0,cat("Workload failed ",name)); return output;
+}
+
+fn timing_checks(root: []u8,stage: bool) void {
+    let hz: []u8=""; let assets: []u8=""; let logs: []u8=""; let bins: []u8="";
+    let i: i32=2;
+    while (i<_zag_argc()) {
+        let a: []u8=_zag_arg(i); i=i+1;
+        if (eq(a,"--require-fps") && i<_zag_argc()) { hz=_zag_arg(i); i=i+1; }
+        else if (eq(a,"--logs") && i<_zag_argc()) { logs=full_path(_zag_arg(i)); i=i+1; }
+        else if (!stage && eq(a,"--build") && i<_zag_argc()) { bins=full_path(_zag_arg(i)); i=i+1; }
+        else if (!stage && !starts(a,0,"-") && assets.len==0) { assets=full_path(a); }
+        else { usage_error(cat("Unexpected or incomplete timing argument ",a)); }
+    }
+    if (stage) {
+        if (logs.len==0) { logs=full_path("out"); }
+        check_stage(logs,hz); return;
+    }
+    if (logs.len>0) {
+        if (bins.len>0 || assets.len>0) { usage_error("Choose --logs or fresh effect workloads"); }
+        effects_checks(read(path(logs,"effects.log")),read(path(logs,"batch.log")),read(path(logs,"study.log")),hz);
+        return;
+    }
+    if (assets.len==0) { usage_error("check-effects ASSETS [--build BIN_DIR] [--require-fps 30|60|90|120]"); }
+    ensure(eq(capture("uname -sm"),"Linux x86_64"),"Native effect benchmarks use Linux x86-64. Use --logs for archived runs.");
+    let work: []u8=temporary();
+    let env: []u8=tri("cd ",quote(root)," && export EGL_PLATFORM=surfaceless && ");
+    let study_args: []u8=tri(" --retained ",quote(assets)," 1080p");
+    let fur: []u8=""; let batch: []u8=""; let study: []u8="";
+    if (bins.len>0) {
+        run(cat(env,quote(path(bins,"test-effects"))));
+        run(cat(env,quote(path(bins,"batch-tests"))));
+        fur=quote(path(bins,"effects")); batch=quote(path(bins,"batch-bench"));
+        study=quote(path(bins,"gpu-retained"));
+    } else {
+        env=cat(env,tri("export ZNC=",quote(compiler_file())," && "));
+        run(cat(env,"demo/build_effects.sh --test")); run(cat(env,"demo/build_batch.sh --test"));
+        fur="demo/build_effects.sh --bench"; batch="demo/build_batch.sh --bench";
+        study="demo/build_gpu.sh";
+    }
+    let f: []u8=capture_workload(work,"effects.log",cat(env,fur));
+    let b: []u8=capture_workload(work,"batch.log",cat(env,batch));
+    let s: []u8=capture_workload(work,"study.log",tri(env,study,study_args));
+    release_temporary(work);
+    effects_checks(f,b,s,hz);
+}

@@ -1,0 +1,8 @@
+// The low byte selects the family, the upper byte selects the author's law.
+@import("web_util.syl")
+
+fn family_name(k: i32) []u8 {
+    let names: Strings=split("grass,frost,oil paint,sand,water,velvet,clay,magma,hammered metal,viscous liquid,powder snow,condensation,agate,nacre",",");
+    if (k<0 || k>=names.n) { fail(cat("Unknown material ",num(k))); }
+    return names.data[k];
+}

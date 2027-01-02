@@ -1,0 +1,36 @@
+// Developer tasks for the original mesh, materials and GPU examples.
+@import("legacy_export.syl")
+@import("legacy_png.syl")
+@import("legacy_lint.syl")
+@import("legacy_mesh.syl")
+@import("legacy_materials.syl")
+@import("legacy_timing.syl")
+@import("legacy_export_checks.syl")
+
+fn main() i32 {
+    let cmd: []u8=_zag_arg(1);
+    if (_zag_argc()<2 || eq(cmd,"help") || eq(cmd,"--help")) {
+        _zag_println("kintsura legacy materials | export-surface | export-web | mesh-locality | embed-shader | embed-spv | png-fixtures | lint");
+        _zag_println("kintsura legacy check-exports | check-study | check-presets | check-live | check-optics | check-stage | check-effects");
+        return 0;
+    }
+    if (eq(cmd,"lint")) { return reference_lint(); }
+    let root: []u8=legacy_root();
+    if (eq(cmd,"embed-shader")) { embed_metal(root); }
+    else if (eq(cmd,"embed-spv")) { embed_spv(); }
+    else if (eq(cmd,"mesh-locality")) { mesh_locality(); }
+    else if (eq(cmd,"materials")) { legacy_materials(root); }
+    else if (eq(cmd,"check-exports")) { check_exports(root); }
+    else if (eq(cmd,"check-optics")) { check_optics(root); }
+    else if (eq(cmd,"check-stage") || eq(cmd,"check-effects")) { timing_checks(root,eq(cmd,"check-stage")); }
+    else if (eq(cmd,"check-live") || eq(cmd,"check-presets") || eq(cmd,"check-study")) {
+        let tmp: []u8=temporary();
+        if (eq(cmd,"check-study")) { study_check(root,tmp); }
+        else { catalog_check(root,tmp,eq(cmd,"check-live")); }
+        release_temporary(tmp);
+    }
+    else if (eq(cmd,"export-web")||eq(cmd,"export-surface")) { export_web(root,eq(cmd,"export-web")); }
+    else if (eq(cmd,"png-fixtures")) { png_fixtures(root); }
+    else { usage_error(cat("Unknown command ",cmd)); }
+    return 0;
+}

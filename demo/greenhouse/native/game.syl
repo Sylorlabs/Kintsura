@@ -1,0 +1,39 @@
+// The game owns its time and event stream. Coordinates are in 1/100 logical
+// pixels to keep captures reproducible. See the state indices in greenhouse.h.
+// ELF object emission cannot currently relocate integer divide-by-zero
+// diagnostics. Both divisors below are positive literals. Inputs stay under
+// 123001 in magnitude, so division and truncation yield the same game ticks.
+fn bee_quotient(v: i64, divisor: f64) i64 {
+    return ((v as f64) / divisor) as i64;
+}
+
+pub fn bee_tick(s: *i64, dx: i64, dy: i64) void @cabi_export {
+    unsafe {
+        s[0] = s[0] + 1;
+        s[3] = bee_quotient(s[3] * 9, 10.0) + dx * 52;
+        s[4] = bee_quotient(s[4] * 9, 10.0) + dy * 52;
+        s[1] = s[1] + s[3];
+        s[2] = s[2] + s[4];
+        if (s[1] < 56800) { s[1] = 56800; s[3] = 0; }
+        if (s[1] > 123000) { s[1] = 123000; s[3] = 0; }
+        if (s[2] < 11600) { s[2] = 11600; s[4] = 0; }
+        if (s[2] > 71600) { s[2] = 71600; s[4] = 0; }
+        let x: i64 = bee_quotient(s[1], 100.0) - s[5];
+        let y: i64 = bee_quotient(s[2], 100.0) - s[6];
+        if (x*x + y*y < 32*32) {
+            s[7] = s[7] + 1;
+            // Step through a fixed 525 by 422 region. The first destination
+            // seeds the sequence independently of the initial flower.
+            if (s[7] == 1) {
+                s[5] = 1080;
+                s[6] = 485;
+            } else {
+                s[5] = s[5] + 323;
+                s[6] = s[6] + 179;
+                if (s[5] >= 1165) { s[5] = s[5] - 525; }
+                if (s[6] >= 642) { s[6] = s[6] - 422; }
+            }
+            s[8] = s[0];
+        }
+    }
+}

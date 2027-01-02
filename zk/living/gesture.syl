@@ -1,0 +1,11 @@
+// Opt in per surface with ui.tagged. Untagged controls keep their ordinary
+// response, including frost coverage. Inputs and state are local to this ID.
+pub fn living_apply(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    if (living_tag(kind) == 0) {
+        return living_default(kind, dt, time, u, v, touch, press, memory);
+    }
+    return living_unit(living_effect(kind, tool, dt, time, u, v, touch, press, memory,
+        pointer_u, pointer_v, drag_x, drag_y));
+}

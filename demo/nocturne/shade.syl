@@ -1,0 +1,56 @@
+// Approximate a narrow reflection with long, soft tails.
+fn glint(x: f64) f64 {
+    return 1.0 / (1.0 + x * x);
+}
+
+// A passing flare runs from the root to the tip as the charge decays.
+// Each shoot carries its own delay and a tiny fraction glimmer at rest.
+pub fn shade_21(u: f64, v: f64, along: f64, across: f64, facing: f64,
+    variation: f64, memory: f64, tint: f64, paint: f64, ink: f64, wet: f64,
+    red: f64, green: f64, blue: f64) f64 {
+    let pollen: f64 = 0.04; // @tune 0.01 0.1 0.01 "ratio" "Share of shoots with golden heads"
+    let flare: f64 = 0.90; // @tune 0 1 0.01 "ratio" "Strength of the travelling glint"
+    let point: f64 = along * along;
+    let fold: f64 = v + 0.09 * fx_wave(u + 0.89 * v) - 0.51 + 1.25 * u - 1.24 * u * u;
+    let lamp: f64 = glint(6.2 * fold) + 0.59 * glint(13.0 * (fold - 0.28));
+    let face: f64 = 0.84 - 0.28 * across + 0.21 * facing;
+    let vein: f64 = glint(7.0 * across);
+    let tissue: f64 = tint + variation * (0.235 * red + 0.082 * green - 0.087 * blue);
+    let lit: f64 = (0.24 + 0.65 * along + 0.57 * point) * (0.50 + 0.85 * lamp);
+    let blade: f64 = tissue * lit * (face + 0.28 * vein);
+    let sky: f64 = glint(5.2 * (facing + 0.21 * across - 0.10));
+    blade = blade + (0.21 * blue + 0.15 * green + 0.04 * red) * sky * along;
+    let seed: f64 = fx_smooth(1.0 - pollen, 1.0, variation) * fx_smooth(0.57, 0.88, along);
+    let wake: f64 = fx_smooth(0.01, 0.51, memory);
+    let ember: f64 = paint * (0.13 + 0.80 * along + 0.55 * variation);
+    let fire: f64 = fx_mix(blade, ember, wake * (0.25 + 0.72 * variation));
+    let pulse: f64 = glint(8.0 * (along + memory + 0.38 * variation - 1.26));
+    // Pigment remains on the moving tips in the desktop Paint tool.
+    fire = fx_mix(fire, ember * face + wet * sky * 0.41, fx_smooth(0.03, 0.68, ink));
+    return fire + (1.6 * paint + green * 0.37 + 0.1) * seed + flare * pulse * wake * variation * (0.53 + paint);
+}
+
+// Combing the pile changes which way its cut faces reflect the moon.
+// A second, cooler glint crosses the nap as it springs back.
+pub fn shade_22(u: f64, v: f64, along: f64, across: f64, facing: f64, variation: f64,
+    bend_x: f64, bend_y: f64, memory: f64, tint: f64, paint: f64, ink: f64, wet: f64,
+    red: f64, blue: f64) f64 {
+    let sheen: f64 = 0.78; // @tune 0 1 0.01 "ratio" "Sheen along the turned pile"
+    let arc: f64 = v - 0.43 + 0.22 * u;
+    let slope: f64 = arc + 0.15 * fx_wave(0.93 * u + 0.43 * v) + 0.32 * bend_x - 0.27 * bend_y;
+    let pool: f64 = glint(9.1 * slope) + 0.62 * glint(13.7 * (slope - 0.43 + 0.18 * u));
+    let warp: f64 = facing + 0.22 * across - 0.13 - slope;
+    let gloss: f64 = glint(3.4 * warp);
+    let nap: f64 = (0.37 + 0.59 * along) * (0.63 + 0.52 * variation);
+    let pile: f64 = (tint + blue * 0.095 * pool) * (0.72 + 0.83 * pool) * nap;
+    let dusk: f64 = (0.15 * red + 0.15 * blue) * gloss;
+    let frost: f64 = glint(8.0 * (warp + 0.4 * memory));
+    let comb: f64 = fx_smooth(0.012, 0.85, memory);
+    let light: f64 = paint * (0.12 + 0.57 * along + 0.17 * gloss + 0.22 * variation);
+    let shine: f64 = frost * (0.08 + 0.72 * along) * (pool * 0.56 + memory);
+    let ridge: f64 = glint(1.7 * across);
+    let silvery: f64 = fx_smooth(0.89, 0.99, variation) * along * along;
+    let velvet: f64 = fx_mix(pile + dusk, light, comb) * (0.82 + 0.29 * ridge);
+    velvet = fx_mix(velvet, light + wet * ridge * 0.45, fx_smooth(0.03, 0.78, ink));
+    return velvet + sheen * (shine + silvery * (0.32 + 0.48 * gloss));
+}

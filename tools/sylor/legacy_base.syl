@@ -1,0 +1,60 @@
+// Shared support for the GPU, mesh, material and regression commands.
+@import("web_util.syl")
+
+fn usage_error(msg: []u8) void {
+    _zag_eprintln(cat("kintsura legacy: ",msg));
+    _zag_exit(2);
+}
+
+fn full_path(p: []u8) []u8 {
+    if (p.len==0 || contains(p,"\n") || contains(p,"\r")) { usage_error("Expected a path"); }
+    while (p.len>1 && ends(p,"/")) { p=p[0..p.len-1]; }
+    return path(capture("pwd -P"),p);
+}
+
+fn legacy_root() []u8 {
+    let p: []u8=_zag_getenv("KINTSURA_ROOT");
+    if (p.len==0) { p="."; }
+    return full_path(p);
+}
+
+fn compiler_file() []u8 {
+    let p: []u8=_zag_getenv("ARCHIMEDES");
+    if (p.len==0) { p=_zag_getenv("ZNC"); }
+    if (p.len==0) { p=path(legacy_root(),"out/toolchain-fields/archimedes"); }
+    if (!contains(p,"/")) { p=capture(cat("command -v ",quote(p))); }
+    if (!exists(p)) { usage_error("Set ARCHIMEDES to your compiler executable"); }
+    return full_path(p);
+}
+
+fn legacy_target() []u8 {
+    let host: []u8=capture("uname -sm");
+    if (eq(host,"Darwin arm64")) { return "macos-arm64"; }
+    if (eq(host,"Linux x86_64")) { return "x86_64"; }
+    if (eq(host,"Linux aarch64")) { return "arm64"; }
+    fail(cat("Unsupported build host ",host));
+    return "";
+}
+
+fn compile_legacy(dir: []u8, src: []u8, exe: []u8, flags: []u8) void {
+    let cmd: []u8=tri("cd ",quote(dir)," && ");
+    cmd=cat(cmd,tri(quote(compiler_file())," ",quote(src)));
+    cmd=cat(cmd,tri(" --target ",legacy_target()," --no-zagd --no-foreground-cache "));
+    run(cat(cmd,tri(flags," -o ",quote(exe))));
+}
+
+fn temporary() []u8 {
+    let dir: []u8=capture("mktemp -d /tmp/kintsura-legacy.XXXXXXXXXX");
+    if (!starts(dir,0,"/tmp/kintsura-legacy.")) { fail("Cannot allocate work directory"); }
+    return dir;
+}
+
+fn release_temporary(dir: []u8) void {
+    if (starts(dir,0,"/tmp/kintsura-legacy.") && !contains(dir[5..dir.len],"/")) {
+        run(cat("rm -rf ",quote(dir)));
+    }
+}
+
+fn legacy_copy(src: []u8,dst: []u8) void {
+    run(tri(cat("cp -R ",quote(src))," ",quote(dst)));
+}

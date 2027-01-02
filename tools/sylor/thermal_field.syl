@@ -1,0 +1,147 @@
+// Offline material field operations, shared by the lava and syrup bakes.
+// Coordinates and kernels are periodic. No sampling clamped at a tile edge.
+@import("texture.syl")
+
+fn field_buffer(n: i32) *f64 {
+    return _zag_malloc(n*8) as *f64;
+}
+
+fn field_clear(p: *f64, n: i32) void {
+    let i: i32=0;
+    while (i<n) { p[i]=0.0; i=i+1; }
+}
+
+fn field_index(x: i32,y: i32,h: i32) i32 {
+    return ((y+h)%h)*1024+(x&1023);
+}
+
+fn gaussian(x: f64) f64 {
+    if (x>5.5 || x< -5.5) { return 0.0; }
+    return m.exp_d(-0.5*x*x);
+}
+
+// Three fractional box passes per axis approximate a Gaussian with the
+// requested second moment. Slide the sum, transposing on each pass, so
+// the operation count per pixel is independent of the blur radius.
+fn field_pass(src: *f64,dst: *f64,w: i32,h: i32,sigma: f64) void {
+    let s: f64=sigma*sigma;
+    let r: i32=((m.sqrt_d(4.0*s+1.0)-1.0)*0.5) as i32;
+    let u: f64=r as f64;
+    let edge: f64=(2.0*u+1.0)*(s-u*(u+1.0))/(6.0*(u+1.0)*(u+1.0)-2.0*s);
+    let norm: f64=1.0/(2.0*(u+edge)+1.0);
+    let j: i32=0;
+    while (j<h) {
+        let base: i32=j*w;
+        let k: i32=0-r;
+        let sum: f64=0.0;
+        while (k<=r) { sum=sum+src[base+((w+k)%w)]; k=k+1; }
+        let left: i32=w-r-1;
+        let right: i32=r+1;
+        let i: i32=0;
+        while (i<w) {
+            let a: f64=src[base+right];
+            dst[i*h+j]=(sum+edge*(src[base+left]+a))*norm;
+            left=left+1; right=right+1;
+            if (left==w) { left=0; }
+            if (right==w) { right=0; }
+            sum=sum+(a-src[base+left]);
+            i=i+1;
+        }
+        j=j+1;
+    }
+}
+
+fn field_blur(values: *f64, tmp: *f64, height: i32, radius: f64) void {
+    let i: i32=0;
+    while (i<3) {
+        field_pass(values,tmp,1024,height,radius);
+        field_pass(tmp,values,height,1024,radius);
+        i=i+1;
+    }
+}
+
+fn field_copy(src: *f64, count: i32) *f64 {
+    let dst: *f64=field_buffer(count);
+    _zag_memcpy(dst as *i8,src as *i8,count*8);
+    return dst;
+}
+
+// Interpolate a padded, periodic lattice with cubic B-splines. A knot
+// interval of sqrt(3) sigma gives the desired approximate correlation.
+struct FieldNoise { data: *f64, pitch: i32, width: i32, height: i32, sx: f64, sy: f64 }
+
+fn field_noise(rng: *RandomSource, h: i32, rx: f64, ry: f64) FieldNoise {
+    let w: i32=m.clamp_d(591.206676/rx+0.5,4.0,1024.0) as i32;
+    let rows: i32=m.clamp_d((h as f64)*0.577350269/ry+0.5,4.0,h as f64) as i32;
+    let stride: i32=w+3;
+    let pts: *f64=field_buffer(stride*(rows+3));
+    let y: i32=0;
+    while (y<rows+3) {
+        let x: i32=0;
+        while (x<stride) {
+            if (x>=w || y>=rows) { pts[y*stride+x]=pts[(y%rows)*stride+(x%w)]; }
+            else {
+                let a: f64=uniform(rng)+uniform(rng);
+                let b: f64=uniform(rng)+uniform(rng);
+                pts[y*stride+x]=(a+b-2.0)*3.611;
+            }
+            x=x+1;
+        }
+        y=y+1;
+    }
+    return FieldNoise{.data=pts,.pitch=stride,.width=w,.height=rows,
+        .sx=(w as f64)/1024.0,.sy=(rows as f64)/(h as f64)};
+}
+
+fn field_cubic(a: f64,b: f64,c: f64,d: f64,t: f64) f64 {
+    let x: f64=c-a;
+    let y: f64=a-2.0*b+c;
+    let z: f64=d-a+3.0*(b-c);
+    return b+(y+t*(3.0*x+t*(3.0*y+t*z)))/6.0;
+}
+
+fn field_at(f: *FieldNoise,x: f64,y: f64) f64 {
+    let u: f64=x*f.*.sx;
+    let v: f64=y*f.*.sy;
+    let i: f64=m.floor_d(u);
+    let j: f64=m.floor_d(v);
+    let s: i32=f.*.pitch;
+    let k: i32=(((j as i32)+f.*.height)%f.*.height)*s+(((i as i32)+f.*.width)%f.*.width);
+    let t: f64=u-i;
+    let p: *f64=f.*.data;
+    let a: f64=field_cubic(p[k],p[k+1],p[k+2],p[k+3],t);
+    k=k+s;
+    let b: f64=field_cubic(p[k],p[k+1],p[k+2],p[k+3],t);
+    k=k+s;
+    let c: f64=field_cubic(p[k],p[k+1],p[k+2],p[k+3],t);
+    k=k+s;
+    let d: f64=field_cubic(p[k],p[k+1],p[k+2],p[k+3],t);
+    return field_cubic(a,b,c,d,v-j);
+}
+
+fn field_derivative(a: f64,b: f64,c: f64,d: f64,t: f64) f64 {
+    return 0.5*((c-a)+t*(2.0*(a-2.0*b+c)+t*(d-a+3.0*(b-c))));
+}
+
+// Differentiate the spline directly. Compute both components from the
+// same 16 knots, avoiding four repeated field samples per flow step.
+fn field_curl(f: *FieldNoise, x: *f64, y: *f64, k: i32, speed: f64) void {
+    let u: f64=x[k]*f.*.sx;
+    let v: f64=y[k]*f.*.sy;
+    let i: f64=m.floor_d(u); let j: f64=m.floor_d(v);
+    let s: i32=f.*.pitch;
+    let a: i32=(((j as i32)+f.*.height)%f.*.height)*s+(((i as i32)+f.*.width)%f.*.width);
+    let b: i32=a+s; let c: i32=b+s; let d: i32=c+s;
+    let t: f64=u-i;
+    let p: *f64=f.*.data;
+    let ax: f64=field_cubic(p[a],p[a+1],p[a+2],p[a+3],t);
+    let bx: f64=field_cubic(p[b],p[b+1],p[b+2],p[b+3],t);
+    let cx: f64=field_cubic(p[c],p[c+1],p[c+2],p[c+3],t);
+    let dx: f64=field_cubic(p[d],p[d+1],p[d+2],p[d+3],t);
+    x[k]=x[k]+speed*f.*.sy*field_derivative(ax,bx,cx,dx,v-j);
+    let ay: f64=field_derivative(p[a],p[a+1],p[a+2],p[a+3],t);
+    let by: f64=field_derivative(p[b],p[b+1],p[b+2],p[b+3],t);
+    let cy: f64=field_derivative(p[c],p[c+1],p[c+2],p[c+3],t);
+    let dy: f64=field_derivative(p[d],p[d+1],p[d+2],p[d+3],t);
+    y[k]=y[k]-speed*f.*.sx*field_cubic(ay,by,cy,dy,v-j);
+}

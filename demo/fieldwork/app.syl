@@ -1,0 +1,2 @@
+// Direct controls need no callbacks. Add a Sylor model here when a
+// material should change the state of the application, or vice versa.

@@ -1,0 +1,15 @@
+// Part of physics_test.syl. Capture the application once so edits during
+// a run cannot give the two hosts different physics or a different ABI.
+fn precipitation_cases(s:Suite) void {
+    let app:App=assemble_weather(s.root,s.work,path(s.root,"demo/greenhouse"),
+        path(s.root,"zk/living/rule.syl"),false,true);
+    let src:[]u8=read(path(s.work,"application.syl"));
+    let module:[]u8=compile_wasm(s.work,s.wasm,"application.syl",path(s.work,"water.wasm"),app.exports);
+    if (module.len==0) { fail("Missing moisture kernel"); }
+    write(path(s.work,"water.syl"),add_tests(s,src,"precipitation"));
+    compile_local(s,s.work,"water.syl","water-native");
+    // Stream every operation. The native sentinel is mandatory so a failed
+    // sender cannot turn a truncated trace into a successful pipeline.
+    run(tri(here(s.work),"./water-native | node ",cat(quote(path(s.root,"tests/precipitation.mjs"))," water.wasm")));
+    run(tri(here(s.work),"node ",cat(quote(path(s.root,"tests/runoff.mjs"))," water.wasm")));
+}

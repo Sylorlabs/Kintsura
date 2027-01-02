@@ -1,0 +1,103 @@
+@import("../zk/living_canvas.syl") as live
+@import("../zk/site.syl") as site
+@import("../render/hdr.syl") as hdr
+@import("../core/math.syl") as m
+
+fn render(s: @borrows_mut *live.Controls, fb: @borrows_mut *hdr.Fb) i32 {
+    let f: site.Finish = site.grass();
+    let brush: live.Stroke = live.stroke(0.5, 0.5, 1.5, 1.0, 1);
+    hdr.fb_clear(fb, 0.0, 0.0, 0.0);
+    hdr.fb_clip(fb, 32, 0, 64, 48);
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 1, f, brush)) { return 1; }
+    if (live.mean(s, 1, 7) != 0.0 || live.mean(s, 1, 5) <= 0.0) { return 2; }
+    let value: f64 = live.mean(s, 1, 5);
+    hdr.fb_set_record(fb, 1);
+    if (live.draw(fb, s, 1, f, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 3; }
+    hdr.fb_set_record(fb, 0);
+    if (!live.draw(fb, s, 1, f, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 4; }
+    if (!hdr.fb_clipped(fb) || hdr.fb_clip_x0(fb) != 32) { return 5; }
+    if (live.mean(s, 1, 5) != value || s.*.updated != 1) { return 6; }
+    let x: i32 = 0;
+    let count: i32 = 0;
+    while (x < 64) {
+        let y: i32 = 0;
+        while (y < 48) {
+            let rgb: m.V3 = hdr.fb_get(fb, x, y);
+            if (rgb.x + rgb.y + rgb.z > 0.0) {
+                if (x < 32) { return 7; }
+                count = count + 1;
+            }
+            y = y + 1;
+        }
+        x = x + 1;
+    }
+    if (count < 1400) { return 8; }
+    // Rule tags travel intact to the kernel while the renderer shades
+    // the low byte. Same tag, seed, stroke and default law give the same pixel.
+    let baseline: m.V3 = hdr.fb_get(fb, 50, 22);
+    if (!live.release(s, 1)) { return 12; }
+    hdr.fb_clear(fb, 0.0, 0.0, 0.0);
+    live.begin(s, 1.0 / 60.0);
+    let tagged: site.Finish = site.tagged(f, 37);
+    if (!live.update(s, 1, tagged, brush)) { return 13; }
+    if (live.living_tag(s.*.items[0].kind) != 37) { return 14; }
+    if (!live.draw(fb, s, 1, tagged, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 15; }
+    let pixel: m.V3 = hdr.fb_get(fb, 50, 22);
+    if (pixel.x != baseline.x || pixel.y != baseline.y || pixel.z != baseline.z) { return 16; }
+    live.begin(s, 1.0 / 60.0);
+    if (live.draw(fb, s, 1, f, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 9; }
+    if (!live.update(s, 1, f, live.idle())) { return 10; }
+    if (live.draw(fb, s, 1, f, 32.0, 0.0, 32.0, 24.0, 4.0)) { return 11; }
+    if (!live.release(s, 1)) { return 17; }
+    let dye: site.Coating = site.pigment("#661100");
+    dye.weight = 0.45;
+    let coated: site.Finish = site.coat(f, dye);
+    if (coated.weight != 0.45 || coated.gravity != 0.0 || f.weight != 0.0) { return 18; }
+    let top: site.Finish = site.sand();
+    top.radius = 1.0;
+    let bed: site.Finish = site.surface(8, "#BC5E38", "#FCBD74");
+    let layered: site.Finish = site.reveal(top, bed);
+    if (layered.backing != 8 || layered.kind != 3) { return 19; }
+    if (top.backing != 0 || bed.backing != 0) { return 20; }
+    let invalid: site.Finish = site.reveal(top, f);
+    let steps: i32 = 0;
+    while (steps < 22) {
+        live.begin(s, 1.0 / 60.0);
+        if (!live.update(s, 1, layered, brush)) { return 21; }
+        steps = steps + 1;
+    }
+    if (live.draw(fb, s, 1, invalid, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 22; }
+    if (!live.draw(fb, s, 1, layered, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 23; }
+    let exposed: m.V3 = hdr.fb_get(fb, 36, 22);
+    layered.backing = 0;
+    if (!live.draw(fb, s, 1, layered, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 24; }
+    let covered: m.V3 = hdr.fb_get(fb, 36, 22);
+    if (covered.x == exposed.x && covered.y == exposed.y && covered.z == exposed.z) { return 25; }
+    // Only the slope of the water surface bends the view in the CPU skin.
+    if (!live.release(s, 1)) { return 26; }
+    let water: site.Finish = site.current(site.water(), 0.0, 1.0, 1.0);
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 1, water, live.idle())) { return 27; }
+    if (!live.draw(fb, s, 1, water, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 28; }
+    let flat: m.V3 = hdr.fb_get(fb, 42, 23);
+    let center: i32 = live.grid_offset(s, 1) + 12*8;
+    s.*.data[center] = 0.8;
+    if (!live.draw(fb, s, 1, water, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 29; }
+    let loaded: m.V3 = hdr.fb_get(fb, 42, 23);
+    if (flat.x != loaded.x || flat.y != loaded.y || flat.z != loaded.z) { return 30; }
+    s.*.data[center+1] = 0.4;
+    if (!live.draw(fb, s, 1, water, 0.0, 0.0, 32.0, 24.0, 4.0)) { return 31; }
+    let ripple: m.V3 = hdr.fb_get(fb, 42, 23);
+    if (flat.x == ripple.x && flat.y == ripple.y && flat.z == ripple.z) { return 32; }
+    return 0;
+}
+
+fn main() i32 {
+    let s: live.Controls = live.init(1, 5, 5);
+    let fb: hdr.Fb = hdr.fb_new_scaled(32, 24, 2.0);
+    let result: i32 = render(&s, &fb);
+    hdr.fb_free(&fb);
+    live.destroy(&s);
+    return result;
+}

@@ -1,0 +1,165 @@
+// E2E over HTTP. Set PLAYWRIGHT_MODULE or install playwright, and optionally
+// set BROWSER_PATH to an existing Chromium executable. No browser mocks.
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+const require=createRequire(import.meta.url);
+const playwright=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const browserType=process.env.WEBKIT?'webkit':'chromium';
+const browser=await playwright[browserType].launch({executablePath:process.env.BROWSER_PATH||undefined,
+  headless:true});
+const url=process.argv[2]||'http://127.0.0.1:8317/';
+const out=process.env.BROWSER_OUT||'out/browser-proof';
+await fs.mkdir(out,{recursive:true});
+const errors=[];
+const attach=page=>{
+  page.on('pageerror',err=>errors.push(err.message));
+  page.on('response',r=>{if (r.status()>=400) errors.push(r.url()+' '+r.status());});
+};
+const ready=page=>page.waitForFunction(()=>window.kintsura && window.kintsura.stats().frames>1,null,{timeout:10000});
+try {
+  const context=await browser.newContext({viewport:{width:1280,height:800}});
+  const p=await context.newPage();
+  p.setDefaultTimeout(8000);
+  attach(p);
+  await p.goto(url);await ready(p);
+  const item=id=>p.locator('[data-kid="'+id+'"]');
+  const btn=key=>p.locator('[data-command="'+key+'"]:visible').first();
+  const wait=ms=>p.waitForTimeout(ms);
+  const stats=()=>p.evaluate(()=>kintsura.stats());
+  const shot=name=>p.screenshot({path:path.join(out,name+'.png')});
+  const a='meadow-bed', b='sage-bed';
+  const swipe=async(id,dir=1)=>{
+    const target=item(id);
+    await target.scrollIntoViewIfNeeded();
+    const {x,y,width:w,height:h}=await target.boundingBox();
+    const pos=i=>x+w*(dir>0?i:1-i);
+    await p.mouse.move(pos(.09),y+h*.57);
+    await p.mouse.down();
+    await p.mouse.move(pos(.91),y+h*.4,{steps:14});
+    await p.mouse.up();
+    await p.mouse.move(x-4,y-3);
+    await wait(120);
+  };
+  await wait(240);
+  const initial=await stats();
+  assert.equal(initial.visible,2);
+  assert.equal(initial.controls,9);
+  assert.equal(initial.quality,'faithful');
+  assert(await p.evaluate(()=>document.title.startsWith('Glasshouse')));
+  await shot('greenhouse');
+  await p.locator('#plant-name').fill('Fougère 苗 <b>');
+  await p.locator('#auto').check();
+  await item(a).focus();await p.keyboard.press('Enter');
+  assert.equal(await p.locator('[data-entries] li').count(),1);
+  assert.equal(await p.locator('[data-entries] b').innerText(),'Fougère 苗 <b>');
+  assert((await p.locator('[data-entries] li').innerText()).includes('Auto-water'));
+  await btn('paint').click();
+  await swipe(a);
+  assert.equal(await p.locator('[data-entries] li').count(),1,'drag activated button');
+  const pigment=async id=>p.evaluate(id=>kintsura.sim.fraction(id,5),id);
+  const marked=await pigment(a);
+  assert(marked>0,'stroke left no pigment');
+  assert.equal(await pigment(b),0);
+  await btn('swap').click();await wait(80);
+  assert.equal(await p.locator('[data-layer=beds] [data-kid]').first().getAttribute('data-kid'),b);
+  assert.equal(await pigment(a),marked);assert.equal(await pigment(b),0);
+  await item(b).click();
+  assert.equal(await p.locator('[data-entries] li').count(),1,'paint tap activated a button');
+  await btn('brush').click();
+  await item(b).click();
+  assert.equal(await p.locator('[data-entries] li').count(),2);
+  await shot('paint-and-swap');
+  await p.locator('[data-remove]').first().click();
+  assert.equal(await p.locator('[data-entries] li').count(),1);
+
+  await p.evaluate(()=>kintsura.pause(true));
+  await wait(100);const frozen=await stats();await wait(220);const afterPause=await stats();
+  assert.equal(afterPause.steps,frozen.steps);
+  assert.equal(afterPause.uploadBytes,frozen.uploadBytes);
+  assert.equal(afterPause.scheduled,false);
+  await p.evaluate(()=>kintsura.pause(false));await wait(140);
+  assert((await stats()).steps>frozen.steps);
+
+  await p.evaluate(()=>kintsura.sleep(true));
+  const hidden=await stats();await wait(200);const hiddenEnd=await stats();
+  assert.equal(hiddenEnd.steps,hidden.steps);
+  assert.equal(hiddenEnd.visible,0);
+  assert.equal(hiddenEnd.scheduled,false);
+  await p.evaluate(()=>kintsura.trim());
+  assert.equal((await stats()).memory.atlas,0);
+  await p.evaluate(()=>kintsura.sleep(false));await wait(120);
+  assert.equal(await pigment(a),marked);
+  await p.locator('nav a[href="#materials"]').click();
+  await p.waitForFunction(()=>{
+    const i=kintsura.item('ripple');
+    return i.visible && !i.layer.invalid;
+  });
+  const stepA=()=>p.evaluate(id=>kintsura.sim.get(id).version,a);
+  const offStart=await stepA();await wait(250);
+  assert.equal(await stepA(),offStart);
+  const lower=await stats();
+  assert.equal(lower.mapErrors,0);
+  assert(lower.visible>=6 && lower.visible<9);
+  await shot('material-library');
+  await p.locator('#materials [data-command=paint]').click();
+  await swipe('pigment');
+  assert((await pigment('pigment'))>0);
+  await btn('brush').click();
+  await p.locator('#gate').scrollIntoViewIfNeeded();await wait(100);
+  const lock=p.locator('[data-require]'), range=p.locator('input[aria-label="Clear frost"]');
+  const open=p.locator('[data-unlocked]');
+  await item('window').focus();await p.keyboard.press('Space');
+  assert(await open.isVisible(),'ordinary control failed');await p.keyboard.press('Space');
+  await lock.check();
+  const clear=value=>range.evaluate((el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));},value);
+  await clear(59);
+  await item('window').focus();await p.keyboard.press('Enter');
+  assert(!(await open.isVisible()));
+  await p.evaluate(()=>kintsura.preferences.choose('economy'));
+  await wait(70);
+  assert.equal(Math.round(100*await p.evaluate(()=>kintsura.sim.fraction('window'))),59);
+  await clear(60);
+  assert(!(await open.isVisible()),'clear alone activated the app');
+  await item('window').focus();await p.keyboard.press('Enter');
+  assert(await open.isVisible(),'threshold click failed');
+  await shot('frost');
+  await btn('settings').click();await p.locator('input[value=reference]').check();
+  await p.locator('details summary').click();await shot('settings');
+  await p.keyboard.press('Escape');
+  await p.reload();await ready(p);
+  assert.equal((await stats()).quality,'reference');
+  await p.evaluate(()=>kintsura.preferences.restore());
+  await p.reload();await ready(p);
+  assert.equal((await stats()).quality,'faithful');
+  // Force the final canvas to hold a desktop-sized backing store before
+  // moving it off screen. WebKit can otherwise miss this resize regression.
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await p.waitForFunction(()=>kintsura.item('window').visible);
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>scrollTo(0,0));await wait(250);
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await shot('phone');
+  const gpu=await p.evaluate(()=>{
+    const g=kintsura.layers[0].renderer?.context;
+    const e=g?.getExtension('WEBGL_debug_renderer_info');
+    return e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):null;
+  });
+  await p.evaluate(()=>kintsura.destroy());
+  assert.equal(await p.locator('.k-plane').count(),0);
+  assert.equal((await stats()).scheduled,false);
+  const noScript=await browser.newPage({javaScriptEnabled:false});
+  await noScript.goto(url);
+  assert.equal(await noScript.locator('h1').count(),1);
+  assert.equal(await noScript.locator('nav a').count(),3);
+  assert.equal(await noScript.locator('[data-kid]').count(),9);
+  const result={browser:browserType,version:browser.version(),gpu,initial,afterPause,hiddenEnd,lower,
+    checks:'text, keys, gestures, stable IDs, frozen clocks, eviction, offscreen, quality, 59/60, phone, semantic markup'};
+  assert.deepEqual(errors,[]);
+  await fs.writeFile(path.join(out,'browser.json'),JSON.stringify(result,null,2)+'\n');
+  console.log('Browser checks passed',result.checks,JSON.stringify({gpu,version:result.version}));
+} finally {
+  if(errors.length)console.error(errors);
+  await browser.close();
+}

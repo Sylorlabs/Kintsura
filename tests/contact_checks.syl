@@ -1,0 +1,135 @@
+// Shared kernels and trace helpers come from physics_checks.syl.
+fn contact_trials(n:i32,m:i32,p:@borrows_mut *f64,a:@borrows_mut *f64,b:@borrows_mut *f64,
+    c:@borrows_mut *f64,log:@borrows_mut *f64,seed:@borrows_mut *i64) i32 {
+    let size:i32=n*m*8;
+    let off:i32=0;
+    let hz:i32=15;
+    while (hz<=120) {
+        p[0]=1.0/(hz as f64); if (hz==15) { p[0]=0.0; }
+        p[1]=0.7; p[2]=0.82; p[3]=1.0;
+        let i:i32=0;
+        while (i<size) {
+            a[i]=sample_random(seed); c[i]=sample_random(seed);
+            if (i%8==0) { a[i]=a[i]*0.6-0.3; c[i]=c[i]*0.6-0.3; }
+            i=i+1;
+        }
+        a[8*(n-1)]=0.29; c[0]=0.0; a[8*(n-1)+1]=0.0; c[1]=0.0;
+        log[off]=n as f64; log[off+1]=m as f64;
+        copy_cells(&log[off+2],p,4);
+        let start:i32=off+8;
+        copy_cells(&log[start],a,size); copy_cells(&log[start+size],c,size);
+        log[off+6]=living_contact(n,m,p,a,b) as f64;
+        expect(same_cells(a,&log[start],size) && same_cells(p,&log[off+2],4),"Contact input changed");
+        copy_cells(&log[start+2*size],b,size);
+        log[off+7]=living_bridge_params(n,m,p,b,c) as f64;
+        copy_cells(&log[start+3*size],b,size); copy_cells(&log[start+4*size],c,size);
+        off=start+5*size;
+        hz=hz*2;
+    }
+    return off;
+}
+
+fn sag(hz:i32,p:@borrows_mut *f64,a:@borrows_mut *f64,b:@borrows_mut *f64,c:@borrows_mut *f64) f64 {
+    defaults(p); p[0]=1.0/(hz as f64);
+    zero(a,8); a[4]=0.3; a[5]=1.0; a[6]=1.0; a[7]=0.25;
+    zero(c,4); c[0]=p[0]; c[1]=0.9;
+    let i:i32=0;
+    while (i<hz/2) {
+        expect(advance_surface(0,0,1,1,p,a,b)==1,"Loaded blade slept");
+        expect(living_contact(1,1,c,b,a)==1,"Idle weight");
+        i=i+1;
+    }
+    expect(a[4]==0.3 && a[5]==1.0 && a[7]==0.25,"Weight changed pigment or memory");
+    return a[1];
+}
+
+fn contact_checks(p:@borrows_mut *f64,a:@borrows_mut *f64,b:@borrows_mut *f64,
+    c:@borrows_mut *f64,log:@borrows_mut *f64) void {
+    zero(a,16); zero(p,4); p[0]=1.0/60.0;
+    a[0]=0.3; a[1]=0.3; a[2]=3.0; a[4]=0.8; a[5]=0.9; a[6]=0.8; a[7]=0.7;
+    expect(living_contact(2,1,p,a,b)==0 && same_cells(a,b,16),"Disabled contact");
+    p[0]=0.0; p[1]=1.0; p[2]=1.0; p[3]=1.0;
+    expect(living_contact(2,1,p,a,b)==0 && same_cells(a,b,16),"Paused contact");
+    p[0]=1.0/60.0; a[6]=0.0;
+    expect(living_contact(2,1,p,a,b)==0 && same_cells(a,b,16),"Dry contact");
+
+    let y:f64=sag(60,p,a,b,c);
+    expect(y>0.12 && living_abs(y-sag(120,p,a,b,c))<0.01 && living_abs(y-sag(30,p,a,b,c))<0.01,"Sag across rates");
+    defaults(p); p[8]=0.3; p[11]=1.0; c[0]=p[0];
+    let i:i32=0;
+    let active:i32=1;
+    while (i<24) {
+        steps(0,2,1,1,1,p,a,b);
+        active=living_contact(1,1,c,b,a);
+        i=i+1;
+    }
+    expect(active==0 && a[4]<0.00001 && a[5]<0.00001 && a[6]<0.00001,"Erase and unload");
+
+    zero(p,4); p[0]=1.0/60.0; p[2]=1.0;
+    zero(a,16); a[0]=0.2; a[5]=0.9; a[6]=1.0;
+    expect(living_contact(2,1,p,a,b)==1 && b[2]>0.0 && b[2]==-b[10] && 0.34+b[8]-b[0]<0.14,"Adhesion");
+    expect(same_cells(&a[4],&b[4],4),"Adhesion changed pigment");
+    a[0]=-0.2; p[3]=1.0;
+    expect(living_contact(2,1,p,a,b)==0 && same_cells(a,b,16),"Adhesion release");
+    p[2]=0.0; a[0]=0.65;
+    expect(living_contact(2,1,p,a,b)==1 && b[13]>0.0,"Crossed strands");
+    a[1]=1.0; expect(living_contact(2,1,p,a,b)==0 && b[13]==0.0,"Separate strands");
+    zero(a,24); a[1]=0.28; a[17]=-0.28; a[13]=0.95; a[14]=1.0;
+    expect(living_contact(1,3,p,a,b)==1 && b[5]>0.0 && b[21]>2.0*b[5],"Downward transfer bias");
+    expect(living_abs(total(b,5,3)-0.95)<0.0000001,"Column conservation");
+    zero(a,32); a[8]=0.3; a[13]=1.0; a[14]=1.0;
+    expect(living_contact(2,2,p,a,b)==0 && same_cells(a,b,32),"Wrapped contact");
+
+    zero(a,48); zero(b,48); zero(c,48);
+    a[16]=0.23; a[21]=1.0; a[22]=1.0; copy_cells(c,a,48);
+    expect(living_bridge_params(3,2,p,a,b)==0 && same_cells(a,c,48),"Disabled bridge");
+    p[1]=1.0;
+    expect(living_bridge_params(3,2,p,a,b)==1 && b[5]>0.0,"Seam transfer");
+    expect(living_abs(a[21]+b[5]-1.0)<0.0000001 && living_abs(a[22]+b[6]-1.0)<0.0000001,"Seam conservation");
+    zero(c,48);
+    expect(same_cells(&a[24],c,24) && same_cells(&b[8],c,40),"Nonlocal seam");
+    a[21]=0.0; a[22]=0.0; b[5]=1.0; b[6]=1.0;
+    expect(living_bridge_params(3,2,p,a,b)==1 && a[21]>0.0,"Reverse seam");
+    b[0]=0.4; expect(living_bridge_params(3,2,p,a,b)==0,"Detached seam");
+
+    let seed:i64=30;
+    i=0;
+    while (i<336) {
+        let r:f64=sample_random(&seed);
+        a[i]=sample_random(&seed);
+        if (r<0.33) { a[i]=0.0; } if (r>0.67) { a[i]=1.0; }
+        i=i+1;
+    }
+    let paint:f64=total(a,5,42); let water:f64=total(a,6,42);
+    p[0]=1.0/30.0; p[2]=1.0;
+    let frame:i32=0;
+    while (frame<240) {
+        i=0;
+        while (i<336) {
+            a[i]=0.84*sample_random(&seed)-0.42;
+            a[i+1]=0.84*sample_random(&seed)-0.42;
+            i=i+8;
+        }
+        copy_cells(c,a,336);
+        active=living_contact(7,6,p,a,b);
+        expect(same_cells(a,c,336) && (active==0 || active==1),"Dense input changed");
+        expect(living_abs(total(b,5,42)-paint)<0.000000000005 && living_abs(total(b,6,42)-water)<0.000000000005,"Dense conservation");
+        i=0;
+        while (i<336) {
+            expect(living_abs(b[i])<10000.0,"Contact diverged");
+            if (i%8==4 || i%8==7) { expect(b[i]==a[i],"Contact changed base or memory"); }
+            if (i%8==5 || i%8==6) { expect(b[i]>=0.0 && b[i]<=1.0,"Contact pigment bounds"); }
+            i=i+1;
+        }
+        copy_cells(a,b,336);
+        frame=frame+1;
+    }
+
+    seed=68;
+    let n:i32=contact_trials(1,1,p,a,b,c,log,&seed);
+    n=n+contact_trials(1,6,p,a,b,c,&log[n],&seed);
+    n=n+contact_trials(8,1,p,a,b,c,&log[n],&seed);
+    n=n+contact_trials(7,4,p,a,b,c,&log[n],&seed);
+    n=n+contact_trials(32,12,p,a,b,c,&log[n],&seed);
+    save_trace("contact.bin",log,n);
+}

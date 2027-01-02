@@ -1,0 +1,25 @@
+@import("../../zk/site.syl") as ui
+
+pub fn swatch() ui.Finish {
+    let f: ui.Finish = ui.grass();
+    f.wind = 0.72;
+    return f;
+}
+
+pub fn main() i32 {
+    ui.page("First material", "An interactive surface built in Sylor.", "en");
+    ui.html("<main>");
+    ui.heading("First material");
+    ui.paragraph("Drag across the surface. Click to count an activation.");
+    ui.model("counter", "count", 0);
+    ui.layer("workbench");
+    ui.button("sample", "Try it", "swatch", swatch());
+    ui.end_layer();
+    ui.readout("Activations");
+    ui.end_model();
+    ui.tools();
+    ui.settings();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

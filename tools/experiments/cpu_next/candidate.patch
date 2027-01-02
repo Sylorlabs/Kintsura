@@ -1,0 +1,243 @@
+--- light/scan.inc	2026-12-31 17:26:37
++++ next/scan.inc	2026-12-31 17:29:58
+@@ -18,7 +18,7 @@
+     }
+ }
+ 
+-enum { LIMIT = 128, CAP = LIMIT + SW, MAX_HITS = 1536 };
++enum { MAX_SAVED = 16384, LIMIT = 128, CAP = LIMIT + SW, MAX_HITS = 1536 };
+ typedef struct {
+     // Preserve per-pixel order at the translucent rim. Interior pixels
+     // start on opaque soil and never have to read the moving game.
+@@ -30,10 +30,16 @@
+     RGBA4 *dst;
+     Rim *rim;
+     int used;
++    // Visibility is delayed until the entire batch has shaded. Another
++    // hit at the same pixel within this batch is always kept.
++    int count, candidates;
++    uint8_t hide[SW*SH+1];
++    int where[MAX_SAVED+4];
++    RGBA4 out[MAX_SAVED+4];
+     float ox, oy;
+     Float4 attr[CAP], col[CAP];
+     int offset[CAP];
+-    float u[CAP],v[CAP],damp[CAP];
++    Float4 props[CAP];
+ } Pending;
+ 
+ static inline int boundary(const Pt *a, const Pt *b, int y) {
+@@ -76,20 +82,20 @@
+         int j = boundary(u,w,y), h = y < mid ? boundary(u,v,y) : boundary(v,w,y);
+         int x = SDL_max(0, SDL_min(j,h)), r = SDL_min(SW, SDL_max(j,h));
+         if (p->used >= LIMIT) shade_pending(p);
++        p->candidates += SDL_max(0, r-x);
+         do {
+             int i = p->used;
+             float wx = p->ox + x, wy = p->oy + y;
+             Float4 attr = vfmaq_n_f32(vfmaq_n_f32(org, dx, wx), dy, wy);
+             Float4 col = vfmaq_n_f32(vfmaq_n_f32(clr, sx, wx), sy, wy);
+-            p->damp[i] = damp;
+-            p->u[i] = attr[3];
+-            p->v[i] = col[3];
+-            attr[3] = k;
+-            col[3] = dew;
++            p->props[i] = (Float4){k,dew,damp,0};
+             p->attr[i] = attr;
+             p->col[i] = col;
+-            p->offset[i] = y * SW + x;
+-            p->used = i + (x < r);
++            // An empty span can point beyond SW. Bound its speculative
++            // read by one guard byte and never admit it into the batch.
++            int idx = y*SW + SDL_min(x, SW);
++            p->offset[i] = idx;
++            p->used = i + ((x < r) & !p->hide[idx]);
+         } while (++x < r);
+     }
+ }
+--- light/grass.inc	2026-12-31 17:26:37
++++ next/grass.inc	2026-12-31 17:29:58
+@@ -1,55 +1,61 @@
+ static void shade_pending(Pending *p) {
++    if (p->count + p->used > MAX_SAVED) abort();
+     // Round up the final batch by duplicating a valid fragment. Suppress all
+     // padded writes, even if several real lanes address the same pixel.
+     for (int i = p->used; i % 4; ++i) {
+         p->attr[i] = p->attr[i-1];
+         p->col[i] = p->col[i-1];
+         p->offset[i] = p->offset[i-1];
+-        p->damp[i] = p->damp[i-1];
+-        p->u[i] = p->u[i-1];
+-        p->v[i] = p->v[i-1];
++        p->props[i] = p->props[i-1];
+     }
+     for (int i = 0; i < p->used; i += 4) {
+         const int *index = p->offset + i;
+         float32x4x4_t a = vld4q_f32((const float *)(p->attr + i));
+         float32x4x4_t c = vld4q_f32((const float *)(p->col + i));
+-        Float4 line = a.val[0], t = a.val[1], normal = a.val[2], k = a.val[3], dew = c.val[3];
++        float32x4x4_t h = vld4q_f32((const float *)(p->props+i));
++        Float4 line = a.val[0], t = a.val[1], normal = a.val[2], k = h.val[0], dew = h.val[1];
+         // Associate the multiply with one factor of the cubic and preserve
+         // the shader's intermediate roundings. Alternating multiply order
+         // changed isolated samples even with identical logarithms.
+         Float4 spec = vmaxq_f32(vdupq_n_f32(0), 1.f - vabsq_f32(normal - .1f + line * .28f));
+-        Float4 gloss = glint21(spec) * k * vld1q_f32(p->damp + i);
++        Float4 gloss = glint21(spec) * k * h.val[2];
+         gloss += dew * (1.f - cubic4(vabsq_f32(t - .78f) / .081f));
+         Float4 face = .96f - .16f * line + .1f * normal + .10f * (1.f - cubic4(vabsq_f32(line) / .22f));
+         Float4 z = clamp_unit(t / .6f);
+         Float4 ao = .76f + (.24f * z) * (z * (3.f - 2.f * z));
+         Float4 side = clamp_unit((vabsq_f32(line) - .76f) / (1.f - .76f));
+         Float4 shade;
+-        Float4 alpha = mask4(vld1q_f32(p->u+i), vld1q_f32(p->v+i), &shade) *
++        Float4 alpha = mask4(a.val[3], c.val[3], &shade) *
+                        (1.f - (.23f * side) * (side * (3.f - 2.f * side)));
+         Float4 scale = alpha * 255.f;
+         c.val[0] = clamp_unit((c.val[0] * face * ao + .89f * gloss) * shade) * alpha * 255.f;
+         c.val[1] = clamp_unit((c.val[1] * face * ao + .97f * gloss) * shade) * alpha * 255.f;
+         c.val[2] = clamp_unit((c.val[2] * face * ao + gloss) * shade) * alpha * 255.f;
+         c.val[3] = scale;
+-        Float4 src[4];
+-        vst4q_f32((float *)src, c);
+-        blend_lane(p, index[0], pack8(src[0]));
+-        if (i + 1 < p->used) blend_lane(p, index[1], pack8(src[1]));
+-        if (i + 2 < p->used) blend_lane(p, index[2], pack8(src[2]));
+-        if (i + 3 < p->used) blend_lane(p, index[3], pack8(src[3]));
++        // All four channels are clamped. Pack four little-endian RGBA
++        // values in parallel using the same round-to-even conversions.
++        uint32x4_t a8 = vcvtnq_u32_f32(c.val[3]);
++        uint32x4_t packed = vcvtnq_u32_f32(c.val[0]) | vshlq_n_u32(vcvtnq_u32_f32(c.val[1]),8) |
++                            vshlq_n_u32(vcvtnq_u32_f32(c.val[2]),16) | vshlq_n_u32(a8,24);
++        memcpy(p->out+p->count+i, &packed, 16);
++        vst1q_s32(p->where+p->count+i, vld1q_s32(index));
++        // The last padded lanes repeat an existing hit. Marking it twice
++        // is harmless. Only live lanes advance the saved count below.
++        for (int j = 0; j < 4; ++j) p->hide[index[j]] |= a8[j] == 255;
+     }
++    p->count += p->used;
+     p->used = 0;
+ }
+ 
+ static Float4 gather(const double *lane) { return (Float4){lane[0], lane[1], lane[4], lane[5]}; }
+ static inline Float4 mixv(Float4 a, Float4 b, float weight) { return a + (b-a) * weight; }
++static int candidates[100], shaded[100];
+ static void cpu_strip(Surface *m, int j) {
+-    RGBA4 *dst = &atlas_rgba[(j / GRID) * SH * STRIP + (j % GRID) * SW];
++    RGBA4 *dst = &atlas_rgba[j * SH * SW];
+     Stand *s = &stand[m->slot];
+     landscape(s, m, j);
+     for (int y = 0; y < SH; y++)
+-        memcpy(dst + y * STRIP, s->soil + y * SW, sizeof(RGBA4) * SW);
++        memcpy(dst + y * SW, s->soil + y * SW, sizeof(RGBA4) * SW);
+     const double *field = m->now;
+     Float4 paint = rgb(m->paint);
+     Pending pending;
+@@ -59,9 +65,11 @@
+     memset(pending.rim->head, 0, sizeof pending.rim->head);
+     pending.ox = cv_batch->rect[j].x;
+     pending.oy = cv_batch->rect[j].y;
+-    pending.used = 0;
++    memset(pending.hide, 0, sizeof pending.hide);
++    pending.count = pending.used = pending.candidates = 0;
+     Float4 origin = {pending.ox, pending.oy, pending.ox, pending.oy};
+-    for (int id = 0; id < BLADES; id++) {
++    // Visit triangles front to back, keeping the original winding.
++    for (int id = BLADES-1; id >= 0; --id) {
+         const Root *b = &s->roots[id];
+         unsigned ia = b->a, ib = ia + 8*b->right;
+         unsigned ic = ia + 8*b->down, id2 = ic + 8*b->right;
+@@ -76,28 +84,36 @@
+         float cx = b->curve_x + x, cy = b->curve_y + d[1] * 1.13f;
+         float damp = sat(1 - m->paint[3] + wet * .39f);
+         Pt pts[7];
++        Float4 ts = {0.f, 1.f / 3.f, 2.f / 3.f, 1.f};
++        Float4 tx = ax + 2.f * ts * cx, ty = ay + 2.f * ts * cy;
++        Float4 inverse = 1.f / vsqrtq_f32(tx * tx + (ty * ty + .001f));
++        Float4 normals = tx * inverse;
++        Float4 px4 = b->anchor_x + b->length * (ts * ax + ts * ts * cx);
++        Float4 py4 = b->anchor_y + b->length * (ts * ay + ts * ts * cy);
++        Float4 scale = 1.f - .87f * ts * ts;
++        Float4 dx4 = ty * inverse * b->width * scale;
++        Float4 dy4 = normals * b->width * scale;
++        #pragma GCC unroll 4
+         for (int segment = 0; segment < 4; segment++) {
+-            float t = segment / 3.f;
+-            float tx = ax + 2 * t * cx, ty = ay + 2 * t * cy,
+-                  inverse = 1.f / sqrtf(tx * tx + (ty * ty + .001f));
+-            float px = b->anchor_x + b->length * (t * ax + t * t * cx);
+-            float py = b->anchor_y + b->length * (t * ay + t * t * cy);
+-            float scale = 1.f - .87f * t * t;
++            float t = ts[segment], px = px4[segment], py = py4[segment];
+             float goop = mix(d[2], d[3], cubic((t - .14f) / (.84f - .14f)));
+             Float4 tissue =
+                 b->tissue * (.27f + .93f * t) + (Float4){.17f, .15f, .006f, 0} * t * t * b->tissue[3];
+             tissue = mixv(tissue, paint * (.61f + .55f * t), sat(goop * 1.27f));
+             Float4 color =
+                 mixv(tissue, paint * (.91f + .62f * t), mem) + paint * (mem * mem * (.18f + .44f * t));
+-            float normal = tx * inverse;
+-            float dx = ty * inverse * b->width * scale;
+-            float dy = normal * b->width * scale;
++            float normal = normals[segment], dx = dx4[segment], dy = dy4[segment];
+             Float4 local = {px+dx,py-dy,px-dx,py+dy};
+             if (segment == 3) local = (Float4){px,py,px,py};
+             project_pair(pts + 2*segment,local,origin,t,normal,color,segment == 3);
+         }
+-        for (int t = 0; t < 5; t++)
++        for (int t = 4; t >= 0; --t)
+             span_tri(&pending, pts + t, pts + t + 1, pts + t + 2, b->spec, b->dew, damp);
+     }
+     shade_pending(&pending);
++    candidates[j] = pending.candidates;
++    shaded[j] = pending.count;
++    // Restore the reference order per pixel, including rim hits.
++    for (int i = pending.count; i-- > 0;)
++        blend_lane(&pending, pending.where[i], pending.out[i]);
+ }
+--- light/blend.inc	2026-12-31 17:26:36
++++ next/blend.inc	2026-12-31 17:29:58
+@@ -11,7 +11,7 @@
+ }
+ static inline void blend_lane(Pending *p, int i, RGBA4 src) {
+     int y = i / SW, x = i % SW;
+-    RGBA4 *pixel = p->dst + y * STRIP + x;
++    RGBA4 *pixel = p->dst + i;
+     if ((*pixel)[3] == 255) {
+         *pixel = over(*pixel, src);
+     } else {
+--- light/scene.inc	2026-12-31 17:26:37
++++ next/scene.inc	2026-12-31 17:29:58
+@@ -1,5 +1,5 @@
+ // Server pixels are top down. GL label sources still start at the bottom.
+-// Grass keeps the original top-down atlas layout.
++// Grass tiles are contiguous, each with top-down rows.
+ typedef RGBA4 Row[WIDTH];
+ static Row *pixels, labels[2][HEIGHT];
+ static bool raster, cpu_camera;
+@@ -44,8 +44,8 @@
+     if (gy < 0 || gy >= 700 || gy % 70 >= SH) return;
+     int ty = gy % 70;
+     int row = HEIGHT - 1 - y;
+-    RGBA4 *src = atlas_rgba + (gy / 70 * SH + ty) * STRIP;
+-    for (int x = 35; x < 1255; x += 122, src += SW) {
++    RGBA4 *src = atlas_rgba + (gy / 70 * GRID * SH + ty) * SW;
++    for (int x = 35; x < 1255; x += 122, src += SH * SW) {
+         RGBA4 *dst = pixels[y] + x;
+ 
+         int l = scan[y].left, r = scan[y].right;
+--- light/span.inc	2026-12-31 17:26:37
++++ next/span.inc	2026-12-31 17:29:58
+@@ -141,6 +141,13 @@
+         ready = true;
+     }
+     if (getenv("CV_READ")) {
++        int covered = 0, lit = 0, max_saved = 0;
++        for (int j = 0; j < batch->size; ++j) {
++            covered += candidates[j];
++            lit += shaded[j];
++            max_saved = SDL_max(max_saved, shaded[j]);
++        }
++        fprintf(stderr, "coverage %d %d %d %zu\n", covered, lit, max_saved, sizeof(Pending));
+         static unsigned max_hits;
+         for (int j = 0; j < batch->size; ++j) {
+             if (rims[j].count > max_hits) {

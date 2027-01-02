@@ -1,0 +1,5 @@
+// Each Brush tap or keyboard activation stamps once. Erasing a drawing
+// leaves the number of stamps made this session unchanged.
+pub fn stamp(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    return value + amount;
+}

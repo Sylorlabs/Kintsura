@@ -1,0 +1,184 @@
+// Generate external Sylor checks from the actual public structures. A new
+// field must be compared, and every local constructor must survive an edit.
+@import("web_test_base.syl")
+@import("web_test_examples.syl")
+
+fn preset_fields(vendor: []u8,file: []u8,typ: []u8) []u8 {
+    let name: []u8=typ[seek(typ,0,".")+1..typ.len];
+    let source: []u8=syl_code(read(path(vendor,cat(file,".syl"))));
+    let marker: []u8=tri("pub struct ",name," {");
+    let start: i32=cut(source,marker)+marker.len;
+    let entries: Strings=split(trim(source[start..seek(source,start,"}")]),",");
+    require_web(entries.n>0,cat("fields of ",typ));
+    let b: Buf=buf(); add(&b,tri("fn same_",name,"(a: ")); add(&b,tri(typ,", b: ",typ)); add(&b,") bool {\n");
+    let i: i32=0;
+    while (i<entries.n) {
+        let pair: Strings=split(trim(entries.data[i]),":"); i=i+1;
+        require_web(pair.n==2,cat("public field type for ",name));
+        let key: []u8=trim(pair.data[0]); let kind: []u8=trim(pair.data[1]);
+        let nested: []u8="";
+        if (eq(kind,"[]u8")) { nested="text"; }
+        else if (in_words(" mat.Surface optics.Medium flow.Dynamics ",kind)) { nested=kind[seek(kind,0,".")+1..kind.len]; }
+        if (nested.len>0) {
+            add(&b,tri("    if (!same_",nested,"(a.")); add(&b,tri(key,", b.",key)); add(&b,")) { return false; }\n");
+        } else {
+            let suffix: Strings=strings();
+            if (eq(kind,"m.V3")) { suffix=split(".x .y .z"," "); }
+            else { require_web(in_words(" i32 f64 ",kind),cat("compare field type ",kind)); append(&suffix,""); }
+            let j:i32=0;
+            while (j<suffix.n) {
+                let k: []u8=cat(key,suffix.data[j]); j=j+1;
+                add(&b,tri("    if (a.",k," != b.")); add(&b,cat(k,") { return false; }\n"));
+            }
+        }
+    }
+    add(&b,"    return true;\n}\n"); return text(b);
+}
+fn finish_comparison(vendor: []u8) []u8 {
+    let same_text: []u8="fn same_text(a: []u8,b: []u8) bool {\n    if (a.len!=b.len) { return false; }\n    let i:i32=0;\n    while (i<a.len) { if (a[i]!=b[i]) { return false; } i=i+1; }\n    return true;\n}\n";
+    return cat(same_text,preset_fields(vendor,"zk/site","ui.Finish"));
+}
+fn preset_args(key: []u8) []u8 {
+    if (in_words(" rake brush pour ",key)) { return "x,y,8.0,18.0,163.0,41.0,t"; }
+    if (eq(key,"ripple")) { return "x,y,25.0,8.0,t"; }
+    if (eq(key,"clay")) { return "x,y,45.0,18.0,force"; }
+    if (eq(key,"lava")) { return "x,y,force"; }
+    if (ends(key,"glass")) { return "x,y,92.0+y,42.0"; }
+    return "x,y";
+}
+fn constructors(source: []u8,surface: bool) Strings {
+    let code: []u8=syl_code(source); let list: Strings=strings();
+    let names: Strings=public_functions(code);
+    let i:i32=0;
+    while (i<names.n) {
+        let key: []u8=names.data[i]; i=i+1;
+        let decl: []u8=tri("pub fn ",key,"() ");
+        if (surface || contains(code,cat(decl,"Finish {")) || contains(code,cat(decl,"ui.Finish {")) ||
+            contains(code,cat(decl,"Recipe {"))) { append(&list,key); }
+    }
+    return list;
+}
+fn preset_batch(t: WebTest,web: bool) void {
+    let vendor: []u8=path(t.app,"vendor/kintsura");
+    let modules: []u8="zk/site:ui zk/finishes:named";
+    let groups: []u8="site studio copies";
+    let fields: []u8="";
+    let native: []u8="";
+    if (!web) {
+        modules="zk/presets:presets zk/matter:matter demo/studio_finishes:special zk/material:mat render/glass:glass zk/medium:optics zk/flow:flow zk/finish_table:table";
+        fields="zk/material:mat.Surface render/glass:glass.Glass zk/medium:optics.Medium zk/flow:flow.Dynamics zk/matter:matter.Recipe";
+        groups="liquids surfaces";
+        native="@import(\"std:rt\")\n";
+    }
+    let imports: Strings=split(modules," "); let types: Strings=split(fields," ");
+    let head: Buf=buf(); let body: Buf=buf(); add(&head,native);
+    let i:i32=0;
+    while (i<imports.n) {
+        let spec: Strings=split(imports.data[i],":"); i=i+1;
+        add(&head,tri("@import(\"vendor/kintsura/",spec.data[0],".syl\") as ")); add(&head,cat(spec.data[1],"\n"));
+    }
+    let copies: Strings=split(groups," "); i=0;
+    while (i<copies.n) {
+        add(&head,tri("@import(\"copy_",copies.data[i],".syl\") as my_")); add(&head,cat(copies.data[i],"\n")); i=i+1;
+    }
+    if (web) {
+        add(&head,finish_comparison(vendor));
+    } else {
+        add(&head,"extern fn _zag_write_file(path: @borrows []u8, content: @borrows []u8) i32 @io;\nfn bake(recipe: matter.Recipe, file: []u8) i32 {\n    let size:i32=table.bytes();\n    let data:*u8=_zag_malloc(size) as *u8;\n    let result:i32=1;\n    if (table.bake(recipe,data,size)) { result=_zag_write_file(file,data[0..size]); }\n    _zag_free(data as *i8);\n    return result;\n}\n");
+    }
+    i=0;
+    while (i<types.n) {
+        let typ: Strings=split(types.data[i],":"); i=i+1;
+        add(&head,preset_fields(vendor,typ.data[0],typ.data[1]));
+    }
+    add(&body,"fn main() i32 {\n");
+    let labels: Strings=strings(); let n:i32=0;
+    let public_site: Strings=constructors(read(path(vendor,"zk/site.syl")),false);
+    let public_studio: Strings=constructors(read(path(vendor,"zk/finishes.syl")),false);
+    while (n<copies.n) {
+        let group: []u8=copies.data[n]; n=n+1;
+        let file: []u8=tri("demo/finishes/",group,".syl");
+        let source: []u8=replace(read(path(vendor,file)),"../../","vendor/kintsura/");
+        let code: []u8=syl_code(source); let custom: Strings=public_functions(code);
+        lacks(source,"zk/finishes.syl"); lacks(source,"zk/presets.syl"); lacks(source,"studio_finishes.syl");
+        let expected: Strings=strings();
+        if (web) {
+            if (!eq(group,"studio")) { i=0; while (i<public_site.n) { append(&expected,public_site.data[i]); i=i+1; } }
+            if (!eq(group,"site")) { i=0; while (i<public_studio.n) { append(&expected,public_studio.data[i]); i=i+1; } }
+        } else if (eq(group,"surfaces")) {
+            expected=constructors(read(path(vendor,"zk/presets.syl")),true);
+            add(&body,"    let i:i32=0;\n    while (i<40) {\n        let x:f64=(i as f64)*5.25-13.5;\n        let y:f64=((i*31)%67) as f64;\n        let t:f64=(i as f64)*0.4-0.4;\n        let force:f64=(i as f64)/24.0-0.1;\n");
+        } else {
+            expected=constructors(read(path(vendor,"zk/matter.syl")),false);
+            append(&expected,"emerald_gel"); append(&expected,"coral_enamel"); append(&expected,"graphite_metal");
+        }
+        require_web(expected.n==custom.n && custom.n>0,cat("preset coverage · ",group));
+        let mutated: Buf=buf(); add(&mutated,source);
+        i=0;
+        while (i<custom.n) {
+            let key: []u8=custom.data[i]; i=i+1;
+            require_web(position(expected,key)>=0,cat("unexpected recipe ",key));
+            lacks(code,tri("ui.",key,"(")); lacks(code,tri("web.",key,"(")); lacks(code,tri("matter.",key,"("));
+            let reference: []u8="named"; let typ: []u8="ui.Finish"; let field: []u8="roughness"; let args: []u8="";
+            if (position(public_site,key)>=0) { reference="ui"; }
+            if (eq(group,"liquids")) {
+                reference="matter"; typ="matter.Recipe"; field="motion.viscosity";
+                if (in_words(" emerald_gel coral_enamel graphite_metal ",key)) { reference="special"; }
+            }
+            if (eq(group,"surfaces")) {
+                reference="presets"; typ="mat.Surface"; args=preset_args(key);
+                if (ends(key,"glass")) { typ="glass.Glass"; field="radius"; }
+            }
+            let ctor: []u8=tri("pub fn ",key,"("); let a: i32=cut(code,ctor)+ctor.len;
+            let z: i32=seek(code,a,")"); let open:i32=seek(code,z,"{");
+            let sig: []u8=source[a..z]; let local: []u8=trim(source[z+1..open]);
+            let names: Strings=strings(); let params: Strings=split(sig,","); let j:i32=0;
+            while (j<params.n) { let param: []u8=params.data[j]; j=j+1; append(&names,trim(param[0..seek(param,0,":")])); }
+            add(&mutated,tri("\npub fn changed_",key,"(")); add(&mutated,tri(sig,") ",local));
+            add(&mutated,tri(" {\n    let copy: ",local,"=")); add(&mutated,tri(key,"(",join(names,",")));
+            add(&mutated,tri(");\n    copy.",field,"=copy.")); add(&mutated,cat(field,"+0.03125;\n    return copy;\n}\n"));
+            let before: []u8=tri("before_",group,cat("_",key)); let tag: []u8=typ[seek(typ,0,".")+1..typ.len];
+            let ref: []u8=tri(reference,".",key); let call: []u8=tri("(",args,")");
+            let test: []u8=tri("same_",tag,tri("(",before,","));
+            let current: []u8=tri("my_",group,"."); let inst: []u8=tri(test,cat(current,key),cat(call,")"));
+            let edit: []u8=tri(test,tri(current,"changed_",key),cat(call,")"));
+            let again: []u8=tri(test,ref,cat(call,")"));
+            add(&body,tri("    let ",before,cat(": ",typ))); add(&body,tri("=",ref,cat(call,";\n")));
+            append(&labels,cat(ref," copy differs")); add(&body,tri("    if (!",inst,tri(") { return ",num(labels.n),"; }\n")));
+            append(&labels,cat(ref," edit missing")); add(&body,tri("    if (",edit,tri(") { return ",num(labels.n),"; }\n")));
+            append(&labels,cat(ref," edit leaked")); add(&body,tri("    if (!",tri(again," || !",inst),tri(") { return ",num(labels.n),"; }\n")));
+        }
+        write(path(t.app,tri("copy_",group,".syl")),text(mutated));
+    }
+    let tables: Strings=split("molasses:molasses gel:gel enamel:enamel emerald:emerald_gel coral:coral_enamel graphite:graphite_metal"," ");
+    if (!web) {
+        add(&body,"        i=i+1;\n    }\n"); i=0;
+        while (i<tables.n) {
+            let row: Strings=split(tables.data[i],":"); i=i+1;
+            add(&body,tri("    if (bake(my_liquids.",row.data[1],"(), \"")); add(&body,cat(row.data[0],".kint\")!=0) { return 240; }\n"));
+        }
+    }
+    add(&body,"    return 0;\n}\n"); write(path(t.app,"compare.syl"),cat(text(head),text(body)));
+    let launch: []u8=tri("cd ",quote(t.app)," && ");
+    let cmd: []u8=tri(launch,quote(find_compiler(t.root)),cat(" compare.syl --target ",native_target()));
+    let out: []u8=web_result(t,cat(cmd," --no-zagd --no-foreground-cache -o compare"),"");
+    let rc:i32=_zag_exec_cmd(cat(launch,"./compare"));
+    if (rc>0 && rc<=labels.n) { fail(labels.data[rc-1]); }
+    require_web(rc==0,cat("comparison exit ",num(rc)));
+    if (!web) {
+        i=0;
+        while (i<tables.n) {
+            let row: Strings=split(tables.data[i],":"); i=i+1;
+            let file: []u8=cat(row.data[0],".kint");
+            same(pin(path(t.app,file)),pin(path(vendor,cat("web/materials/assets/",file))),file);
+        }
+    }
+    _zag_println(cat(num(labels.n/3)," independent constructors and local mutations matched"));
+}
+fn web_presets(t: WebTest) void {
+    new_example(t,"atelier");
+    web_examples(t,finish_comparison(path(t.app,"vendor/kintsura")));
+    preset_batch(t,true); preset_batch(t,false);
+    let out: []u8=web_cli(t,cat("verify ",quote(path(t.app,"vendor/kintsura"))),"");
+    _zag_println("40 CPU samples per surface, six byte-identical finish tables");
+}

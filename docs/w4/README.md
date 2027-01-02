@@ -27,7 +27,7 @@ That frame is `demo/app.syl` rendering `demo/centre.syl` — the same module
 | `demo/app.syl` | Offline PNG renderer | Works |
 | `demo/live.syl` | The window app: live input, live frames | **Runs, verified** |
 | `tools/build_host.sh` | Assembles the trampolines and links the live app | Works |
-| `tools/embed_shader.py` | Embeds the `.metal` into `shader_src.syl` | Works |
+| `kintsura legacy embed-shader` | Embeds the `.metal` into `shader_src.syl` | Works |
 
 Window verification output, from the app itself rather than assumed:
 

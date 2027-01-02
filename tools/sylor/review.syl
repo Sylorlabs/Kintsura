@@ -1,0 +1,31 @@
+@import("replay.syl")
+@import("review_show.syl")
+
+fn main() i32 {
+    if (_zag_argc()<2 || option("--help")>0) {
+        _zag_println("kintsura probe PROJECT [--page FILE] [--id KEY] [--sequence FILE | --ticks N --hold N --at X Y] [--sample X Y]");
+        _zag_println("kintsura probe PROJECT --id KEY [--watch | --drops GROUP] [--ticks N] [--summary]");
+        _zag_println("  --watch leaves the surface untouched. --drops 1 places the first group from ui.start_drops.");
+        _zag_println("  Glass overrides: --rain 0..3 --grip .15..3 --slope 0..1 --drying 0..3");
+        _zag_println("kintsura review PROJECT [--page FILE] [--id KEY | --pair FIRST SECOND] [--json]");
+        _zag_println("kintsura replay PROJECT --sequence FILE [--page FILE] [--pair FIRST SECOND] [--software] [--browser chromium|webkit] [-o NEW_DIR]");
+        return 0;
+    }
+    // A private work directory lives only until this command returns, even on errors.
+    if (!starts(supplied(1),0,"/tmp/kintsura-measure-")) {
+        let cmd: Buf=buf();
+        add(&cmd,"d=$(mktemp -d /tmp/kintsura-measure-XXXXXXXX) || exit 1; trap 'rm -rf \"$d\"' EXIT; ");
+        add(&cmd,quote(supplied(0))); add(&cmd," \"$d\" "); add(&cmd,pass_args(1));
+        return _zag_exec_cmd(text(cmd));
+    }
+    let a: ReviewArgs=review_args(supplied(1));
+    if (eq(a.cmd,"probe")) { probe(a); }
+    else if (eq(a.cmd,"review")) {
+        let report: []u8=review_report(a);
+        if (option("--json")>0) { _zag_println(report); } else { show_review(report); }
+    }
+    else if (eq(a.cmd,"replay")) { replay(a); }
+    else if (eq(a.cmd,"replay-view")) { write_replay_view(a.root,a.project); }
+    else { fail(cat("Unknown review command ",a.cmd)); }
+    return 0;
+}

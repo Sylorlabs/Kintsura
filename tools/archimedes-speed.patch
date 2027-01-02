@@ -1,0 +1,130 @@
+diff --git a/zag-poc/selfhost/typed.syl b/zag-poc/selfhost/typed.syl
+index bde4b6f..a34e22f 100644
+--- a/zag-poc/selfhost/typed.syl
++++ b/zag-poc/selfhost/typed.syl
+@@ -3731,7 +3731,69 @@ fn zt_fn_return_info(f:FnDecl,decls:ArrayList[*Node],sums:ArrayList[ZTOwnSummary
+     free[[]u8](&must);free[[]u8](&may);free[ZTOwnAlias](&aliases);
+     return info;
+ }
+-fn zt_build_owner_summaries(decls:ArrayList[*Node])ArrayList[ZTOwnSummary]{let sums:ArrayList[ZTOwnSummary]=make[ZTOwnSummary](decls.len+1);let i:i32=0;while(i<decls.len){switch(decls.data[i].*){.fn_decl=>|f|{if(f.is_extern==0){push[ZTOwnSummary](&sums,ZTOwnSummary{.name=f.name,.returns_owned=0,.return_param=-1});}}else=>{}}i=i+1;}let pass:i32=0;while(pass<=sums.len){i=0;while(i<decls.len){switch(decls.data[i].*){.fn_decl=>|f|{if(f.is_extern==0){let info:ZTOwnReturnInfo=zt_fn_return_info(f,decls,sums);let explicit:[]u8=zt_fn_acquires_release(f);let explicit_owned:i32=(explicit.len>0&&!@strEq(explicit,"@conflict")&&zt_resource_capability_type(f.ret,decls)==1) as i32;let si:i32=0;while(si<sums.len){if(@strEq(sums.data[si].name,f.name)){if((info.owned==1&&info.plain==0)||explicit_owned==1){sums.data[si].returns_owned=1;}if(zt_fn_has_annot(decls,f.name,"@returns_owner")==1&&info.owned==1&&info.plain==0&&info.return_conflict==0&&info.return_root.len>0){let pi:i32=0;while(pi<f.params.len){if(@strEq(f.params.data[pi].name,info.return_root)&&zt_consumes_param(decls,f.name,pi)==1){sums.data[si].return_param=pi;}pi=pi+1;}}}si=si+1;}}}else=>{}}i=i+1;}pass=pass+1;}return sums;}
++fn zt_build_owner_summaries(decls:ArrayList[*Node])ArrayList[ZTOwnSummary]{
++    let sums:ArrayList[ZTOwnSummary]=make[ZTOwnSummary](decls.len+1);
++    let i:i32=0;
++    while(i<decls.len){
++        switch(decls.data[i].*){
++            .fn_decl=>|f|{
++                if(f.is_extern==0){
++                    push[ZTOwnSummary](&sums,ZTOwnSummary{.name=f.name,.returns_owned=0,.return_param=-1});
++                }
++            }
++            else=>{}
++        }
++        i=i+1;
++    }
++    // Each pass reads the same declarations and updates only these two
++    // summary fields. Once a full pass changes neither, every remaining
++    // pass would repeat it. Keep the original order and upper bound.
++    let pass:i32=0;
++    while(pass<=sums.len){
++        let changed:i32=0;
++        i=0;
++        while(i<decls.len){
++            switch(decls.data[i].*){
++                .fn_decl=>|f|{
++                    if(f.is_extern==0){
++                        let info:ZTOwnReturnInfo=zt_fn_return_info(f,decls,sums);
++                        let explicit:[]u8=zt_fn_acquires_release(f);
++                        let explicit_owned:i32=(explicit.len>0&&!@strEq(explicit,"@conflict")&&zt_resource_capability_type(f.ret,decls)==1) as i32;
++                        let si:i32=0;
++                        while(si<sums.len){
++                            if(@strEq(sums.data[si].name,f.name)){
++                                if((info.owned==1&&info.plain==0)||explicit_owned==1){
++                                    if(sums.data[si].returns_owned!=1){
++                                        sums.data[si].returns_owned=1;
++                                        changed=1;
++                                    }
++                                }
++                                if(zt_fn_has_annot(decls,f.name,"@returns_owner")==1&&info.owned==1&&info.plain==0&&info.return_conflict==0&&info.return_root.len>0){
++                                    let pi:i32=0;
++                                    while(pi<f.params.len){
++                                        if(@strEq(f.params.data[pi].name,info.return_root)&&zt_consumes_param(decls,f.name,pi)==1){
++                                            if(sums.data[si].return_param!=pi){
++                                                sums.data[si].return_param=pi;
++                                                changed=1;
++                                            }
++                                        }
++                                        pi=pi+1;
++                                    }
++                                }
++                            }
++                            si=si+1;
++                        }
++                    }
++                }
++                else=>{}
++            }
++            i=i+1;
++        }
++        if(changed==0){return sums;}
++        pass=pass+1;
++    }
++    return sums;
++}
+ fn zt_compiler_owned_mixed_return_exception(f:FnDecl)i32{
+     // std:process uses one private selector to choose ScriptContext-owned
+     // storage or ordinary native storage. The selector never exposes that
+diff --git a/zag-poc/tests/run_owner_summary_fixpoint.sh b/zag-poc/tests/run_owner_summary_fixpoint.sh
+new file mode 100755
+index 0000000..82281c4
+--- /dev/null
++++ b/zag-poc/tests/run_owner_summary_fixpoint.sh
+@@ -0,0 +1,49 @@
++#!/usr/bin/env bash
++# Reverse dependency order needs several complete passes. Stopping after any
++# unchanged function would lose the owner before it reaches the first caller.
++set -eu
++cd "$(dirname "$0")/.."
++compiler=${ZNC:-"$PWD/znc"}
++case "$compiler" in /*) ;; *) compiler="$PWD/${compiler#./}" ;; esac
++work=$(mktemp -d "${TMPDIR:-/tmp}/sylor-summaries.XXXXXX")
++trap 'rm -rf "$work"' EXIT
++cd "$work"
++printf 'name = "ownership"\nversion = "0"\nedition = "2027"\n' > sylor.mod
++
++cat > helpers.syl <<'SYL'
++fn outer() *mut i32 { return middle(); }
++fn plain() i32 { return 0; }
++fn middle() *mut i32 { return inner(); }
++fn inner() *mut i32 { return fresh(); }
++fn fresh() *mut i32 { unsafe { return new(42) as *mut i32; } }
++fn forward(i:i32, p:@consumes *mut i32) *mut i32 @returns_owner { return p; }
++SYL
++
++cat helpers.syl > good.syl
++cat >> good.syl <<'SYL'
++fn main() i32 {
++    unsafe {
++        let p:*mut i32 = outer();
++        let q:*mut i32 = forward(plain(), p);
++        delete(q);
++    }
++    return 0;
++}
++SYL
++"$compiler" good.syl -o good --no-zagd --no-foreground-cache --no-analyze
++./good
++
++cat helpers.syl > bad.syl
++cat >> bad.syl <<'SYL'
++fn main() i32 {
++    let leaked:*mut i32 = outer();
++    return plain();
++}
++SYL
++if "$compiler" bad.syl -o bad --no-zagd --no-foreground-cache --no-analyze >log 2>&1 ||
++   [ -e bad ] || ! grep -Fq 'owned allocation `leaked`' log; then
++    cat log >&2
++    echo 'expected the transitive owner leak diagnostic without an artifact' >&2
++    exit 1
++fi
++echo 'owner summary fixed point: PASS'

@@ -1,0 +1,5 @@
+// Default native living materials. For an app-specific rule, import the
+// same core and your own living_rule in a local module instead.
+@import("living_core.syl")
+@import("living/dispatch.syl")
+@import("living/rule.syl")

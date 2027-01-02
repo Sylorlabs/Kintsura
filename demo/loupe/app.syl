@@ -1,0 +1,9 @@
+// The last action is the size control. Brushing never resets the size.
+pub fn set_width(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    if (action == 9) { return amount; }
+    return value;
+}
+
+pub fn footprint(value: i32) f64 {
+    return 0.052 + (value as f64) * 0.0029;
+}

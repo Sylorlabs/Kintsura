@@ -1,0 +1,18 @@
+// A short pass lights the grass. Faster strokes feed the velvet, like a
+// finger combing the nap. Both remember the path after the spring returns.
+pub fn living_effect(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    let ignition: f64 = 33.0; // @tune 5 60 1 "1/s" "How quickly the grass catches light"
+    let ember: f64 = 1.18; // @tune 0.2 4 0.01 "1/s" "Speed of the amber pulse up each blade"
+    let silver: f64 = 0.55; // @tune 0.1 3 0.01 "1/s" "How quickly the velvet dims"
+    let stroke: f64 = 0.0;
+    if (tool == 0) { stroke = touch * (0.15 + press * 0.85); }
+    if (living_tag(kind) == 22) {
+        let speed: f64 = living_unit(0.25 * (fx_abs(drag_x) + fx_abs(drag_y)));
+        return living_deposit(memory, dt, stroke * (9.0 + speed * 33.0), silver);
+    }
+    let pulse: f64 = 1.0;
+    if (stroke > 0.0) { pulse = 1.0 + 0.57 * living_wave(0.84 * time + 2.4 * u - 1.8 * v); }
+    return living_deposit(memory, dt, stroke * ignition * pulse, ember);
+}

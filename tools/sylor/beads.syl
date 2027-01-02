@@ -1,0 +1,150 @@
+// Condensation on a vertical window. This data tile describes only pinned
+// microscopic and medium caps. The live shader moves larger drops and the
+// wet boundaries of their trails. No drawn-in streams or painted highlights.
+@import("texture.syl")
+
+struct Cap {
+    x: f64, y: f64, r: f64, sx: f64, sy: f64, skew: f64, taper: f64,
+    angle: f64, sag: f64, ax: f64, ay: f64, bx: f64, by: f64,
+    cx: f64, cy: f64, dx: f64, dy: f64,
+}
+struct Glass {
+    size: i32,
+    margin: *f64,
+    colors: *u8,
+}
+
+fn bead(random: *RandomSource, x: f64, y: f64, r: f64) Cap {
+    let d: f64=m.saturate(r/12.0)*spread(random,0.29,0.99);
+    let a: f64=m.sqrt_d(spread(random,0.92,1.17+d*0.28));
+    let t: f64=spread(random,0.0,6.28);
+    let q: f64=spread(random,0.0,6.28);
+    let s: f64=spread(random,0.0,6.28);
+    let w: f64=spread(random,0.0,6.28);
+    return Cap{.x=x,.y=y,.r=r,.sx=a/r,.sy=1.0/(r*a),
+        .skew=d*spread(random,-0.18,0.18),.taper=d*spread(random,0.018,0.184),
+        .angle=spread(random,0.732,0.936),.sag=0.18*d,
+        .ax=0.125*d*m.cos_d(t),.ay=0.125*d*m.sin_d(t),
+        .bx=0.083*d*m.cos_d(q),.by=0.083*d*m.sin_d(q),
+        .cx=0.047*d*m.cos_d(s),.cy=0.047*d*m.sin_d(s),
+        .dx=0.027*d*m.cos_d(w),.dy=0.027*d*m.sin_d(w)};
+}
+
+// Smooth at the vertex and pinned at several angles on the perimeter.
+// Evaluate circular harmonics by complex multiplication. No angular seam.
+fn profile(c: *Cap, u: f64, v: f64) f64 {
+    let y: f64=(v-c.*.y)*c.*.sy;
+    let x: f64=((u-c.*.x)*c.*.sx+c.*.skew*y)/m.max_d(0.47,1.0+c.*.taper*y);
+    let r2: f64=x*x+y*y;
+    if (r2>2.05 || r2<0.0001) { return r2; }
+    let den: f64=1.0/m.sqrt_fast(r2);
+    let a: f64=x*den;
+    let b: f64=y*den;
+    let t: f64=a*a-b*b;
+    let k: f64=2.0*a*b;
+    let u3: f64=t*a-k*b;
+    let v3: f64=t*b+k*a;
+    let z: f64=t*c.*.ax+k*c.*.ay+u3*c.*.bx+v3*c.*.by+
+        (t*t-k*k)*c.*.cx+2.0*t*k*c.*.cy+(u3*u3-v3*v3)*c.*.dx+2.0*u3*v3*c.*.dy;
+    return r2*(1.0+z*m.min_d(1.0,r2));
+}
+
+fn wrapped_index(x: i32,y: i32,n: i32) i32 {
+    return ((y+n)%n)*n+(x+n)%n;
+}
+
+fn place(g: *Glass,c: *Cap) bool {
+    let n: i32=g.*.size;
+    let cx: i32=c.*.x as i32;
+    let cy: i32=c.*.y as i32;
+    if (g.*.margin[wrapped_index(cx,cy,n)]>-0.4) { return false; }
+    let span: i32=(c.*.r*1.61+3.0) as i32;
+    let pass: i32=0;
+    // Reject overlapping footprints before touching the map. This avoids
+    // static clusters that would be too heavy to remain pinned.
+    while (pass<2) {
+        let y: i32=cy-span;
+        while (y<=cy+span) {
+            let x: i32=cx-span;
+            while (x<=cx+span) {
+                let i: i32=wrapped_index(x,y,n);
+                if (pass==1 || g.*.margin[i]>-0.5) {
+                    let u: f64=x as f64;
+                    let v: f64=y as f64;
+                    let form: f64=profile(c,u,v);
+                    let d: f64=c.*.r*(1.0-m.sqrt_fast(form));
+                    if (pass==0 && d>-0.31) { return false; }
+                    if (pass==1 && d>g.*.margin[i]) {
+                        g.*.margin[i]=d;
+                        let j: i32=i*3;
+                        g.*.colors[j+2]=component8(128.0+68.0*d);
+                        if (d>-1.15) {
+                            let s: f64=c.*.angle;
+                            let q: f64=m.sqrt_fast(1.0-s*s*m.min_d(form,1.0));
+                            let h: f64=(q-m.sqrt_fast(1.0-s*s))*c.*.r/s;
+                            let slope: f64=0.5*c.*.r*s*(1.0+c.*.sag*(v-c.*.y)*c.*.sy)/q;
+                            let gx: f64=(profile(c,u+0.5,v)-profile(c,u-0.5,v))*slope;
+                            let gy: f64=(profile(c,u,v+0.5)-profile(c,u,v-0.5))*slope-h*c.*.sag*c.*.sy;
+                            let z: f64=127.0/m.sqrt_fast(1.0+gx*gx+gy*gy);
+                            g.*.colors[j]=component8(128.0+z*gx);
+                            g.*.colors[j+1]=component8(128.0+z*gy);
+                        }
+                    }
+                }
+                x=x+1;
+            }
+            y=y+1;
+        }
+        pass=pass+1;
+    }
+    return true;
+}
+
+fn scatter(g: *Glass,rng: *RandomSource,count: i32,lo: f64,hi: f64) i32 {
+    let placed: i32=0;
+    let n: f64=g.*.size as f64;
+    let i: i32=0;
+    while (i<count) {
+        let x: f64=uniform(rng)*n;
+        let y: f64=uniform(rng)*n;
+        let u: f64=m.tau()*x/n;
+        let v: f64=m.tau()*y/n;
+        let a: f64=m.sin_d(4.0*u+1.8*m.sin_d(v*3.0));
+        let b: f64=m.sin_d(7.0*v+3.0*u+2.6*m.sin_d(u*2.0));
+        let c: f64=m.cos_d(14.0*u-5.0*v)+0.61*m.sin_d(12.0*v+9.0*u);
+        let wetness: f64=0.54+0.21*a+0.26*b+0.21*c;
+        if (uniform(rng)<wetness) {
+            let cap: Cap=bead(rng,x,y,spread(rng,lo,hi));
+            if (place(g,&cap)) { placed=placed+1; }
+        }
+        i=i+1;
+    }
+    return placed;
+}
+
+fn pinned_beads(n: i32,seed: i64) []u8 {
+    let g: Glass=Glass{.size=n,.margin=_zag_malloc(n*n*8) as *f64,
+                        .colors=_zag_malloc(n*n*3) as *u8};
+    let i: i32=0;
+    while (i<n*n) {
+        g.margin[i]=-20.0;
+        g.colors[3*i]=128;
+        g.colors[3*i+1]=128;
+        g.colors[3*i+2]=0;
+        i=i+1;
+    }
+    let rng: RandomSource=RandomSource{.x=seed};
+    let total: i32=scatter(&g,&rng,88,11.1,20.5);
+    total=total+scatter(&g,&rng,339,5.5,11.1);
+    total=total+scatter(&g,&rng,1370,2.7,5.5);
+    total=total+scatter(&g,&rng,5120,1.26,2.7);
+    total=total+scatter(&g,&rng,8984,0.64,1.26);
+    _zag_println(cat("Pinned droplets  ",num(total)));
+    return texture_png(n,n,g.colors);
+}
+
+pub fn main() i32 {
+    if (_zag_argc()!=2) { fail("Usage: kintsura-beads OUTPUT.png"); }
+    write(_zag_arg(1),pinned_beads(1024,77341));
+    return 0;
+}

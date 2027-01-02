@@ -1,0 +1,96 @@
+@import("../../zk/site.syl") as ui
+
+pub fn firefly() ui.Finish {
+    let f: ui.Finish = ui.surface(0, "#205543", "#FF8020");
+    f.wind = 0.29;
+    f.height = 1.05;
+    f.radius = 0.19;
+    f.recovery = 0.88;
+    f.stick = 0.21;
+    return ui.tagged(f, 21);
+}
+
+pub fn moon() ui.Finish {
+    let f: ui.Finish = ui.surface(5, "#705480", "#A9DFFF");
+    f.wind = 0.0 - 0.85;
+    f.height = 0.84;
+    f.radius = 0.26;
+    f.recovery = 0.47;
+    f.stick = 0.36;
+    return ui.tagged(f, 22);
+}
+
+// Draw one half of the moth and mirror it across the body.
+fn moth() void {
+    ui.html("<svg class='moth' aria-hidden='true' viewBox='-60 -31 120 65' fill='none' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round'>");
+    ui.html("<g id='wing'><path d='M2 -1Q25 -21 52 -18Q47 3 20 6Q35 9 31 15Q26 24 16 22Q4 19 2 6M2 -6Q4 -18 13 -24'/>");
+    ui.html("<path d='M3 0Q25 -16 48 -15Q37 2 3 4M3 6Q29 4 28 14Q23 26 3 8M22 2Q28 -4 30 -11M4 2Q18 -6 28 -6M9 10Q17 14 17 20' stroke-width='.65'/>");
+    ui.html("<path d='M14 8Q24 9 23 14Q19 20 14 8M33 -5Q33 -12 40 -11Q39 -6 33 -5M2 0Q7 6 1 17Z' fill='currentColor' stroke='none'/>");
+    ui.html("<circle cx='11' cy='16' r='.7'/><circle cx='44' cy='1' r='.65'/><circle cx='20' cy='-18' r='.4'/></g><use href='#wing' transform='scale(-1 1)'/>");
+    ui.html("<path fill='currentColor' stroke='none' d='M0 -7Q6 -6 0 18Q-6 -6 0 -7M-6 -20Q0 -20 0 -31Q0 -20 6 -20Q0 -20 0 -10Q0 -20 -6 -20'/></svg>");
+}
+
+// A botanical engraving outside the brass rims.
+fn spray() void {
+    ui.html("<svg class='spray' aria-hidden='true' viewBox='50 0 350 500' fill='none' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round'>");
+    ui.html("<path d='M313 482C154 426 117 308 133 208Q143 154 191 102M151 341Q103 278 91 205M202 411Q146 383 94 315M138 189Q126 141 149 88M170 377Q108 343 78 291'/>");
+    ui.html("<path d='M287 471Q167 438 135 399Q201 441 244 446M232 435C172 417 177 386 115 364Q142 386 157 403Q181 424 232 435M154 342Q85 307 70 241Q96 286 120 299M131 261Q96 216 109 139Q108 187 131 229M132 219Q153 181 178 162Q140 203 131 237M144 172Q144 129 175 85Q150 130 144 172'/>");
+    ui.html("<path d='M250 454Q177 425 127 330Q165 362 185 391M175 376Q148 328 149 288Q156 361 213 419M133 296Q138 238 152 203Q148 243 138 298M138 190Q120 156 122 121M141 154Q100 116 109 88'/>");
+    ui.html("<g fill='currentColor' stroke='none'><path d='M136 401Q193 438 239 444L288 471Q177 434 136 401M119 367Q153 393 174 407L215 429Q174 422 119 367M158 346Q85 304 70 241Q93 300 144 330M136 299Q134 244 152 203Q137 245 136 299M132 220Q148 183 178 162Q148 190 132 220M150 151Q152 120 175 85Q154 124 150 151' opacity='.58'/>");
+    ui.html("<path d='M191 102Q190 82 210 75Q206 93 191 102M170 130Q168 98 189 81Q182 110 170 130M174 125Q190 103 212 106Q196 122 174 125M156 150Q167 129 190 126Q179 144 156 150M149 88Q148 63 168 44Q159 71 149 88M136 133Q129 111 141 81Q141 114 136 133M133 151Q115 135 122 121Q129 132 133 151M109 88Q98 82 104 68Q114 75 109 88'/>");
+    ui.html("<path d='M90 208Q75 196 76 164Q90 180 90 208M97 234Q75 221 68 197Q90 215 97 234M95 222Q88 202 97 182Q103 201 95 222M78 291Q62 287 58 261Q75 272 78 291M100 319Q78 308 67 311Q81 325 100 319M111 334Q96 324 75 329Q86 342 111 334M129 352Q115 341 92 345Q109 359 129 352'/>");
+    ui.html("<circle cx='78' cy='143' r='1.6'/><circle cx='67' cy='157' r='1'/><circle cx='110' cy='343' r='1'/><circle cx='114' cy='381' r='1.6'/><circle cx='201' cy='60' r='1.5'/><circle cx='192' cy='55' r='1'/><circle cx='154' cy='79' r='1'/></g></svg>");
+}
+
+fn sky() void {
+    ui.html("<svg class='sky' aria-hidden='true' viewBox='0 0 1440 900' preserveAspectRatio='none' fill='currentColor'>");
+    ui.html("<defs><path id='star' d='M-6 0Q0 -.5 0 -10Q0 -.5 6 0Q0 .5 0 10Q0 .5 -6 0'/></defs>");
+    ui.html("<use href='#star' x='239' y='166'/><use href='#star' x='1071' y='212'/><use href='#star' x='1293' y='706'/><use href='#star' x='182' y='821'/>");
+    ui.html("<path stroke='currentColor' opacity='.66' stroke-width='2.3' stroke-linecap='round' d='M106 248h.1M224 147h.1M210 588h.1M478 178h.1M347 84h.1M947 85h.1M1266 182h.1M1135 155h.1M1199 268h.1M1356 431h.1M1333 624h.1M969 828h.1M243 852h.1M136 734h.1M610 811h.1M696 713h.1M771 369h.1M308 218h.1'/>");
+    ui.html("<path stroke='currentColor' stroke-linecap='round' d='M245 151h.1M265 196h.1M275 93h.1M390 148h.1M350 233h.1M432 56h.1M546 85h.1M1054 223h.1M1076 194h.1M1018 166h.1M1165 141h.1M1282 207h.1M1325 258h.1M1344 392h.1M1280 728h.1M641 715h.1M755 691h.1M779 854h.1M1156 811h.1M1220 809h.1M201 837h.1M156 839h.1M99 501h.1M185 153h.1M112 180h.1M59 300h.1'/>");
+    ui.html("</svg>");
+}
+
+fn dial() void {
+    ui.html("<svg class='dial' aria-hidden='true' viewBox='-200 -200 400 400' fill='none' stroke='currentColor'>");
+    ui.html("<circle r='194' stroke-width='.7'/><circle r='187' stroke-width='2.5' stroke-dasharray='1 8.18' opacity='.74'/>");
+    ui.html("<path d='M-7 -194L0 -206L7 -194L0 -182ZM-7 194L0 206L7 194L0 182ZM-194 -4L-202 0L-194 4L-186 0ZM194 -4L202 0L194 4L186 0Z' fill='#111318'/>");
+    ui.html("<path d='M-2 -194L0 -199L2 -194L0 -189ZM-2 194L0 199L2 194L0 189Z' fill='currentColor'/></svg>");
+}
+
+pub fn main() i32 {
+    ui.page("Nocturne · Kintsura", "Two living specimens. Trace amber fire through grass or comb cold moonlight into velvet.", "en");
+    ui.html("<main>");
+    sky();
+    ui.html("<header><div class='brand'>Kintsura</div>");
+    moth();
+    ui.html("<div class='display'>");
+    ui.action("pause", "Pause motion");
+    ui.settings();
+    ui.html("</div>");
+    ui.html("</header><section class='title'>");
+    ui.heading("Nocturne");
+    ui.paragraph("Brush to wake the light. Tap to collect a spark.");
+    ui.html("<p class='keys'>Press Enter or Space to collect a spark.</p>");
+    ui.html("<p class='paused'>Motion paused. Tap either surface to collect sparks.</p></section>");
+    ui.model("sparks", "gather", 0);
+    ui.layer("garden");
+    ui.html("<div class='specimen'>");
+    spray();
+    dial();
+    ui.button("grass", "Firefly grass", "firefly", firefly());
+    ui.html("</div><div class='specimen'>");
+    spray();
+    dial();
+    ui.button("velvet", "Moon velvet", "moon", moon());
+    ui.html("</div>");
+    ui.end_layer();
+    ui.html("<footer aria-live='polite' aria-atomic='true'>");
+    ui.html("<svg class='spark' viewBox='-26 -26 52 52' fill='currentColor' aria-hidden='true'><path d='M-20 0Q0 -1 0 -26Q0 -1 20 0Q0 1 0 26Q0 1 -20 0M-12 -11L0 -3L12 -11L3 0L12 11L0 3L-12 11L-3 0Z'/><circle cx='23' r='1'/><circle cx='-23' r='1'/></svg>");
+    ui.readout("Sparks");
+    ui.html("</footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

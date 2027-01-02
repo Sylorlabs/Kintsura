@@ -1,0 +1,16 @@
+[
+  {"rest":8},
+  {"id":"silk","at":[0.5,0.5],"ticks":30,"pressure":0.45,"tool":"brush"},
+  {"rest":120},
+  {"rest":480},
+  {"id":"silk","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.45,"tool":"brush"},
+  {"id":"echo","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":0.45,"tool":"brush"},
+  {"id":"echo","at":[0.5,0.5],"ticks":30,"pressure":0.45,"tool":"brush"},
+  {"id":"silk","at":[0.5,0.5],"ticks":30,"pressure":0.35,"tool":"brush"},
+  {"id":"silk","at":[0.5,0.5],"ticks":30,"pressure":0.55,"tool":"brush"},
+  {"id":"silk","start":[0.15,0.52],"end":[0.85,0.41],"ticks":30,"pressure":1,"tool":"paint"},
+  {"id":"silk","start":[0.15,0.52],"end":[0.85,0.41],"ticks":30,"pressure":1,"tool":"erase"},
+  {"id":"silk","at":[0.5,0.5],"ticks":30,"pressure":0.34,"tool":"brush"},
+  {"id":"silk","at":[0.5,0.5],"ticks":30,"pressure":0.56,"tool":"brush"},
+  {"rest":600}
+]

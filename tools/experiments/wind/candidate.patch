@@ -1,0 +1,93 @@
+--- a/zk/living/batch.syl
++++ b/zk/living/batch.syl
+@@ -7,10 +7,14 @@
+ pub fn living_wind_wave(turns: f64) f64 {
+     let bias: f64 = 6755399441055744.0;
+     let p: f64 = turns - ((turns + bias) - bias);
+-    let m: f64 = living_abs(p);
+-    if (m == 0.5) { return turns * 0.0; }
++    // Wasm comparisons give 0 or 1. The exact factor is +1 or -1,
++    // preserving -0 at p == -0, without branching on the sign of each wave.
++    let polarity: f64 = (1 - 2 * ((p < 0.0) as i32)) as f64;
++    let m: f64 = p * polarity;
+     let a: f64 = 8.0 - 16.0 * m;
+-    return (p * a) * (0.775 + 0.225 * (m * a));
++    let result: f64 = (p * a) * (0.775 + 0.225 * (m * a));
++    if (m == 0.5) { result = turns * 0.0; }
++    return result;
+ }
+ 
+ // Scalar equations come from zk/living. p[0..16] = dt, time, seed,
+@@ -52,6 +56,11 @@
+         let s1: f64 = p[2] * 0.217;
+         let s2: f64 = p[2] * 0.533;
+         let s3: f64 = p[2] * 0.13;
++        if ((kind == 0 || kind == 5) && n > 0 && m > 0 && dt > 0.0 && wind != 0.0
++            && p[8] == 0.0 && gravity == 0.0 && transfer == 0.0) {
++            return living_drift_fibres(kind, tool, n, m, p, src, dst, dt, wind, press,
++                r00, r01, r10, r11, dry, sign, magnitude, a0, a1, a2, a3, s0, s1, s2, s3);
++        }
+         let y: i32 = 0;
+         while (y < m) {
+             let v: f64 = ((y as f64) + 0.5) / (m as f64);
+@@ -164,3 +173,60 @@
+     }
+     return awake;
+ }
++
++// Untagged grass or velvet in moving air with no brush or pigment flow.
++// A separate loop keeps the fluid, brush, sleep and coating branches out of
++// the hot path. Match the phase order and spring arithmetic of the loop above.
++// Legacy living_rule can affect *untagged* roots too. Always call living_apply.
++fn living_drift_fibres(kind: i32, tool: i32, n: i32, m: i32, p: @borrows *f64,
++    src: @borrows *f64, dst: @borrows_mut *f64, dt: f64, wind: f64, press: f64,
++    r00: f64, r01: f64, r10: f64, r11: f64, dry: f64, sign: f64, magnitude: f64,
++    a0: f64, a1: f64, a2: f64, a3: f64, s0: f64, s1: f64, s2: f64, s3: f64) i32 {
++    unsafe {
++        // Only powers of two have an exact binary reciprocal, including
++        // the usual 32-column field. Keep the division for every other width.
++        let power_of_two: bool = (n & (n - 1)) == 0;
++        let reciprocal: f64 = 1.0 / (n as f64);
++        let y: i32 = 0;
++        while (y < m) {
++            let v: f64 = ((y as f64) + 0.5) / (m as f64);
++            let v0: f64 = 0.28 * v;
++            let v1: f64 = 0.74 * v;
++            let v2: f64 = v * 2.23;
++            let v3: f64 = v * 1.7;
++            let x: i32 = 0;
++            while (x < n) {
++                let center: f64 = (x as f64) + 0.5;
++                let u: f64 = 0.0;
++                if (power_of_two) { u = center * reciprocal; }
++                else { u = center / (n as f64); }
++                let i: i32 = (x + y*n)*8;
++                let gust: f64 = living_wind_wave(a0 - sign * 0.81 * u + v0 + s0);
++                let ripple: f64 = living_wind_wave(a1 - sign * 2.24 * u - v1 + s1 + 0.14 * gust);
++                let flutter: f64 = living_wind_wave(a2 - sign * u * 3.91 + v2 + s2 + 0.18 * ripple);
++                let cross: f64 = living_wind_wave(a3 + u - v3 + s3);
++                let airX: f64 = wind * (0.244 + 0.181 * gust + 0.103 * ripple + 0.061 * flutter);
++                let airY: f64 = magnitude * (0.076 + 0.045 * gust + 0.032 * ripple + 0.047 * cross);
++                let gx: f64 = living_deflect(0, airX, 0.0, p[9], press);
++                let gy: f64 = living_deflect(1, airY, 0.0, p[10], press);
++                let dx: f64 = src[i] - gx;
++                let dy: f64 = src[i+1] - gy;
++                let vx: f64 = src[i+2];
++                let vy: f64 = src[i+3];
++                dst[i] = living_clamp(gx + (r00 * dx + r01 * vx), 0.0 - 1.0, 1.0);
++                dst[i+1] = living_clamp(gy + (r00 * dy + r01 * vy), 0.0 - 1.0, 1.0);
++                dst[i+2] = r10 * dx + r11 * vx;
++                dst[i+3] = r10 * dy + r11 * vy;
++                dst[i+4] = src[i+4];
++                dst[i+5] = src[i+5];
++                dst[i+6] = src[i+6] * dry;
++                dst[i+7] = living_apply(kind, tool, dt, p[1], u, v, 0.0, press, src[i+7],
++                    0.0 - 1.0, 0.0 - 1.0, p[9], p[10]);
++                x = x + 1;
++            }
++            y = y + 1;
++        }
++        // living_awake returns 1 for any non-frost root in nonzero wind.
++        return 1;
++    }
++}

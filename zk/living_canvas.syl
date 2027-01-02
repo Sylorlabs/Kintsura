@@ -1,0 +1,3 @@
+// CPU skin, ordinary Kintsura interaction and the default rule.
+@import("living_buttons.syl")
+@import("living_draw.syl")

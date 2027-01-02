@@ -38,7 +38,7 @@ Line numbers are as of commit bb6ebed (demo/centre.syl is being edited concurren
 
 ## Raw-number inventory
 
-Counts come from `tools/kintsura_lint.py` (the prototype of the W7 lint):
+The original W7 prototype produced these counts. Its Sylor replacement is `tools/sylor/legacy_lint.syl`.
 
 | File | Z001 raw float | Z003 raw colour | Z004 direct draw call |
 |---|---|---|---|

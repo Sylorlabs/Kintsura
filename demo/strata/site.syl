@@ -1,0 +1,51 @@
+@import("../../zk/site.syl") as ui
+@import("../../zk/finishes.syl") as studio
+
+// The backing borrows its appearance from another public finish. Each
+// ordinary button still owns just one material grid and the same input.
+pub fn dune() ui.Finish {
+    let fine: ui.Finish = ui.sand();
+    fine.tint = "#E4B674";
+    fine.radius = 0.18;
+    let copper: ui.Finish = studio.copper();
+    copper.tint = "#B35026";
+    copper.roughness = 0.14;
+    return ui.tagged(ui.reveal(fine, copper), 1);
+}
+
+pub fn geode() ui.Finish {
+    let ice: ui.Finish = ui.frost();
+    ice.tint = "#C6E4E2";
+    ice.radius = 0.21;
+    let rock: ui.Finish = studio.agate();
+    rock.tint = "#044C4B";
+    return ui.tagged(ui.reveal(ice, rock), 2);
+}
+
+pub fn main() i32 {
+    ui.page("Strata · Kintsura", "Brush through drifting sand and thaw the frost to see what lies beneath.", "en");
+    ui.html("<main><header><div class='brand'><svg viewBox='0 0 44 39' width='38' height='34' fill='none' stroke='currentColor' stroke-width='2' aria-hidden='true'><path d='M2 15 22 4l20 11-20 11ZM2 21l20 11 20-11M2 27l20 11 20-11'/></svg>Strata</div>");
+    ui.settings();
+    ui.html("</header><section class='intro'><div><p class='index'>Material studies <i></i> 01–02</p><h1>Below the <em>surface.</em></h1></div>");
+    ui.paragraph("Drag across a sample to uncover the layer beneath. Lift your hand and watch the surface close.");
+    ui.html("</section><div class='tools'>");
+    ui.tools();
+    ui.action("reset","Reset marks");
+    ui.html("</div>");
+    ui.model("collection","collect",0);
+    ui.layer("specimens");
+    ui.html("<article><div class='frame'>");
+    ui.button("dune","Sand over copper","dune",dune());
+    ui.html("</div><div class='caption'><span>01</span><div><h2>Alluvial</h2><p>A quick sweep cuts a channel. The grains slide back over the hammered metal.</p></div></div></article>");
+    ui.html("<article><div class='frame'>");
+    ui.button("geode","Frost over agate","geode",geode());
+    ui.html("</div><div class='caption'><span>02</span><div><h2>Glacial</h2><p>Hold still to warm the glassy stone. The longer you linger, the deeper the thaw.</p></div></div></article>");
+    ui.end_layer();
+    ui.html("<footer><p>Click a sample in Brush to take a print, or focus it and press Enter.</p>");
+    ui.readout("Print count");
+    ui.html("</footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

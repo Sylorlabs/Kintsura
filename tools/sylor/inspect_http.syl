@@ -1,0 +1,169 @@
+// HTTP/1.1 loopback transport. One bounded request per connection. The server
+// serializes edit transactions and never exposes a directory listing.
+@import("std:net_ipv4")
+@import("web_assets.syl")
+
+fn http_send(stream: *NetTcpStream,data: []u8) bool {
+    let i: i32=0;
+    while (i<data.len) {
+        let j: i32=i+1048576;
+        if (j>data.len) { j=data.len; }
+        let result: NetIoResult=net_tcp_send_all_bounded(stream,data[i..j],1048576,1024,65536);
+        if (result.ok==0) { return false; }
+        i=j;
+    }
+    return true;
+}
+fn http_reply(stream: *NetTcpStream,status: []u8,mime: []u8,body: []u8,head: bool) void {
+    let b: Buf=buf(); add(&b,"HTTP/1.1 "); add(&b,status);
+    add(&b,"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: ");
+    add(&b,mime); add(&b,"\r\nContent-Length: "); add(&b,num(body.len)); add(&b,"\r\n\r\n");
+    if (http_send(stream,text(b)) && !head) { let sent: bool=http_send(stream,body); }
+    _zag_free(b.bytes as *i8);
+}
+fn http_error(stream: *NetTcpStream,status: []u8,msg: []u8) void {
+    http_reply(stream,status,"application/json",tri("{\"error\":",json(msg),"}"),false);
+}
+fn http_type(name: []u8) []u8 {
+    if (ends(name,".html")) { return "text/html; charset=utf-8"; }
+    if (ends(name,".css")) { return "text/css; charset=utf-8"; }
+    if (ends(name,".mjs") || ends(name,".js")) { return "text/javascript; charset=utf-8"; }
+    if (ends(name,".wasm")) { return "application/wasm"; }
+    if (ends(name,".json")) { return "application/json"; }
+    if (ends(name,".txt")) { return "text/plain; charset=utf-8"; }
+    return mime_type(name);
+}
+fn request_file(url: []u8) []u8 {
+    if (!starts(url,0,"/")) { return ""; }
+    let b: Buf=buf(); let i: i32=1;
+    while (i<url.len) {
+        let c: i32=at(url,i); i=i+1;
+        if (c==63) { break; }
+        if (c==37) {
+            if (i+2>url.len) { return ""; }
+            let hi: i32=json_hex(url[i]); let lo: i32=json_hex(url[i+1]);
+            if (hi<0 || lo<0) { return ""; }
+            c=16*hi+lo; i=i+2;
+        }
+        if (c<32 || c==92 || c==127) { return ""; }
+        byte(&b,c);
+    }
+    if (b.n==0) { return "index.html"; }
+    let file: []u8=text(b);
+    if (!safe_relative(file) || starts(file,0,".") || ends(file,"/") || contains(file,"/.")) { return ""; }
+    return file;
+}
+fn http_static(stream: *NetTcpStream,dir: []u8,url: []u8,head: bool) void {
+    let name: []u8=request_file(url);
+    if (name.len==0) { http_error(stream,"404 Not Found","File not found"); return; }
+    let file: []u8=path(dir,name);
+    let body: []u8=_zag_read_file(file);
+    if (body.len<0) { http_error(stream,"404 Not Found","File not found"); return; }
+    http_reply(stream,"200 OK",http_type(name),body,head);
+    _zag_str_free(body);
+}
+fn http_read(stream: *NetTcpStream,data: *u8,offset: i32,limit: i32) i32 {
+    let addr: i64=data as i64;
+    let n: i64=_zag_raw_syscall(45,stream.*.fd,addr+offset as i64,limit-offset,0,0,0);
+    if (n<=0 || n>limit-offset) { return -1; }
+    return offset+n as i32;
+}
+struct HttpService { dir: []u8, work: []u8, authority: []u8, inspector: bool, command: []u8 }
+fn http_edit(server: HttpService,stream: *NetTcpStream,action: []u8,data: []u8) void {
+    if (!server.inspector || position(split("info preview audition apply undo refresh"," "),action)<0) {
+        http_error(stream,"404 Not Found","Unknown operation"); return;
+    }
+    write(path(server.work,"request.json"),data);
+    let status: i32=_zag_exec_cmd(tri(server.command," ",quote(action)));
+    if (status!=0) {
+        let log: []u8=trim(read(path(server.work,"error.log")));
+        let reason: []u8="400 Bad Request";
+        if (status==9) { reason="409 Conflict"; }
+        if (status==22) { reason="422 Unprocessable Content"; }
+        http_error(stream,reason,log); return;
+    }
+    let result: []u8=read(path(server.work,"response.json"));
+    http_reply(stream,"200 OK","application/json",result,false);
+    _zag_str_free(result);
+}
+fn http_request(server: HttpService,stream: *NetTcpStream,bufptr: *u8) void {
+    let n: i32=0; let end: i32= -1;
+    while (end<0 && n<16384) {
+        n=http_read(stream,bufptr,n,16384);
+        if (n<0) { return; }
+        end=seek(bufptr[0..n],0,"\r\n\r\n");
+    }
+    if (end<=0) { http_error(stream,"400 Bad Request","Malformed request"); return; }
+    let lines: Strings=split(bufptr[0..end],"\r\n");
+    let first: Strings=split(lines.data[0]," ");
+    if (first.n!=3 || !starts(first.data[2],0,"HTTP/1.")) {
+        http_error(stream,"400 Bad Request","Expected HTTP/1.1"); return;
+    }
+    let headers: Attrs=attrs();
+    let i: i32=1;
+    while (i<lines.n) {
+        let line: []u8=lines.data[i]; i=i+1;
+        let colon: i32=seek(line,0,":");
+        if (colon<=0) { http_error(stream,"400 Bad Request","Invalid request header"); return; }
+        let key: []u8=lower(trim(line[0..colon]));
+        if (eq(key,"transfer-encoding") || (has_attr(headers,key) &&
+            (eq(key,"host") || eq(key,"origin") || eq(key,"content-length") || eq(key,"content-type")))) {
+            http_error(stream,"400 Bad Request","Invalid request headers"); return;
+        }
+        append(&headers.keys,key); append(&headers.values,trim(line[colon+1..line.len]));
+    }
+    let method: []u8=first.data[0]; let url: []u8=first.data[1];
+    if (!eq(get_attr(headers,"host"),server.authority)) {
+        http_error(stream,"403 Forbidden","Use the original loopback address."); return;
+    }
+    if (eq(method,"GET") || eq(method,"HEAD")) {
+        http_static(stream,server.dir,url,eq(method,"HEAD")); return;
+    }
+    if (!eq(method,"POST") || !server.inspector) {
+        http_error(stream,"405 Method Not Allowed","Expected a static file request"); return;
+    }
+    if (!starts(url,0,"/__kit/") || !eq(get_attr(headers,"origin"),cat("http://",server.authority)) ||
+        !eq(get_attr(headers,"content-type"),"application/json")) {
+        http_error(stream,"403 Forbidden","Use this inspector on its original loopback address."); return;
+    }
+    let size: JsonIntResult=json_parse_int(get_attr(headers,"content-length"));
+    if (size.ok==0 || size.value<1 || size.value>8192) {
+        http_error(stream,"400 Bad Request","Invalid edit size"); return;
+    }
+    let total: i32=end+4+size.value as i32;
+    while (n<total) {
+        n=http_read(stream,bufptr,n,total);
+        if (n<0) { return; }
+    }
+    http_edit(server,stream,url[7..url.len],bufptr[end+4..total]);
+}
+fn serve_http(work: []u8,port: i32,inspector: bool,command: []u8) void {
+    let result: NetTcpListenerResult=net_tcp_listen_ipv4(net_ipv4_endpoint(net_ipv4_loopback(),port),64,1000);
+    if (result.ok==0) { fail(cat("Cannot listen on 127.0.0.1:",num(port))); }
+    let listener: NetTcpListener=net_tcp_listener_take(&result);
+    let authority: []u8=cat("127.0.0.1:",num(listener.local.port));
+    let service: HttpService=HttpService{.work=work,.dir=path(work,"live"),.authority=authority,
+        .inspector=inspector,.command=command};
+    _zag_println(tri("http://",authority,"/")); _zag_flush();
+    let data: *u8=_zag_malloc(24576) as *u8;
+    let parent: JsonIntResult=json_parse_int(_zag_getenv("KINTSURA_PARENT_PID"));
+    let launcher: JsonIntResult=json_parse_int(_zag_getenv("KINTSURA_LAUNCH_PID"));
+    let check: []u8="";
+    if (parent.ok==1 && parent.value>1 && parent.value<2147483647) {
+        check=cat("kill -0 ",num(parent.value as i32));
+        if (launcher.ok==1 && launcher.value>1 && launcher.value<2147483647) {
+            check=tri(check," 2>/dev/null && kill -0 ",num(launcher.value as i32));
+        }
+        check=cat(check," 2>/dev/null");
+    }
+    while (true) {
+        let client: NetTcpStreamResult=net_tcp_accept(&listener,1000);
+        if (client.ok==1) {
+            let stream: NetTcpStream=net_tcp_stream_take(&client);
+            http_request(service,&stream,data);
+            let done: i64=net_tcp_stream_close(&stream);
+        } else if (check.len>0) {
+            if (_zag_exec_cmd(check)!=0) { break; }
+        }
+    }
+}

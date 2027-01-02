@@ -1,0 +1,364 @@
+// Optional CPU skin for Kintsura's HDR framebuffer. Import alongside
+// living_core.syl. This is a read-only consumer of the current grid.
+@import("../core/math.syl") as m
+@import("../render/hdr.syl") as hdr
+@import("site.syl") as site
+
+fn digit(c: i32) i32 {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    return 0;
+}
+
+fn linear(hex: @borrows []u8, i: i32) f64 {
+    let c: f64 = ((16 * digit(hex[i] as i32) + digit(hex[i+1] as i32)) as f64) / 255.0;
+    if (c < 0.04045) { return c / 12.92; }
+    return m.pow_d((c + 0.055) / 1.055, 2.4);
+}
+
+fn color(hex: @borrows []u8) m.V3 {
+    if (hex.len != 7) { return m.v3(0.5, 0.5, 0.5); }
+    return m.v3(linear(hex, 1), linear(hex, 3), linear(hex, 5));
+}
+
+fn depth(x: f64, y: f64, w: f64, h: f64, radius: f64) f64 {
+    let dx: f64 = radius - m.min_d(x, w - x);
+    let dy: f64 = radius - m.min_d(y, h - y);
+    if (dx <= 0.0 || dy <= 0.0) { return radius - m.max_d(dx, dy); }
+    return radius - m.len2_fast(dx, dy);
+}
+
+fn channel(grid: @borrows *f64, i: i32, right: i32, down: i32, u: f64, v: f64) f64 {
+    return m.mix_d(m.mix_d(grid[i], grid[i+right], u),
+        m.mix_d(grid[i+down], grid[i+down+right], u), v);
+}
+
+// Differentiate a cubic B-spline through four heights. Mirror the missing
+// samples at the wall. A uniform change of level leaves the bed still.
+fn water_gradient(grid: @borrows *f64, i: i32, prev: i32, next: i32, after: i32, t: f64) f64 {
+    let b: f64 = grid[i];
+    let c: f64 = grid[i+next];
+    return 0.5*(1.0-t)*(1.0-t)*(b-grid[i-prev]) + (0.5+t*(1.0-t))*(c-b)
+        + 0.5*t*t*(grid[i+next+after]-c);
+}
+
+fn dot(fb: @borrows_mut *hdr.Fb, x: f64, y: f64, tint: m.V3, a: f64) void {
+    let i: i32 = m.floor_d(x) as i32;
+    let j: i32 = m.floor_d(y) as i32;
+    let u: f64 = x - (i as f64);
+    let v: f64 = y - (j as f64);
+    hdr.fb_blend(fb, i, j, tint, a * (1.0 - u) * (1.0 - v));
+    hdr.fb_blend(fb, i+1, j, tint, a * u * (1.0 - v));
+    hdr.fb_blend(fb, i, j+1, tint, a * (1.0 - u) * v);
+    hdr.fb_blend(fb, i+1, j+1, tint, a * u * v);
+}
+
+// Fixed sub-cell seeds anchor both ends of the pigment gradient to the
+// strand. Nearby tips share a bend, plus small persistent variations.
+fn fibres(fb: @borrows_mut *hdr.Fb, grid: @borrows *f64, cols: i32, rows: i32, tag: i32,
+    x: f64, y: f64, w: f64, h: f64, radius: f64, height: f64, base: m.V3, paint: m.V3) void {
+    let cw: f64 = w / (cols as f64);
+    let ch: f64 = h / (rows as f64);
+    let count: i32 = m.clamp_d(cw * ch * 0.34, 3.0, 64.0) as i32;
+    let cell: i32 = 0;
+    while (cell < cols * rows) {
+        let i: i32 = cell * 8;
+        let root: m.V3 = m.v3_lerp(base, paint, grid[i+4]);
+        let end: m.V3 = m.v3_lerp(base, paint, grid[i+5]);
+        let k: i32 = 0;
+        while (k < count) {
+            let key: i32 = cell * 64 + k;
+            let rx: f64 = ((cell % cols) as f64) + m.hash2(key, tag);
+            let ry: f64 = ((cell / cols) as f64) + m.hash2(key+3, tag);
+            if (depth(cw * rx, ch * ry, w, h, radius) > 0.0) {
+                let a: f64 = m.hash2(key+31, tag);
+                let b: f64 = m.hash2(key+79, tag);
+                let length: f64 = height * (0.44 + 0.69 * a);
+                let steps: i32 = m.clamp_d(length * 1.6, 3.0, 72.0) as i32;
+                let lean: f64 = (b - 0.5) * 0.88;
+                let j: i32 = 0;
+                while (j <= steps) {
+                    let t: f64 = (j as f64) / (steps as f64);
+                    let px: f64 = cw*rx + length*t*(lean + grid[i]*t);
+                    let py: f64 = ch*ry + length*t*(0.0 - 0.82 + (grid[i+1] + lean*lean) * t);
+                    let shade: f64 = (0.25 + 1.5*t) * (0.43 + b*0.95);
+                    let blade: m.V3 = m.v3_scale(m.v3_lerp(root, end, t), shade);
+                    let gleam: f64 = grid[i+6] * (0.03 + 0.45*b*b) * t*t*t;
+                    blade = m.v3_add(blade, m.v3(gleam, gleam, gleam));
+                    blade = m.v3_add(blade, m.v3_scale(paint, grid[i+7] * t));
+                    dot(fb, x + px, y + py, blade, 1.0 - 0.48*t*t);
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        cell = cell + 1;
+    }
+}
+
+// Two nearest jittered sites. The separation of their squared distances
+// vanishes at a boundary between plates.
+fn crack(x: f64, y: f64) f64 {
+    let ix: i32 = m.floor_d(x) as i32;
+    let iy: i32 = m.floor_d(y) as i32;
+    let near: f64 = 8.0;
+    let next: f64 = 8.0;
+    let j: i32 = iy - 1;
+    while (j <= iy + 1) {
+        let i: i32 = ix - 1;
+        while (i <= ix + 1) {
+            let dx: f64 = x - (i as f64) - (0.15 + 0.7 * m.hash2(i, j));
+            let dy: f64 = y - (j as f64) - (0.15 + 0.7 * m.hash2(j+41, i));
+            let d: f64 = dx*dx + dy*dy;
+            if (d < near) { next = near; near = d; }
+            else { next = m.min_d(next, d); }
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    return next - near;
+}
+
+// A bead has a refracting center, a dark lower rim and a bright upper rim.
+fn bead(x: f64, y: f64) m.V3 {
+    let i: i32 = m.floor_d(x) as i32;
+    let j: i32 = m.floor_d(y) as i32;
+    let radius: f64 = 0.045 + 0.22 * m.powi_d(m.hash2(i+18,j), 3);
+    let dx: f64 = (x - (i as f64) - 0.31 - m.hash2(i,j)*0.38) / radius;
+    let dy: f64 = (y - (j as f64) - 0.31 - m.hash2(i,j+7)*0.38) / radius;
+    let d: f64 = dx*dx + dy*dy;
+    let mask: f64 = m.saturate(2.8 - d*2.0);
+    let shadow: f64 = mask*m.saturate(d + dy);
+    let highlight: f64 = mask*m.saturate(0.0 - dy - 0.6*dx);
+    return m.v3(mask, shadow, highlight*highlight);
+}
+
+fn studio_color(kind: i32, base: m.V3, paint: m.V3, u: f64, v: f64, grain: f64,
+    noise: f64, memory: f64, slope: f64, gloss: f64) m.V3 {
+    let white: m.V3 = m.v3(1.0, 0.97, 0.90);
+    let body: f64 = m.value_noise2(u*0.022, v*0.025);
+    if (kind == 6 || kind == 10) {
+        let track: f64 = m.smoothstep(0.045, 0.68, memory + 0.08 * (noise - 0.5));
+        let light: f64 = m.clamp_d(0.75 + 0.2*grain + 0.29*body + 0.13*noise + 0.92*slope, 0.21, 1.7);
+        if (kind == 10) {
+            let snow: m.V3 = m.v3_scale(m.v3_lerp(base, paint, track), light);
+            return m.v3_add(snow, m.v3_scale(white, m.powi_d(noise, 23)*0.52*(1.0-track)));
+        }
+        let ring: f64 = m.sin_d(1.39*v + 2.5*body + 0.45*grain);
+        return m.v3_scale(m.v3_lerp(base, paint, track*0.66), light + ring*0.057);
+    }
+    if (kind == 7) {
+        let warp: f64 = body*15.0 + 5.2*grain;
+        let gap: f64 = crack((u + warp)*0.033, (v - warp*0.73)*0.041);
+        let heat: f64 = m.saturate(0.77 - gap*3.7 + grain*0.23 + 1.15*memory + 0.08*noise);
+        let crust: m.V3 = m.v3_scale(base, 0.31 + noise*0.22 + grain*0.68);
+        let glow: m.V3 = m.v3_scale(paint, 0.45 + heat*1.15);
+        return m.v3_add(m.v3_lerp(crust, glow, heat*heat), m.v3_scale(m.v3(1.0,0.27,0.01), m.powi_d(heat, 9)));
+    }
+    if (kind == 8) {
+        let pit: f64 = crack(u*0.057, v*0.049);
+        let facet: f64 = body*0.87 + grain*0.38 + pit*0.49 + slope*0.47;
+        let strip: f64 = m.saturate(1.0 - m.abs_d(0.83 - facet)*8.0);
+        let metal: m.V3 = m.v3_lerp(base, paint, memory*0.62);
+        let grainLine: f64 = m.value_noise2(u*0.021, v*0.8);
+        let reflection: f64 = 0.29 + 0.89*facet + 0.29*grainLine;
+        return m.v3_add(m.v3_scale(metal, reflection), m.v3_scale(paint, strip*strip*gloss));
+    }
+    if (kind == 9) {
+        let fold: f64 = m.value_noise2(u*0.037 + body*0.82, v*0.009) + memory*0.45;
+        let drops: m.V3 = bead(u*0.081, v*0.081);
+        let light: f64 = m.saturate(1.0 - m.abs_d(fold - 0.59 + 0.17*slope)*22.0);
+        let honey: m.V3 = m.v3_scale(m.v3_lerp(base, paint, 0.43*fold), 0.81 + 0.52*fold - drops.y*0.34);
+        return m.v3_add(honey, m.v3_scale(white, (light*light*0.69 + drops.z*0.77)*gloss));
+    }
+    if (kind == 11) {
+        let clear: f64 = m.saturate(memory*1.45);
+        let large: m.V3 = bead(u*0.04, v*0.033);
+        let small: m.V3 = bead(u*0.113, v*0.108);
+        let drops: m.V3 = m.v3_add(large, m.v3_scale(small, 0.72));
+        let background: m.V3 = m.v3_lerp(paint, white, m.powi_d(body, 3));
+        let haze: m.V3 = m.v3_scale(base, 0.54 + 0.61*body + 0.06*noise);
+        let film: m.V3 = m.v3_lerp(haze, background, m.saturate(clear + drops.x*0.64));
+        let refracted: m.V3 = m.v3_scale(film, 1.0 - drops.y*(1.0 - clear)*0.25);
+        return m.v3_add(refracted, m.v3_scale(white, gloss*drops.z*(1.0 - clear)));
+    }
+    if (kind == 12) {
+        let fan: f64 = m.value_noise2(u*0.006, v*0.009) + 0.22*body + 0.019*grain;
+        let bands: f64 = fan*59.0;
+        let vein: f64 = m.smoothstep(0.74, 0.998, m.sin_d(2.29*bands));
+        let pigment: f64 = 0.21 + 0.17*m.sin_d(bands) + vein*0.24 + 0.04*m.sin_d(bands*5.0);
+        let stone: m.V3 = m.v3_lerp(base, paint, m.saturate(pigment));
+        return m.v3_add(stone, m.v3_scale(white, memory*gloss*0.21));
+    }
+    let ribbon: f64 = v*0.078 - u*0.029 + body*2.3 + grain*0.47;
+    let phase: f64 = 4.5*body + 2.25*m.sin_d(ribbon) + memory*3.92;
+    let spectral: m.V3 = m.v3(m.cos_d(phase), m.cos_d(phase+2.094), m.cos_d(phase+4.189));
+    let pearl: m.V3 = m.v3_lerp(base, paint, 0.37 + 0.19*m.sin_d(ribbon*2.1));
+    let light: f64 = 1.0 + 0.068*m.cos_d(ribbon*9.0) + 0.19*memory;
+    return m.v3_add(m.v3_scale(pearl, light), m.v3_scale(spectral, gloss*0.127));
+}
+
+fn shade(kind: i32, rough: f64, height: f64, base: m.V3, paint: m.V3,
+    px: f64, py: f64, noise: f64, dx: f64, dy: f64, tip: f64, wet: f64, memory: f64, slope: f64) m.V3 {
+    let tint: m.V3 = m.v3_lerp(base, paint, tip);
+    if (kind == 0 || kind == 5) { return m.v3_scale(tint, 0.15 + 0.38 * noise); }
+    if (kind == 4) {
+        // First-order refraction into water (index 1.333) over a fixed
+        // mineral bed. The reflected sky turns twice as fast as the normal.
+        let bx: f64 = px - 24.0 * dx;
+        let by: f64 = py - 24.0 * dy;
+        let gravel: f64 = m.value_noise2(bx*0.106, by*0.125);
+        let stone: f64 = m.value_noise2(bx*0.036, by*0.042);
+        let bed: m.V3 = m.v3_lerp(tint, paint, 0.11 + 0.38*stone*stone);
+        let sky: f64 = m.value_noise2(px*0.031 + 4.0*dx, py*0.049 + 4.0*dy);
+        let reflection: f64 = m.smoothstep(0.69, 0.94, sky - dx*0.34 - dy*0.42);
+        let light: f64 = 0.45 + 0.62*gravel + 0.26*stone + 0.08*noise + 0.4*memory;
+        let gloss: f64 = m.saturate(1.0 - rough + 0.35*wet);
+        return m.v3_add(m.v3_scale(bed, light), m.v3_scale(m.v3(0.75, 0.92, 1.0),
+            gloss * (0.06*sky + 0.49*reflection*reflection)));
+    }
+    let u: f64 = px + dx * 24.0 * height;
+    let v: f64 = py + dy * 18.0 * height;
+    let grain: f64 = m.value_noise2(u * 0.11, v * 0.11);
+    if (kind >= 6 && kind <= 13) {
+        return studio_color(kind, tint, paint, u, v, grain, noise, memory, slope,
+            m.saturate(1.0 - rough + wet*0.3));
+    }
+    if (kind == 1) {
+        let ice: f64 = 0.45 + (noise * 0.82 + grain * 0.55);
+        let clear: f64 = m.smoothstep(0.035, 0.43, memory + (noise - 0.5) * 0.18);
+        let frost: m.V3 = m.v3_lerp(m.v3_scale(base, ice), paint, clear);
+        let bright: m.V3 = m.v3_add(frost, m.v3_scale(base, m.saturate(noise * 16.0 - 15.3) * (1.0 - clear)));
+        return m.v3_lerp(bright, paint, tip);
+    }
+    if (kind == 3) {
+        let dune: f64 = m.value_noise2(u * 0.028, v * 0.057);
+        let sand: f64 = 0.33 + noise*0.52 + grain*0.27 + dune*0.46 + (dx - dy)*0.5;
+        return m.v3_scale(m.v3_lerp(tint, paint, memory * 0.9), sand);
+    }
+    // Broad reflected light breaks into narrow ribbons above a ridge.
+    let oil: f64 = m.value_noise2(u * 0.018, v * 0.49 + grain * 0.8);
+    let crest: f64 = (oil - 0.5) * 0.9 + dy;
+    let gloss: f64 = m.saturate(1.0 - rough + wet * 0.35);
+    let light: f64 = m.saturate(1.0 - m.abs_d(crest - 0.22) * (3.0 + gloss * 8.0));
+    let value: f64 = 0.88 + crest * 0.51 + 0.13*noise;
+    return m.v3_add(m.v3_scale(tint, value + memory * 0.4),
+        m.v3_scale(m.v3(1.0, 0.94, 0.78), light * light * gloss * gloss * 0.56));
+}
+
+// Point coordinates, scaled once. Does not take ownership of the target,
+// change its clip, mutate simulation state, or record GPU commands.
+pub fn draw(fb: @borrows_mut *hdr.Fb, s: @borrows *Controls, tag: i32, recipe: site.Finish,
+    x: f64, y: f64, w: f64, h: f64, radius: f64) bool {
+    if (hdr.fb_recording(fb) || w <= 0.0 || h <= 0.0) { return false; }
+    let slot: i32 = index(s, tag);
+    if (slot < 0) { return false; }
+    if (s.*.items[slot].seen != s.*.frame) { return false; }
+    let scale: f64 = hdr.fb_scale(fb);
+    let kind: i32 = recipe.kind & 255;
+    if (recipe.backing < 0 || recipe.backing > 13 || recipe.backing == 5) { return false; }
+    if (recipe.backing > 0 && (kind == 0 || kind == 5)) { return false; }
+    let ox: f64 = x * scale;
+    let oy: f64 = y * scale;
+    let width: f64 = w * scale;
+    let height: f64 = h * scale;
+    let endX: i32 = m.min_d(fb.*.w as f64, m.ceil_d(ox + width)) as i32;
+    let endY: i32 = m.min_d(fb.*.h as f64, m.ceil_d(oy + height)) as i32;
+    let startX: i32 = m.max_d(0.0, m.floor_d(ox)) as i32;
+    let j: i32 = m.max_d(0.0, m.floor_d(oy)) as i32;
+    if (hdr.fb_clipped(fb)) {
+        if (startX < hdr.fb_clip_x0(fb)) { startX = hdr.fb_clip_x0(fb); }
+        if (j < hdr.fb_clip_y0(fb)) { j = hdr.fb_clip_y0(fb); }
+        if (endX > hdr.fb_clip_x1(fb)) { endX = hdr.fb_clip_x1(fb); }
+        if (endY > hdr.fb_clip_y1(fb)) { endY = hdr.fb_clip_y1(fb); }
+    }
+    if (endX <= startX || endY <= j) { return false; }
+    let r: f64 = m.clamp_d(radius*scale, 0.0, m.min_d(width, height)*0.5);
+    let base: m.V3 = color(recipe.tint);
+    let paint: m.V3 = color(recipe.paint);
+    let grid: *f64 = &s.*.data[grid_offset(s, tag)];
+    let cols: i32 = s.*.cols;
+    let rows: i32 = s.*.rows;
+    let amplitude: f64 = 0.05 * h * recipe.height;
+    while (j < endY) {
+        let py: f64 = (j as f64) + 0.5 - oy;
+        let gy: f64 = m.clamp_d(py * (rows as f64) / height - 0.5, 0.0, (rows - 1) as f64);
+        let row: i32 = gy as i32;
+        let v: f64 = gy - (row as f64);
+        let down: i32 = 0;
+        if (row + 1 < rows) { down = cols * 8; }
+        let i: i32 = startX;
+        while (i < endX) {
+            let px: f64 = (i as f64) + 0.5 - ox;
+            let d: f64 = depth(px, py, width, height, r);
+            if (d > 0.0 - 0.5) {
+                let gx: f64 = m.clamp_d(px * (cols as f64) / width - 0.5, 0.0, (cols - 1) as f64);
+                let col: i32 = gx as i32;
+                let u: f64 = gx - (col as f64);
+                let right: i32 = 0;
+                if (col + 1 < cols) { right = 8; }
+                let k: i32 = (row * cols + col)*8;
+                let noise: f64 = m.hash2(px as i32, py as i32);
+                let slope: f64 = 0.0;
+                if (kind == 6 || kind == 8 || kind == 9 || kind == 10) {
+                    // Differentiate the interpolated memory with a centered
+                    // footprint. Keep a crease smooth across cell boundaries.
+                    if (col > 0 && col+2 < cols) {
+                        let l: f64 = channel(grid, k+7-8, right, down, u, v);
+                        let rightValue: f64 = channel(grid, k+7+8, right, down, u, v);
+                        slope = slope + 0.3*(rightValue-l);
+                    }
+                    if (row > 0 && row+2 < rows) {
+                        let t: f64 = channel(grid, k+7-down, right, down, u, v);
+                        let b: f64 = channel(grid, k+7+down, right, down, u, v);
+                        slope = slope + 0.4*(b-t);
+                    }
+                }
+                let memory: f64 = channel(grid, k+7, right, down, u, v);
+                let dx: f64 = 0.0;
+                let dy: f64 = 0.0;
+                if (kind == 4) {
+                    let l: i32 = 0;
+                    let t: i32 = 0;
+                    let rr: i32 = 0;
+                    let bb: i32 = 0;
+                    if (col > 0) { l = 8; }
+                    if (row > 0) { t = cols * 8; }
+                    if (col + 2 < cols) { rr = 8; }
+                    if (row + 2 < rows) { bb = cols * 8; }
+                    dx = m.mix_d(water_gradient(grid, k+1, l, right, rr, u),
+                        water_gradient(grid, k+1+down, l, right, rr, u), v) * (cols as f64) * amplitude / w;
+                    dy = m.mix_d(water_gradient(grid, k+1, t, down, bb, v),
+                        water_gradient(grid, k+1+right, t, down, bb, v), u) * (rows as f64) * amplitude / h;
+                } else {
+                    dx = channel(grid, k, right, down, u, v);
+                    dy = channel(grid, k+1, right, down, u, v);
+                }
+                let c: m.V3 = shade(kind, recipe.roughness, recipe.height, base, paint,
+                    px / scale, py / scale, noise, dx, dy,
+                    channel(grid, k+5, right, down, u, v), channel(grid, k+6, right, down, u, v),
+                    memory, slope);
+                if (recipe.backing > 0 && memory > 0.05) {
+                    let opening: f64 = m.smoothstep(0.05, 0.95, memory);
+                    let lip: f64 = 4.0 * opening * (1.0 - opening);
+                    let backing: m.V3 = shade(recipe.backing, recipe.backing_roughness, 1.0, paint, base,
+                        px / scale, py / scale, noise, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                    c = m.v3_scale(m.v3_lerp(c, backing,
+                        m.saturate(opening + 0.10 * lip * (noise - 0.5))), 1.0 - 0.17 * lip);
+                }
+                let light: f64 = 1.12 - 0.26 * py / height;
+                let rim: f64 = m.saturate(1.0 - d / (5.0 * scale));
+                light = light + rim * (0.32 - 0.69 * py / height);
+                hdr.fb_blend(fb, i, j, m.v3_scale(c, light), m.saturate(0.5 + d));
+            }
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    if (kind == 0 || kind == 5) {
+        let reach: f64 = m.clamp_d(h * 0.21, 2.0, 21.0) * scale * m.clamp_d(recipe.height, 0.0, 2.0);
+        if (reach > 0.0) { fibres(fb, grid, cols, rows, tag, ox, oy, width, height, r, reach, base, paint); }
+    }
+    return true;
+}

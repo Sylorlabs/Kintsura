@@ -2,8 +2,8 @@
 //  / RGBA, all five row filters, non-interlaced only. 16-bit and interlaced
 //  files are rejected with typed errors. Decoded output is straight-alpha
 //  RGBA8 (premultiply happens in the scaler, k_logo).
-@import("../std/list.syl")
-@import("../std/zlib_inflate.syl")
+@import("std:list")
+@import("std:zlib_inflate")
 @import("pngz.syl")
 @import("../core/alloc.syl") as al
 

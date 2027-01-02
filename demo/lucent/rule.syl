@@ -1,0 +1,19 @@
+// A thin foil between the lens and its bed holds the deepest impression
+// made at each point. Below the yield pressure the foil stays flat. It
+// beds into one band until it splits, exposing the bed down the middle.
+// A light pass over the same track cannot close that split.
+pub fn living_effect(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    let lift: f64 = 52.0; // @tune 10 100 1 "1/s" "How quickly Erase lifts the foil"
+    if (touch <= 0.0 || press <= 0.0) { return memory; }
+    if (tool == 2) { return memory * living_decay(dt * lift * press * touch); }
+    if (tool != 0 || press < 0.25) { return memory; }
+    let depth: f64 = 0.35 + 0.20 * press;
+    if (press >= 0.75) { depth = 0.60 + 0.40 * press; }
+    // The peak over the swept footprint gives continuous rails through
+    // bends and quick flicks. Holding still never widens the impression.
+    let dent: f64 = depth * touch;
+    if (dent > memory) { return dent; }
+    return memory;
+}

@@ -1,0 +1,422 @@
+diff --git a/zag-poc/selfhost/native/znc.syl b/zag-poc/selfhost/native/znc.syl
+index aae56af..dbcea8d 100644
+--- a/zag-poc/selfhost/native/znc.syl
++++ b/zag-poc/selfhost/native/znc.syl
+@@ -6439,6 +6439,45 @@ fn znc_sha256_pin(image: []u8) []u8 {
+     free[u8](&digest); return out.data[0..out.len];
+ }
+
++fn znc_manifest_reason(closure: PackageManifestClosure) []u8 {
++    if (closure.error == PackageImportError.manifest_dependency_missing) { return "missing dependency manifest"; }
++    if (closure.error == PackageImportError.manifest_dependency_cycle) { return "dependency cycle returns to this manifest"; }
++    if (closure.error == PackageImportError.manifest_closure_limit) { return "dependency graph exceeds the traversal limit"; }
++    let issue: ManifestIssue = closure.issue;
++    if (issue == ManifestIssue.unreadable) { return "cannot read manifest"; }
++    if (issue == ManifestIssue.too_large) { return "manifest exceeds 1 MiB"; }
++    if (issue == ManifestIssue.section_header) { return "malformed section header"; }
++    if (issue == ManifestIssue.assignment) { return "expected a TOML key = value assignment"; }
++    if (issue == ManifestIssue.compiler_pin) { return "expected one compiler pin with sha256: and 64 lowercase hex digits"; }
++    if (issue == ManifestIssue.toolchain_key) { return "only compiler is supported under [toolchain]"; }
++    if (issue == ManifestIssue.package_name) { return "expected one nonempty double-quoted package name"; }
++    if (issue == ManifestIssue.version) { return "expected one nonempty double-quoted version"; }
++    if (issue == ManifestIssue.package_key) { return "expected name, version or edition under [package]"; }
++    if (issue == ManifestIssue.dependency_table) { return "invalid [deps] entry"; }
++    if (issue == ManifestIssue.dependency_path) { return "invalid dependency alias, path or mode"; }
++    if (issue == ManifestIssue.dependency_alias) { return "duplicate dependency alias or more than 256 dependencies"; }
++    return "invalid manifest";
++}
++
++fn znc_manifest_diagnostic(closure: PackageManifestClosure) void {
++    let message: []u8 = _zag_str_concat("", closure.error_path);
++    if (closure.error_line > 0) {
++        let line: []u8 = _zag_i64_to_str(closure.error_line as i64);
++        package_closure_append(&message, ":");
++        package_closure_append(&message, line);
++        _zag_str_free(line);
++    }
++    package_closure_append(&message, ": ");
++    package_closure_append(&message, znc_manifest_reason(closure));
++    _zag_eprintln(message);
++    _zag_str_free(message);
++    if (@strEq(closure.error_path, closure.root) &&
++        (closure.issue == ManifestIssue.assignment || closure.issue == ManifestIssue.section_header ||
++         closure.issue == ManifestIssue.package_name || closure.issue == ManifestIssue.package_key)) {
++        _zag_eprintln("Example sylor.mod in TOML\n[package]\nname = \"my-app\"\nedition = \"2027\"");
++    }
++}
++
+ // A manifest pin is an authority input, not advisory metadata.  Every pinned
+ // manifest in the selected recursive build path must name the exact running
+ // compiler image.  Unpinned manifests retain the local-development workflow;
+@@ -6449,8 +6488,9 @@ fn znc_verify_toolchain_identity(path: []u8) i32 {
+         if (closure.error == PackageImportError.manifest_not_found) {
+             package_manifest_closure_release(&closure); return 0;
+         }
+-        package_manifest_closure_release(&closure);
+         znc_eprintln(": cannot verify toolchain identity: dependency manifest closure is invalid");
++        znc_manifest_diagnostic(closure);
++        package_manifest_closure_release(&closure);
+         return 1;
+     }
+     let pinned: i32 = 0;
+diff --git a/zag-poc/selfhost/package_resolve.syl b/zag-poc/selfhost/package_resolve.syl
+index 0dc4956..d885ec5 100644
+--- a/zag-poc/selfhost/package_resolve.syl
++++ b/zag-poc/selfhost/package_resolve.syl
+@@ -78,7 +78,17 @@ struct PackageManifestDependencyEntry {
+     valid: i32,
+ }
+
++// Extra context for a rejected manifest. The parser and closure builder
++// perform no reporting and never reopen a file to explain a failure.
++enum ManifestIssue {
++    none, unreadable, too_large, section_header, assignment,
++    compiler_pin, toolchain_key, package_name, version, package_key,
++    dependency_table, dependency_path, dependency_alias,
++}
++
+ struct PackageManifest {
++    issue: ManifestIssue,
++    error_line: i32,
+     path: []u8,
+     name: []u8,
+     version: []u8,
+@@ -107,6 +117,9 @@ struct PackageClosureEdge {
+ }
+
+ struct PackageManifestClosure {
++    error_path: []u8, // Owned independently of the traversal stack.
++    issue: ManifestIssue,
++    error_line: i32,
+     root: []u8,
+     nodes: ArrayList[PackageClosureNode],
+     edges: ArrayList[PackageClosureEdge],
+@@ -619,10 +632,20 @@ fn package_manifest_release(manifest: *PackageManifest) void {
+ }
+
+ fn package_manifest_bad(path: []u8) PackageManifest {
+-    return PackageManifest{.path = _zag_str_concat("", path), .name = "",
++    return PackageManifest{.issue = ManifestIssue.none, .error_line = 0,
++        .path = _zag_str_concat("", path), .name = "",
+         .version = "", .compiler_pin = "", .deps = make[PackageManifestDependencyEntry](4), .valid = 0};
+ }
+
++fn package_manifest_reject(out: *PackageManifest, path: []u8,
++    line: i32, issue: ManifestIssue) PackageManifest {
++    package_manifest_release(out);
++    let bad: PackageManifest = package_manifest_bad(path);
++    bad.issue = issue;
++    bad.error_line = line;
++    return bad;
++}
++
+ // No escapes in the bounded manifest subset. In particular, fields cannot
+ // inject tabs/newlines into the canonical closure record.
+ fn package_manifest_string(raw: []u8) i32 {
+@@ -659,10 +682,13 @@ fn package_manifest_link_table_valid(raw: []u8) i32 {
+ // fail closed rather than being silently ignored.
+ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+     let out: PackageManifest = package_manifest_bad(path);
+-    if (source.len < 0 || source.len > 1048576) { return out; }
++    if (source.len < 0) { out.issue = ManifestIssue.unreadable; return out; }
++    if (source.len > 1048576) { out.issue = ManifestIssue.too_large; return out; }
++    let line_number: i32 = 0;
+     let section: i32 = 0;
+     let position: i32 = 0;
+     while (position <= source.len) {
++        line_number = line_number + 1;
+         let end: i32 = position;
+         while (end < source.len && source[end] != '\n') { end = end + 1; }
+         let line: []u8 = package_import_trim(source[position..end]);
+@@ -670,7 +696,9 @@ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+             if (line[0] == '[') {
+                 let close: i32 = 1;
+                 while (close < line.len && line[close] != ']') { close = close + 1; }
+-                if (close != line.len - 1) { package_manifest_release(&out); return package_manifest_bad(path); }
++                if (close != line.len - 1) {
++                    return package_manifest_reject(&out, path, line_number, ManifestIssue.section_header);
++                }
+                 let title: []u8 = package_import_trim(line[1..close]);
+                 if (@strEq(title, "package")) { section = 1; }
+                 else if (@strEq(title, "deps")) { section = 2; }
+@@ -679,41 +707,43 @@ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+             } else {
+                 let equals: i32 = 0;
+                 while (equals < line.len && line[equals] != '=') { equals = equals + 1; }
+-                if (equals >= line.len) { package_manifest_release(&out); return package_manifest_bad(path); }
++                if (equals >= line.len) {
++                    return package_manifest_reject(&out, path, line_number, ManifestIssue.assignment);
++                }
+                 let key: []u8 = package_import_trim(line[0..equals]);
+                 let raw: []u8 = package_import_trim(line[equals + 1..line.len]);
+                 if (section == 3) {
+                     if (@strEq(key, "compiler")) {
+                         let pin: []u8 = package_import_unquote(raw);
+                         if (out.compiler_pin.len > 0 || package_toolchain_pin_safe(pin) == 0) {
+-                            package_manifest_release(&out); return package_manifest_bad(path);
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.compiler_pin);
+                         }
+                         out.compiler_pin = _zag_str_concat("", pin);
+                     } else {
+-                        package_manifest_release(&out); return package_manifest_bad(path);
++                        return package_manifest_reject(&out, path, line_number, ManifestIssue.toolchain_key);
+                     }
+                 } else if (section == 1 || section == 0) {
+                     if (@strEq(key, "name")) {
+                         if (out.name.len > 0 || package_manifest_string(raw) == 0 || raw.len == 2) {
+-                            package_manifest_release(&out); return package_manifest_bad(path);
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.package_name);
+                         }
+                         out.name = _zag_str_concat("", package_import_unquote(raw));
+                     }
+                     else if (@strEq(key, "version")) {
+                         if (out.version.len > 0 || package_manifest_string(raw) == 0 || raw.len == 2) {
+-                            package_manifest_release(&out); return package_manifest_bad(path);
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.version);
+                         }
+                         out.version = _zag_str_concat("", package_import_unquote(raw));
+                     }
+                     else if (section == 1 && !@strEq(key, "edition")) {
+-                        package_manifest_release(&out); return package_manifest_bad(path);
++                        return package_manifest_reject(&out, path, line_number, ManifestIssue.package_key);
+                     }
+                 } else if (section == 2) {
+                     let path_value: []u8 = "";
+                     let mode_value: []u8 = "";
+                     if (raw.len > 0 && raw[0] == '{') {
+                         if (raw[raw.len - 1] != '}') {
+-                            package_manifest_release(&out); return package_manifest_bad(path);
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_table);
+                         }
+                         // Link-only entries are compiler/linker inputs, not
+                         // local package edges, and remain outside the source
+@@ -722,28 +752,30 @@ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+                             if (package_import_field_mentioned(raw, "link") != 0 &&
+                                 package_import_field_mentioned(raw, "mode") == 0) {
+                                 if (package_manifest_link_table_valid(raw) == 0) {
+-                                    package_manifest_release(&out); return package_manifest_bad(path);
++                                    return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_table);
+                                 }
+                                 if (end >= source.len) { position = source.len + 1; }
+                                 else { position = end + 1; }
+                                 continue;
+                             }
+-                            package_manifest_release(&out); return package_manifest_bad(path);
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_table);
+                         }
+                         // The strict vendor grammar is also the strict table
+                         // grammar whenever mode is present.  A local table may
+                         // omit mode but may not contain any other field.
+                         if (package_import_field_mentioned(raw, "mode") != 0) {
+                             if (package_import_vendor_table_valid(raw) == 0) {
+-                                package_manifest_release(&out); return package_manifest_bad(path);
++                                return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_table);
+                             }
+                         } else if (package_manifest_local_table_valid(raw) == 0) {
+-                            package_manifest_release(&out); return package_manifest_bad(path);
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_table);
+                         }
+                         path_value = package_import_field(raw, "path");
+                         mode_value = package_import_field(raw, "mode");
+                     } else {
+-                        if (package_manifest_string(raw) == 0) { package_manifest_release(&out); return package_manifest_bad(path); }
++                        if (package_manifest_string(raw) == 0) {
++                            return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_table);
++                        }
+                         // The quoted shorthand is the existing link form.
+                         if (end >= source.len) { position = source.len + 1; }
+                         else { position = end + 1; }
+@@ -753,7 +785,7 @@ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+                         package_import_local_path_safe(path_value) == 0 ||
+                         (mode_value.len > 0 && (!@strEq(mode_value, "vendor") ||
+                             package_import_vendor_path_safe(path_value) == 0))) {
+-                        package_manifest_release(&out); return package_manifest_bad(path);
++                        return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_path);
+                     }
+                     let duplicate: i32 = 0;
+                     let di: i32 = 0;
+@@ -762,7 +794,7 @@ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+                         di = di + 1;
+                     }
+                     if (duplicate != 0 || out.deps.len >= 256) {
+-                        package_manifest_release(&out); return package_manifest_bad(path);
++                        return package_manifest_reject(&out, path, line_number, ManifestIssue.dependency_alias);
+                     }
+                     push[PackageManifestDependencyEntry](&out.deps,
+                         PackageManifestDependencyEntry{.alias = _zag_str_concat("", key),
+@@ -775,6 +807,7 @@ fn package_manifest_parse(path: []u8, source: []u8) PackageManifest {
+         else { position = end + 1; }
+     }
+     if (out.name.len > 0) { out.valid = 1; }
++    else { out.issue = ManifestIssue.package_name; }
+     return out;
+ }
+
+@@ -850,25 +883,32 @@ fn package_manifest_deps_sort(deps: *ArrayList[PackageManifestDependencyEntry])
+     }
+ }
+
++fn package_closure_fail(closure: *PackageManifestClosure, path: []u8, error: PackageImportError) void {
++    closure.*.error = error;
++    closure.*.error_path = _zag_str_concat("", path);
++}
++
+ fn package_manifest_closure_visit(closure: *PackageManifestClosure,
+     manifest_path: []u8, active: *ArrayList[[]u8]) void {
+     if (closure.*.error != PackageImportError.none) { return; }
+     if (package_closure_active(active.*, manifest_path) != 0) {
+-        closure.*.error = PackageImportError.manifest_dependency_cycle; return;
++        package_closure_fail(closure, manifest_path, PackageImportError.manifest_dependency_cycle); return;
+     }
+     if (package_closure_node_index(closure.*, manifest_path) >= 0) { return; }
+     if (closure.*.nodes.len >= 256 || active.*.len >= 64 || closure.*.edges.len > 4096) {
+-        closure.*.error = PackageImportError.manifest_closure_limit; return;
++        package_closure_fail(closure, manifest_path, PackageImportError.manifest_closure_limit); return;
+     }
+     if (_zag_file_exists(manifest_path) == 0) {
+-        closure.*.error = PackageImportError.manifest_dependency_missing; return;
++        package_closure_fail(closure, manifest_path, PackageImportError.manifest_dependency_missing); return;
+     }
+     let source: []u8 = _zag_read_file(manifest_path);
+     let manifest: PackageManifest = package_manifest_parse(manifest_path, source);
+     if (source.len < 0 || manifest.valid == 0) {
+         if (source.len >= 0) { package_import_free_read(source); }
++        closure.*.issue = manifest.issue;
++        closure.*.error_line = manifest.error_line;
+         package_manifest_release(&manifest);
+-        closure.*.error = PackageImportError.invalid_manifest; return;
++        package_closure_fail(closure, manifest_path, PackageImportError.invalid_manifest); return;
+     }
+     push[PackageClosureNode](&closure.*.nodes, PackageClosureNode{
+         .manifest = _zag_str_concat("", manifest.path), .name = _zag_str_concat("", manifest.name),
+@@ -885,9 +925,9 @@ fn package_manifest_closure_visit(closure: *PackageManifestClosure,
+         _zag_str_free(child_raw);
+         _zag_str_free(root);
+         if (_zag_file_exists(child) == 0) {
+-            closure.*.error = PackageImportError.manifest_dependency_missing;
++            package_closure_fail(closure, child, PackageImportError.manifest_dependency_missing);
+         } else if (package_closure_active(active.*, child) != 0) {
+-            closure.*.error = PackageImportError.manifest_dependency_cycle;
++            package_closure_fail(closure, child, PackageImportError.manifest_dependency_cycle);
+         } else {
+             push[PackageClosureEdge](&closure.*.edges, PackageClosureEdge{
+                 .from = _zag_str_concat("", manifest_path), .alias = _zag_str_concat("", dep.alias),
+@@ -902,6 +942,8 @@ fn package_manifest_closure_visit(closure: *PackageManifestClosure,
+ }
+
+ fn package_manifest_closure_release(closure: *PackageManifestClosure) void {
++    if (closure.*.error_path.len > 0) { _zag_str_free(closure.*.error_path); }
++    closure.*.error_path = "";
+     if (closure.*.root.len > 0) { _zag_str_free(closure.*.root); }
+     let i: i32 = 0;
+     while (i < closure.*.nodes.len) {
+@@ -928,6 +970,7 @@ fn package_manifest_closure(base_dir: []u8) PackageManifestClosure {
+     let root: []u8 = package_import_manifest(base_dir);
+     let out: PackageManifestClosure = PackageManifestClosure{
+         .root = "", .nodes = make[PackageClosureNode](8), .edges = make[PackageClosureEdge](8),
++        .error_path = "", .issue = ManifestIssue.none, .error_line = 0,
+         .error = PackageImportError.none, .valid = 0};
+     if (root.len == 0) { out.error = PackageImportError.manifest_not_found; return out; }
+     out.root = package_manifest_path_normalize(root); _zag_str_free(root);
+diff --git a/zag-poc/selfhost/source_closure.syl b/zag-poc/selfhost/source_closure.syl
+index f97c117..8e7f776 100644
+--- a/zag-poc/selfhost/source_closure.syl
++++ b/zag-poc/selfhost/source_closure.syl
+@@ -119,6 +119,7 @@ fn sc_manifest_at(b: *SourceClosureBuilder, path: []u8) void {
+     // manifest must fail rather than fall back to an unrelated ancestor.
+     let graph: PackageManifestClosure = PackageManifestClosure{.root=_zag_str_concat("", path),
+         .nodes=make[PackageClosureNode](8),.edges=make[PackageClosureEdge](8),
++        .error_path="",.issue=ManifestIssue.none,.error_line=0,
+         .error=PackageImportError.none,.valid=0};
+     let active: ArrayList[[]u8] = make[[]u8](8);
+     package_manifest_closure_visit(&graph, graph.root, &active);
+diff --git a/zag-poc/tests/run_manifest_diagnostic.sh b/zag-poc/tests/run_manifest_diagnostic.sh
+new file mode 100755
+index 0000000..d21e9ea
+--- /dev/null
++++ b/zag-poc/tests/run_manifest_diagnostic.sh
+@@ -0,0 +1,84 @@
++#!/usr/bin/env bash
++# Compile from outside the package so the source path selects the manifest.
++set -eu
++cd "$(dirname "$0")/.."
++. ./tests/portable.sh
++compiler=${ZNC:-$(zag_native_compiler)}
++case "$(zag_native_platform)" in
++    macos-arm64) target=macos-arm64 ;;
++    linux-arm64) target=arm64 ;;
++    linux-x86_64) target=x86_64 ;;
++esac
++work=$(mktemp -d "${TMPDIR:-/tmp}/manifest-diagnostic.XXXXXX")
++work=$(cd "$work" && pwd -P)
++trap 'rm -rf "$work"' EXIT
++mkdir -p "$work/app/src" "$work/ink"
++app="$work/app/sylor.mod"
++ink="$work/ink/sylor.mod"
++src="$work/app/src/main.syl"
++printf '%s\n' 'pub fn main() i32 { return 42; }' > "$src"
++
++build() {
++    "$compiler" "$src" --target "$1" --no-foreground-cache --no-zagd -o "$work/out" \
++        >"$work/stdout" 2>"$work/stderr"
++}
++
++run_native() {
++    local status=0
++    build "$target" || { cat "$work/stderr" >&2; exit 1; }
++    "$work/out" || status=$?
++    test "$status" -eq 42
++    rm "$work/out"
++}
++
++reject() {
++    local status=0
++    build "$1" || status=$?
++    if [ "$status" -ne 1 ] || [ -e "$work/out" ] ||
++       ! head -1 "$work/stderr" | grep -Fq ': cannot verify toolchain identity: dependency manifest closure is invalid' ||
++       ! grep -Fq "$2" "$work/stderr"; then
++        cat "$work/stderr" >&2
++        echo "Expected rejection at $2" >&2
++        exit 1
++    fi
++}
++
++printf '%s\n' '{"name":"signal-ink"}' > "$app"
++for platform in "$target" wasm; do
++    reject "$platform" "$app:1: expected a TOML key = value assignment"
++    grep -Fxq '[package]' "$work/stderr"
++done
++# Check that the actual example in the diagnostic compiles.
++sed -n '/^\[package\]$/,$p' "$work/stderr" > "$app"
++run_native
++
++printf '%s\n' '[deps]' 'ink = { path = "../ink" }' >> "$app"
++printf '%s\n' '@import("pkg:ink/lib.syl") as ink' 'pub fn main() i32 { return ink.answer(); }' > "$src"
++printf '%s\n' 'pub fn answer() i32 { return 42; }' > "$work/ink/lib.syl"
++reject "$target" "$ink: missing dependency manifest"
++printf '%s\n' '# imported package' '' '{"name":"ink"}' > "$ink"
++for platform in "$target" wasm; do
++    reject "$platform" "$ink:3: expected a TOML key = value assignment"
++    if grep -Fxq '[package]' "$work/stderr"; then exit 1; fi
++done
++printf '%s\n' 'name = "ink"' '[deps]' 'app = { path = "../app" }' > "$ink"
++reject "$target" "$app: dependency cycle returns to this manifest"
++mkdir "$work/color"
++printf '%s\n' 'name = "ink"' '[deps]' 'color = { path = "../color" }' > "$ink"
++printf '%s\n' '[package]' 'name = 1' > "$work/color/sylor.mod"
++reject "$target" "$work/color/sylor.mod:2: expected one nonempty double-quoted package name"
++printf '%s\n' 'name = "ink"' '[toolchain]' 'compiler = "bad-pin"' > "$ink"
++reject "$target" "$ink:3: expected one compiler pin"
++printf 'name = "ink"\n[toolchain]\ncompiler = "sha256:%064d"\n' 0 > "$ink"
++status=0
++build "$target" || status=$?
++test "$status" -eq 1
++test ! -e "$work/out"
++grep -Fq ': toolchain identity mismatch' "$work/stderr"
++grep -Fxq "$ink" "$work/stderr"
++
++printf '%s\n' 'name = "ink"' > "$ink"
++run_native
++build wasm || { cat "$work/stderr" >&2; exit 1; }
++test -s "$work/out"
++echo 'Manifest diagnostics passed'

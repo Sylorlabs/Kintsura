@@ -4,8 +4,8 @@
 //   exit status 1 if anything is found, 0 if clean, 2 if a file cannot be read
 //
 // Build: tools/build_lint.sh -> out/kintsura_lint.   Tests: tests/run_lint.sh.
-// Spec: docs/w7/API.md (guard rails). The Python prototype tools/kintsura_lint.py
-// implements Z001-Z004 and is kept only as a parity oracle for the fixtures.
+// The independent line-oriented Z001-Z004 reference in tools/sylor/legacy_lint.syl
+// runs against the same fixtures and application sources.
 //
 // App code must not choose sizes, gaps, colours or pixel positions: those come
 // from tokens and components. Rules (every message names the fix):

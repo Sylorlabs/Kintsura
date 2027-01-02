@@ -1,0 +1,11 @@
+// Touch charges a trail. A moving band of light glows longer than the
+// spaces between it. Frost still uses this lane as its cleared fraction.
+pub fn living_rule(kind: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64) f64 {
+    let charge: f64 = touch * (14.0 + 38.0 * press);
+    let fade: f64 = 1.3 + living_wave(u * 4.0 + v + time * 0.24);
+    if ((kind & 255) == 1) { fade = 0.28; }
+    let rate: f64 = charge + fade;
+    let target: f64 = charge / rate;
+    return target + (memory - target) * living_decay(dt * rate);
+}

@@ -1,0 +1,29 @@
+@import("vendor/kintsura/zk/site.syl") as ui
+
+pub fn main() i32 {
+    ui.article("Moss & fern", "A field guide", "en");
+    ui.heading("Moss & fern");
+    ui.html("<img src='./assets/moss.svg' alt='Moss'>");
+    ui.html("<form action='notes.html'><label>Species<input name='species'></label><button>Find</button></form>");
+    ui.link("notes.html", "Notes");
+    ui.end_article();
+
+    ui.article_at("notes.html", "Notes", "", "en");
+    ui.region("plants", "Plants");
+    ui.paragraph("A <fern> on the bank");
+    ui.link("index.html", "Home");
+    ui.link("garden.html", "Garden");
+    ui.end_region();
+    ui.end_article();
+
+    ui.page_at("garden.html", "Garden", "", "en");
+    ui.link("index.html", "Home");
+    ui.model("plot", "count", 0);
+    ui.layer("leaves");
+    ui.button("leaf", "Add", "grass", ui.grass());
+    ui.end_layer();
+    ui.readout("Leaves");
+    ui.end_model();
+    ui.end_page();
+    return 0;
+}

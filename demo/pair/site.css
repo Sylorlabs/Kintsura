@@ -1,0 +1,30 @@
+:root {
+  --k-accent:#154d3c; --k-tools:#dfe7df; --k-tools-ink:#143128;
+  --k-label:#0c221ceb; --k-focus:#0f5840;
+}
+* {box-sizing:border-box}
+body {color:#132f26;background:#f7f6ef;margin:0;font:1rem/1.55 system-ui,sans-serif}
+main {width:min(90%,55rem);margin:clamp(1.6rem,10vh,7rem) auto}
+header,footer {display:flex;align-items:center;justify-content:space-between;gap:.85rem;flex-wrap:wrap}
+h1 {font:normal clamp(2.8rem,7.6vw,5.5rem)/1.06 Georgia,serif;letter-spacing:-.055em;margin:0}
+p {margin:0}
+.k-guide {margin:1rem 0 1.65rem}
+[data-command=settings] {font-size:.875rem;padding:.64rem 1rem}
+.k-tools {max-width:100%;font-size:.94rem}
+.k-tools button {min-width:5rem;min-height:2.4rem}
+.k-layer {margin:1.25rem 0 1.5rem}
+.k-material {min-height:clamp(10rem,28vw,16rem);place-items:end start}
+.k-material>span {font-weight:550;font-size:.94rem}
+footer {border-top:1px solid #ccd5cc;padding-top:1rem;font-size:.9rem}
+.k-value {display:inline-flex;gap:.8rem;align-items:center;font-weight:600}
+.k-value output {font:2.4rem/1.1 Georgia,serif;font-variant-numeric:tabular-nums}
+@media(max-width:34rem) {
+  main {margin:1.4rem auto}
+  h1 {font-size:2.45rem}
+  header {gap:.55rem}
+  .k-guide {margin:1rem 0;font-size:.95rem}
+  .k-layer {margin:1rem 0;gap:.8rem}
+  .k-material {min-height:clamp(8rem,33vw,10rem)}
+  .k-tools button {min-width:0;padding-inline:.8rem}
+  footer {font-size:.85rem}
+}

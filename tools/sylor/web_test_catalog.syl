@@ -1,0 +1,125 @@
+@import("web_test_bindings.syl")
+
+fn js_limit(s: []u8) f64 {
+    let number: []u8=trim(s);
+    if (starts(number,0,".")) { number=cat("0",number); }
+    let parsed: JsonFloatResult=json_parse_float(number);
+    require_web(parsed.ok==1,cat("numeric field bound ",number)); return parsed.value;
+}
+fn web_catalog(t: WebTest) void {
+    let fields: JsonDocument=json_doc(web_cli(t,"catalog --fields --json",""));
+    let lines: Strings=split(read(path(t.root,"zk/site.syl")),"\n");
+    let seen: Strings=strings(); let i:i32=0;
+    let numeric: Strings=strings();
+    let colours: Strings=strings();
+    while (i<json_value_at(fields,fields.root).child_count) {
+        let item:i32=at_index(fields,fields.root,i); i=i+1;
+        let name: []u8=member_text(fields,item,"name");
+        require_web(position(seen,name)<0,"duplicate catalogue field"); append(&seen,name);
+        let n:i32=_zag_str_to_i64(member(fields,item,"line").text) as i32;
+        require_web(n>=1 && n<=lines.n,"source location");
+        has(lines.data[n-1],tri(".",name,"="));
+        if (eq(member_text(fields,item,"type"),"[]u8")) {
+            require_web(eq(member_text(fields,item,"format"),"#RRGGBB"),"colour format");
+            append(&colours,name); continue;
+        }
+        let low:f64=js_limit(member(fields,item,"min").text);
+        let high:f64=js_limit(member(fields,item,"max").text);
+        let value:f64=js_limit(member(fields,item,"default").text);
+        require_web(low<=value && value<=high,cat("default out of range ",name));
+        if (eq(member_text(fields,item,"type"),"f64")) { append(&numeric,name); }
+    }
+    same(join(colours," "),"tint paint root_color tip_color","colour fields");
+    require_web(seen.n==numeric.n+colours.n+4,"integer field count");
+    // Compare with the real controls' numeric ranges. A new UI slider must
+    // have one matching discovery entry and a valid default in ui.surface.
+    let src: []u8=read(path(t.root,"web/living/simulation.mjs"));
+    let start: i32=cut(src,"export const fields = Object.freeze({");
+    let table: Strings=split(src[start..seek(src,start,"});")],"\n");
+    let rows:i32=0; i=1;
+    while (i<table.n) {
+        let row: []u8=trim(table.data[i]); i=i+1; if (row.len==0 || starts(row,0,"//")) { continue; }
+        let sep:i32=seek(row,0,":"); let a:i32=seek(row,sep,"[");
+        require_web(sep>0 && a>sep,"browser field declaration");
+        let key: []u8=trim(row[0..sep]); let numbers: Strings=split(row[a+1..row.len],",");
+        let limits: Strings=split(field_bounds(key),",");
+        require_web(position(numeric,key)>=0 && limits.n==2 && numbers.n>=2,cat("field missing from CLI · ",key));
+        require_web(js_limit(numbers.data[0])==js_limit(limits.data[0]) && js_limit(numbers.data[1])==js_limit(limits.data[1]),cat("browser and CLI limits · ",key)); rows=rows+1;
+    }
+    // A ground layer has a separate roughness range in the binding code.
+    require_web(rows+1==numeric.n && position(numeric,"backing_roughness")>=0,"numeric controls and catalog fields");
+    has(src,tri("field==='backing_roughness'?[",field_bounds("backing_roughness"),"]"));
+    let kinds: JsonDocument=json_doc(web_cli(t,"catalog --families --json",""));
+    require_web(json_value_at(kinds,kinds.root).child_count==14,"family count");
+    let fibre: Strings=strings(); let lens: Strings=strings(); i=0;
+    while (i<14) {
+        let item:i32=at_index(kinds,kinds.root,i);
+        same(member(kinds,item,"kind").text,num(i),"family order");
+        same(member_text(kinds,item,"name"),family_name(i),"family label");
+        if (member(kinds,item,"lens").boolean==1) { append(&lens,num(i)); }
+        if (member(kinds,item,"fibre").boolean==1) { append(&fibre,num(i)); }
+        i=i+1;
+    }
+    same(join(lens," "),"1 4 9 11","lens families"); same(join(fibre," "),"0 5","fibre families");
+    has(web_cli(t,"catalog --fields stick",""),"clean"); has(web_cli(t,"catalog --fields wind",""),"0.35");
+    has(web_cli(t,"catalog --fields root_color",""),"ui.adjust");
+    has(web_cli(t,"catalog --families 1",""),"frost");
+    let out: []u8=web_cli(t,"catalog --fields missingxyz","catalog --fields");
+    out=web_cli(t,"catalog missingxyz","catalog --families");
+    let clay: []u8=web_cli(t,"catalog clay --json",""); has(clay,"studio.stoneware()"); has(clay,"\"family\":\"clay\"");
+    let copies: []u8=web_cli(t,"catalog --copies",""); require_web(count_of(copies,"pub fn ")==25,"25 portable recipes");
+}
+fn web_pair(t: WebTest) void {
+    let app: []u8=quote(t.app); let command: []u8=tri("new ",app," --pair ");
+    let invalid: Strings=split("a|x\"bad|../a","|"); append(&invalid,"");
+    let i:i32=0;
+    while (i<invalid.n) {
+        let out: []u8=web_cli(t,tri(command,"a ",quote(invalid.data[i])),"different IDs"); missing(t.app); i=i+1;
+    }
+    let out: []u8=web_cli(t,cat(command,"lagoon meadow"),"");
+    require_web(exists(path(t.app,"vendor/kintsura/component.lock.json")),"missing pin");
+    let strokes: JsonDocument=json_doc(read(path(t.app,"strokes.json"))); let selected: Strings=strings();
+    i=0;
+    while (i<json_value_at(strokes,strokes.root).child_count) {
+        let id: []u8=member_text(strokes,at_index(strokes,strokes.root,i),"id"); i=i+1;
+        if (id.len>0) { append(&selected,id); }
+    }
+    same(join(selected,","),"lagoon,meadow,lagoon,meadow,lagoon","pair stroke names");
+    let file: []u8=path(t.app,"site.syl"); let source: []u8=read(file);
+    out=web_cli(t,cat(command,"left right"),"Existing files"); same(read(file),source,"pair kept on collision");
+    let manifest: []u8=path(t.app,"sylor.mod"); let saved: []u8=read(manifest);
+    write(manifest,"{\"name\":\"garden\"}"); build_fixture(t,"","sylor.mod");
+    has(read(path(t.work,"messages")),"[package]"); same(read(manifest),"{\"name\":\"garden\"}","untouched malformed manifest");
+    missing(path(t.site,"index.html")); write(manifest,saved); build_fixture(t,"","");
+    let model: []u8=path(t.app,"app.syl");
+    write(model,replace(read(model),"return value + amount;","return value + action * 3;"));
+    let args: []u8=tri("review ",app," --pair meadow lagoon");
+    let report: []u8=web_cli(t,args,"");
+    has(report,"action 2 · 0 → 6"); has(report,"action 1 · 6 → 9"); has(report,"Shared gesture guide");
+    has(report,"pigment #FFE085"); has(report,"Wind right 0.62");
+    require_web(seek(report,0,"“Lagoon”")<seek(report,0,"“Meadow”"),"document order");
+    let d: JsonDocument=cli_field(t,"review","--pair meadow lagoon --json");
+    let items: i32=child(d,d.root,"controls"); let first: i32=at_index(d,items,0); let second: i32=at_index(d,items,1);
+    same(member_text(d,first,"id"),"meadow","pair selection"); same(member_text(d,first,"material"),"water","water selection");
+    same(member_text(d,first,"tint"),"#22697F","tint"); same(member_text(d,second,"id"),"lagoon","second selection");
+    same(member_text(d,second,"paint"),"#FFE085","paint"); same(member_text(d,second,"wind_direction"),"right","wind");
+    near_field(d,child(d,second,"finish"),"wind",0.62);
+    let spill: []u8=insert(source,"ui.end_layer();","ui.end_layer();\n    ui.readout(\"Counter\");\n    ui.end_model();\n    ui.layer(\"extra\");\n    ui.button(\"spill\", \"Lagoon\", \"sample_a\", sample_a());\n    ui.end_layer();");
+    spill=replace(spill,"    ui.readout(\"Activations\");","");
+    spill=replace(spill,"    ui.end_model();\n    ui.html(\"</main>\");","    ui.html(\"</main>\");");
+    write(file,spill);
+    out=web_cli(t,tri("review ",app," --pair spill meadow"),"Controls inside models include lagoon, meadow");
+    has(read(path(t.work,"messages")),"Selected spill, meadow");
+    out=web_cli(t,tri("review ",app," --id spill --json"),""); has(out,"\"in_model\":false");
+    let start: i32=cut(source,"ui.guide("); let stop: i32=seek(source,start,");")+2;
+    write(file,part(source,start,stop,"")); has(web_cli(t,args,""),"generic tool hints");
+    write(file,part(source,start,stop,"ui.guide(\"Écho & Flow < 40%\");"));
+    d=cli_field(t,"review","--pair meadow lagoon --json");
+    same(member_text(d,child(d,d.root,"model"),"guide"),"Écho & Flow < 40%","guide entities");
+    let long: Buf=buf(); i=0; while (i<86) { add(&long,"雪"); i=i+1; }
+    invalid=split("ui.guide(\" \");|ui.guide(\"1\"); ui.guide(\"2\");","|"); append(&invalid,tri("ui.guide(\"",text(long),"\");"));
+    i=0;
+    while (i<invalid.n) {
+        write(file,part(source,start,stop,invalid.data[i])); out=web_cli(t,args,"ui.guide"); i=i+1;
+    }
+}

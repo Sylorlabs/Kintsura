@@ -1,0 +1,40 @@
+// One record per ID. Visits, activations, readiness, unlocks, then five
+// positions, five velocities, and five tip pigments. The host owns storage.
+pub fn blade_visit(id: i32, empty: i32, tick: i32, wind: i32, paint: i32,
+    pressed: i32, cleared: i32, state: @borrows_mut *f64) i32 {
+    let n: i32 = "grass".len;
+    if (empty == 1) { n = "".len; }
+    if (n > 5) { return n; }
+    let start: i32 = (id - 1) * 19;
+    let dt: f64 = 1.0 / 60.0;
+    let time: f64 = (tick as f64) * dt;
+    let locked: i32 = id - 1;
+    let ready: i32 = plant_ready(cleared, locked);
+    unsafe {
+        state[start] = state[start] + 1.0;
+        let prior: i32 = state[start+1] as i32;
+        let tap: i32 = plant_press(pressed, id, 0.0, 0);
+        state[start+1] = plant_event(prior, 1, tap, cleared, locked) as f64;
+        if (locked == 1 && ready == 1 && state[start+2] == 0.0) {
+            state[start+3] = state[start+3] + 1.0;
+        }
+        state[start+2] = ready as f64;
+        let i: i32 = 0;
+        while (i < n) {
+            let u: f64 = ((i as f64) + 0.5) / (n as f64);
+            let contact: f64 = 0.0;
+            if (paint == id) { contact = living_touch(u, 0.5, 0.3, 0.5, 0.7, 0.5, 5.0, 0.4); }
+            let k: i32 = start + 4 + i;
+            let x: f64 = state[k];
+            let vx: f64 = state[k+5];
+            state[k] = living_motion(0, 0, dt, time, u, 0.5, id as f64, contact,
+                0.0, 0.0, 0.0, wind as f64, 1.0, x, 0.0, vx, 0.0);
+            state[k+5] = living_motion(2, 0, dt, time, u, 0.5, id as f64, contact,
+                0.0, 0.0, 0.0, wind as f64, 1.0, x, 0.0, vx, 0.0);
+            state[k+10] = living_coat(5, 1, dt, contact, 0.0, 0.0, 0.0, 0.0,
+                state[k+10], 0.0, 0.0 - 1.0, 0.0 - 1.0);
+            i = i + 1;
+        }
+    }
+    return n;
+}

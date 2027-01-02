@@ -1,0 +1,138 @@
+// Independent line-oriented Z001–Z004 check used by tests/run_lint.sh.
+// The complete component and art lint remains in tools/kintsura_lint.syl.
+@import("legacy_base.syl")
+
+struct RuleLine { file: []u8, n: i32, raw: []u8, counts: *i32 }
+
+fn finding(info: *RuleLine,column: i32,id: i32,advice: []u8) void {
+    let code: []u8=cat("Z00",num(id));
+    if (contains(info.*.raw,"lint:allow") && contains(info.*.raw,code)) { return; }
+    info.*.counts[id]=info.*.counts[id]+1;
+    _zag_print(tri(info.*.file,":",num(info.*.n)));
+    _zag_println(tri(tri(":",num(column)," "),code,cat(" ",advice)));
+}
+
+fn mask_line(raw: []u8) []u8 {
+    let b: Buf=buf(); let i: i32=0; let quoted: bool=false;
+    while (i<raw.len) {
+        if (!quoted && starts(raw,i,"//")) { break; }
+        let c: i32=at(raw,i);
+        if (quoted && c==92 && i+1<raw.len) { add(&b,"  "); i=i+2; continue; }
+        if (c==34) { quoted=!quoted; }
+        else if (quoted) { c=32; }
+        byte(&b,c); i=i+1;
+    }
+    return text(b);
+}
+
+fn back_space(s: []u8,i: i32) i32 {
+    while (i>0 && s[i-1]<=32) { i=i-1; }
+    return i;
+}
+fn back_token(s: []u8,i: i32) i32 {
+    while (i>0 && word(at(s,i-1))) { i=i-1; }
+    return i;
+}
+
+fn field_value(s: []u8,i: i32) bool {
+    i=back_space(s,i);
+    if (at(s,i-1)==45) { i=back_space(s,i-1); }
+    if (at(s,i-1)!=61) { return false; }
+    i=back_space(s,i-1);
+    let j: i32=back_token(s,i);
+    return j<i && at(s,j-1)==46;
+}
+
+fn check_call(info: *RuleLine,s: []u8,name: []u8,start: i32,i: i32) void {
+    let kind: []u8="Space";
+    let last: i32=2;
+    if (eq(name,"align")) { kind="Align"; last=1; }
+    else if (eq(name,"justify")) { kind="Justify"; last=1; }
+    else if (eq(name,"fixed")) { kind="Dim"; }
+    else if (eq(name,"gap") || eq(name,"zstack")) { last=1; }
+    else if (!eq(name,"vstack") && !eq(name,"hstack") && !eq(name,"pad_xy")) { return; }
+    let depth: i32=0; let which: i32=0; let begin: i32=i;
+    while (i<=s.len && which<=last) {
+        let c: i32=at(s,i);
+        if (depth==0 && (c==44 || c==41 || c<0)) {
+            let arg: []u8=trim(s[begin..i]);
+            if (which>0 && arg.len!=0) {
+                let k: i32=back_token(arg,arg.len);
+                let required: []u8=cat(kind,".");
+                if (k==arg.len || !starts(arg,k-required.len,required) || word(at(arg,k-required.len-1))) {
+                    finding(info,start+1,2,tri(name,cat("() argument ",num(which+1)),tri(" requires a ",kind," token")));
+                }
+            }
+            if (c!=44) { break; }
+            which=which+1; begin=i+1;
+        } else if (c==40 || c==91 || c==123) { depth=depth+1; }
+        else if (c==41 || c==93 || c==125) { depth=depth-1; }
+        i=i+1;
+    }
+}
+
+fn lint_line(info: *RuleLine) void {
+    let s: []u8=mask_line(info.*.raw);
+    let i: i32=skip_ws(s,0);
+    if (starts(s,i,"@import")) { return; }
+    let color: bool=false; let draw: bool=false;
+    while (i<s.len) {
+        if (!word(at(s,i))) { i=i+1; continue; }
+        let end: i32=word_end(s,i);
+        let name: []u8=s[i..end];
+        if (digit(at(s,i)) && at(s,i-1)!=46) {
+            let k: i32=i;
+            while (digit(at(s,k))) { k=k+1; }
+            if (at(s,k)==46 && digit(at(s,k+1))) {
+                k=k+1;
+                while (digit(at(s,k))) { k=k+1; }
+                let value: []u8=s[i..k];
+                if (at(s,k)!=46 && !word(at(s,k)) && !eq(value,"0.0") && !eq(value,"0.5") && !eq(value,"1.0") && !field_value(s,i)) {
+                    finding(info,i+1,1,tri("Raw number ",value,". Use a layout token or a type role"));
+                }
+            }
+            if (starts(name,0,"0x") && name.len==8) {
+                k=2;
+                while (k<8 && contains("0123456789abcdefABCDEF",name[k..k+1])) { k=k+1; }
+                if (k==8) { color=true; }
+            }
+        }
+        if (at(s,end)==40 && !starts(s,i-3,"fn ")) {
+            let prefix: []u8=""; let start: i32=i;
+            if (at(s,i-1)==46) { start=back_token(s,i-1); prefix=s[start..i-1]; }
+            if (eq(name,"srgb") || (eq(prefix,"m") && eq(name,"v3"))) { color=true; }
+            if (eq(prefix,"draw") || (eq(prefix,"text") && starts(name,0,"draw")) ||
+                (eq(prefix,"icons") && eq(name,"draw"))) { draw=true; }
+            check_call(info,s,name,start,end+1);
+        }
+        i=end;
+    }
+    if (color) { finding(info,1,3,"Raw colour. Use a colour role such as Role.accent"); }
+    if (draw) { finding(info,1,4,"Pixel placement. Use a component inside a stack"); }
+}
+
+fn reference_lint() i32 {
+    if (_zag_argc()<3) { usage_error("lint FILE.syl ..."); }
+    let counts: *i32=_zag_malloc(5*@sizeOf[i32]()) as *i32;
+    let i: i32=0; while (i<5) { counts[i]=0; i=i+1; }
+    i=2;
+    while (i<_zag_argc()) {
+        let file: []u8=_zag_arg(i); i=i+1;
+        if (starts(file,0,"--")) { usage_error(cat("Unknown lint option ",file)); }
+        let lines: Strings=split(read(file),"\n"); let j: i32=0;
+        while (j<lines.n) {
+            let info: RuleLine=RuleLine{.file=file,.raw=lines.data[j],.n=j+1,.counts=counts};
+            lint_line(&info); j=j+1;
+        }
+    }
+    let totals: Strings=strings(); let n: i32=0;
+    i=1;
+    while (i<=4) {
+        if (counts[i]>0) { append(&totals,tri(cat("Z00",num(i)),"=",num(counts[i]))); }
+        n=n+counts[i]; i=i+1;
+    }
+    if (n==0) { append(&totals,"clean"); }
+    _zag_println(tri(tri("kintsura_lint: ",num(n)," finding(s) ("),join(totals,", "),")"));
+    if (n>0) { return 1; }
+    return 0;
+}

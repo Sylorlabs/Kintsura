@@ -29,7 +29,7 @@ if (!assets) throw Error('Supply the study directory as argument');
 const root = fileURLToPath(new URL('../',import.meta.url));
 const dir = mkdtempSync(join(tmpdir(),'surface-'));
 try {
-  execFileSync('python3',[join(root,'tools/export_surface.py'),assets,dir]);
+  execFileSync(join(root,'tools/legacy.sh'),['export-surface',assets,dir]);
   const {mountStudy} = await import(pathToFileURL(join(dir,'surface.mjs')));
   const calls = [];
   const gl = new Proxy({

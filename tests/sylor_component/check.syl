@@ -1,0 +1,219 @@
+// Test the public Make targets against an already bootstrapped Archimedes.
+// All compiler output, staged installs and projects stay in a private lab.
+@import("../../tools/sylor/cli_base.syl")
+
+struct Lab { root: []u8, sylor: []u8, work: []u8 }
+fn check(ok: bool,reason: []u8) void { if (!ok) { fail(cat("Installer regression · ",reason)); } }
+fn perform(l: Lab,cmd: []u8,expected: []u8) []u8 {
+    let log: []u8=path(l.work,"last.log");
+    let b: Buf=buf();
+    add(&b,"cd "); add(&b,quote(l.work)); add(&b," && env -u ARCHIMEDES -u KINTSURA_ROOT -u KINTSURA_SOURCE ");
+    add(&b,"-u KINTSURA_ARCHIVE -u KINTSURA_SHA256 -u KINTSURA_COMPILER ");
+    add(&b,"TMPDIR="); add(&b,quote(l.work)); add(&b," "); add(&b,cmd);
+    add(&b," > "); add(&b,quote(log)); add(&b," 2>&1");
+    let status: i32=_zag_exec_cmd(text(b));
+    let output: []u8=trim(read(log));
+    if ((status==0)!=(expected.len==0) || (expected.len>0 && !contains(output,expected))) {
+        _zag_eprintln(output); fail(cat("Unexpected result from ",cmd));
+    }
+    return output;
+}
+fn verify(l: Lab,cmd: []u8,expected: []u8) void {
+    let out: []u8=perform(l,cmd,"");
+    if (expected.len>0 && !contains(out,expected)) {
+        _zag_eprintln(out); fail(cat("Expected ",expected));
+    }
+}
+fn install(l: Lab,stage: []u8,later: bool,options: []u8,error: []u8) void {
+    let cmd: Buf=buf();
+    add(&cmd,"make -s -C "); add(&cmd,quote(l.sylor));
+    add(&cmd," -o bootstrap -o znc -o zagd -o zag-lsp ");
+    if (later) { add(&cmd,"install-kintsura"); } else { add(&cmd,"install"); }
+    add(&cmd," 'PREFIX=/opt/Sylor Tools' DESTDIR="); add(&cmd,quote(stage)); add(&cmd," "); add(&cmd,options);
+    let output: []u8=perform(l,text(cmd),error);
+    if (options.len>0 && error.len==0) { check(contains(output,"Kintsura content pin "),"missing installation pin"); }
+}
+fn archive_args(archive: []u8,digest: []u8) []u8 {
+    return tri("KINTSURA_ARCHIVE=",quote(archive),cat(" KINTSURA_SHA256=",quote(digest)));
+}
+fn ordinary(l: Lab,prefix: []u8) []u8 {
+    let exe: []u8=path(l.work,"plain");
+    let source: []u8=path(l.work,"plain.syl");
+    write(source,"fn main() i32 { _zag_println(\"ordinary Sylor\"); return 0; }\n");
+    let cmd: []u8=cat(quote(path(prefix,"bin/archimedes"))," plain.syl --no-zagd --no-foreground-cache -o plain");
+    verify(l,cmd,""); verify(l,quote(exe),"ordinary Sylor");
+    return pin(exe);
+}
+fn assert_no_optional(prefix: []u8) void {
+    check(!exists(path(prefix,"bin/kintsura")) && !exists(path(prefix,"bin/sylor-kintsura")) &&
+        !exists(path(prefix,"share/zag/kintsura")),"optional files appeared in the plain installation");
+}
+fn archive_checks(l: Lab,base: []u8,archive: []u8) void {
+    let zeros: []u8="0000000000000000000000000000000000000000000000000000000000000000";
+    install(l,base,true,archive_args(archive,zeros),"SHA-256 mismatch");
+    let data: []u8=read(archive);
+    let i: i32=data.len-22+16;
+    let c: i32=(data[i] as i32)+256*(data[i+1] as i32)+65536*(data[i+2] as i32)+16777216*(data[i+3] as i32);
+    check(c>0 && c+46<data.len && starts(data,c,"PK"),"missing ZIP directory");
+    let altered: []u8=path(l.work,"link.zip");
+    let b: Buf=buffer(data.len);
+    add(&b,data[0..c+41]); byte(&b,161); add(&b,data[c+42..data.len]);
+    write(altered,text(b));
+    install(l,base,true,archive_args(altered,pin(altered)),"no symlinks");
+    let changed: []u8=path(l.work,"checksum.zip");
+    let index: i32=30+(data[26] as i32)+256*(data[27] as i32);
+    let modified: Buf=buffer(data.len);
+    add(&modified,data[0..index]); byte(&modified,at(data,index)^1); add(&modified,data[index+1..data.len]);
+    write(changed,text(modified));
+    install(l,base,true,archive_args(changed,pin(changed)),"ZIP checksum mismatch");
+    let invalid: []u8=path(l.work,"broken.zip");
+    write(invalid,data[0..data.len-5]);
+    install(l,base,true,archive_args(invalid,pin(invalid)),"ZIP");
+    assert_no_optional(path(base,"opt/Sylor Tools"));
+    _zag_println("✓ Mismatched digest, symlink entry, bad checksum and truncated archive rejected before installation");
+}
+fn enable_checks(l: Lab,prefix: []u8,content: []u8) void {
+    let project: []u8=path(l.work,"A designer's project");
+    let cli: []u8=quote(path(prefix,"bin/kintsura"));
+    let alias: []u8=quote(path(prefix,"bin/sylor-kintsura"));
+    ensure(project);
+    let manifest: []u8=path(project,"sylor.mod");
+    cp_one(path(l.root,"sylor.mod"),manifest);
+    let saved: []u8=read(manifest);
+    verify(l,tri(cli," enable ",quote(project)),"");
+    verify(l,tri(alias," status ",quote(project)),content);
+    check(eq(read(manifest),saved),"enable changed the project's manifest");
+    let selected: []u8=path(project,"selected.syl");
+    write(selected,"@import(\"vendor/kintsura/zk/site.syl\") as ui\nfn main() i32 { ui.text(\"<UI>\"); return 0; }\n");
+    let compile: []u8=tri(quote(path(prefix,"bin/archimedes"))," ",quote(selected));
+    verify(l,cat(compile," --no-zagd --no-foreground-cache -o selected"),"");
+    verify(l,"./selected","&lt;UI&gt;");
+    let garden: []u8=path(l.work,"Greenhouse");
+    verify(l,tri(cli," new ",cat(quote(garden)," --example greenhouse")),"");
+    verify(l,tri(cli," status ",quote(garden)),content);
+    verify(l,tri(cli," build ",cat(quote(garden)," -o dist")),"Built ");
+    check(contains(read(path(l.work,"dist/index.html")),"data-kid="),"hosted page has no live controls");
+    let wasm: []u8=path(l.work,"dist/app.wasm");
+    check(read(wasm).len>16,"missing website module");
+    verify(l,tri("node ",quote(path(l.root,"tests/living_runtime.mjs")),cat(" ",quote(wasm))),"");
+    verify(l,tri(cli," status ",quote(garden)),content);
+    _zag_println(cat("✓ Relocated compiler, project pin, external UI imports and Greenhouse event boundaries · ",pin(wasm)));
+    release_checks(l,prefix,project,garden,content);
+}
+fn release_checks(l: Lab,prefix: []u8,project: []u8,garden: []u8,first: []u8) void {
+    let cli: []u8=quote(path(prefix,"bin/kintsura"));
+    let store: []u8=path(prefix,"share/zag/kintsura");
+    let old: []u8=path(store,first);
+    let src: []u8=path(l.work,"next release");
+    cp_folder(path(old,"Source"),src);
+    write(path(src,"README.md"),"New release notes\n");
+    let second: []u8=path(l.work,"second release.zip");
+    let cmd: []u8=tri("KINTSURA_ROOT=",quote(src),cat(" ",quote(path(old,"bin/kintsura"))));
+    verify(l,tri(cmd," pack ",quote(second)),"Archive SHA-256");
+    let add: []u8=tri("make -s -C ",quote(l.sylor)," install-kintsura PREFIX=");
+    verify(l,cat(add,tri(quote(prefix)," ",archive_args(second,pin(second)))),"Kintsura content pin ");
+    let location: []u8=read(path(prefix,"bin/.kintsura-location"));
+    let latest: []u8=path(path(prefix,"bin"),location);
+    let id: []u8=pin(path(latest,"Source/component.lock.json"));
+    check(!eq(first,id),"default component version did not change");
+    verify(l,tri(cli," verify ",tri(quote(path(old,"component.zip"))," --pin ",first)),first);
+    verify(l,tri(cli," status ",quote(project)),first);
+    verify(l,tri(cli," status ",quote(garden)),first);
+    let args: []u8=tri(quote(second)," --project ",quote(project));
+    verify(l,tri(cli," diff ",cat(args," --patch")),"New release notes");
+    verify(l,tri(cli," update ",args),id);
+    verify(l,tri(cli," status ",quote(project)),id);
+    verify(l,tri(cli," status ",quote(garden)),first);
+    verify(l,tri(cli," rollback ",quote(project)),first);
+    verify(l,tri(cli," status ",quote(project)),first);
+    let other: []u8=path(l.work,"another project"); ensure(other);
+    verify(l,tri(cli," enable ",quote(other)),id);
+    verify(l,tri(cli," status ",quote(other)),id);
+    _zag_println("✓ Second release, retained archive, project diff, update, isolation and rollback");
+}
+fn main() i32 {
+    if (_zag_argc()<2) { fail("Pass the bootstrapped Sylor/zag-poc directory"); }
+    let base: []u8=full_path(parameter("--out","out/sylor-live"));
+    ensure(base);
+    let l: Lab=Lab{.root=kit_root(),.sylor=full_path(supplied(1)),.work=temp_dir(base)};
+    _zag_println(cat("Testing in ",l.work));
+    if (option("--manifest-only")>0) {
+        manifest_checks(l,l.sylor);
+        if (option("--keep")==0) { dispose_temp(l.work); }
+        return 0;
+    }
+    let plain: []u8=path(l.work,"plain install"); let opt: []u8=path(l.work,"opt in");
+    let before: []u8=path(plain,"opt/Sylor Tools"); let after: []u8=path(opt,"opt/Sylor Tools");
+    install(l,plain,false,"","");
+    assert_no_optional(before);
+    let reference: []u8=ordinary(l,before);
+    manifest_checks(l,path(before,"bin/archimedes"));
+    install(l,opt,false,cat("KINTSURA_SOURCE=",quote(l.root)),"");
+    check(eq(reference,ordinary(l,after)),"opt-in changed ordinary program bytes");
+    check(eq(pin(path(before,"bin/archimedes")),pin(path(after,"bin/archimedes"))),"opt-in changed compiler bytes");
+    let location: []u8=read(path(after,"bin/.kintsura-location"));
+    check(starts(location,0,"../"),"absolute launcher path");
+    let release: []u8=path(path(after,"bin"),location);
+    let content: []u8=pin(path(release,"Source/component.lock.json"));
+    let archive: []u8=path(release,"component.zip");
+    archive_checks(l,plain,archive);
+    install(l,plain,true,archive_args(archive,pin(archive)),"");
+    check(eq(reference,ordinary(l,before)),"standalone install changed ordinary program bytes");
+    check(eq(read(path(before,"bin/.kintsura-location")),location),"source and archive content pins differ");
+    _zag_println(cat("✓ Plain, source and archive installations produced identical ordinary executable · ",reference));
+    let moved: []u8=path(l.work,"moved prefix");
+    run(tri("mv ",quote(after),cat(" ",quote(moved))));
+    check(eq(reference,ordinary(l,moved)),"relocation changed ordinary program bytes");
+    enable_checks(l,moved,content);
+    if (option("--keep")==0) { dispose_temp(l.work); }
+    _zag_println("Sylor component checks passed");
+    return 0;
+}
+
+fn diagnostic(l: Lab,cmd: []u8,expected: []u8) []u8 {
+    let output: []u8=perform(l,cat(cmd," -o rejected"),expected);
+    check(!exists(path(l.work,"rejected")),"compiler left a rejected artifact");
+    return output;
+}
+fn manifest_checks(l: Lab,compiler: []u8) void {
+    let app: []u8=path(l.work,"app/sylor.mod");
+    let ink: []u8=path(l.work,"ink/sylor.mod");
+    let file: []u8=path(l.work,"app/src/main.syl");
+    ensure(path(l.work,"app/src")); ensure(path(l.work,"ink"));
+    write(file,"pub fn main() i32 { return 0; }\n");
+    write(app,"{\"name\":\"signal-ink\"}\n");
+    let native: []u8=tri(quote(compiler)," ",cat(quote(file)," --no-zagd --no-foreground-cache"));
+    let web: []u8=cat(native," --target wasm");
+    let bad: []u8=cat(app,":1: expected a TOML key = value assignment");
+    let first: []u8=diagnostic(l,native,bad);
+    check(contains(first,"dependency manifest closure is invalid"),"missing manifest context");
+    let second: []u8=diagnostic(l,web,bad);
+    let start: i32=seek(second,0,"[package]");
+    check(start>=0 && contains(first,"[package]"),"missing TOML example");
+    write(app,cat(second[start..second.len],"\n"));
+    verify(l,cat(native," -o correct"),""); verify(l,"./correct","");
+    write(app,cat(read(app),"[deps]\nink = { path = \"../ink\" }\n"));
+    write(file,"@import(\"pkg:ink/lib.syl\") as ink\npub fn main() i32 { return ink.answer(); }\n");
+    write(path(l.work,"ink/lib.syl"),"pub fn answer() i32 { return 0; }\n");
+    let missing: []u8=diagnostic(l,native,cat(ink,": missing dependency manifest"));
+    check(contains(missing,"closure is invalid"),"missing dependency context");
+    write(ink,"# dependency\n\n{\"name\":\"ink\"}\n");
+    let why: []u8=cat(ink,":3: expected a TOML key = value assignment");
+    let dep: []u8=diagnostic(l,native,why);
+    let dep_wasm: []u8=diagnostic(l,web,why);
+    check(!contains(dep,"[package]") && !contains(dep_wasm,"[package]"),"incorrect root repair in dependency error");
+    write(ink,"name = \"ink\"\n[deps]\napp = { path = \"../app\" }\n");
+    let cycle: []u8=diagnostic(l,native,"dependency cycle returns to this manifest");
+    check(contains(cycle,app),"cycle path");
+    write(ink,"name = \"ink\"\n[toolchain]\ncompiler = \"bad-pin\"\n");
+    let invalid: []u8=diagnostic(l,native,"expected one compiler pin");
+    check(contains(invalid,cat(ink,":3:")),"compiler pin line");
+    write(ink,"name = \"ink\"\n[toolchain]\ncompiler = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n");
+    let mismatch: []u8=diagnostic(l,native,"toolchain identity mismatch");
+    check(contains(mismatch,ink),"valid pin mismatch path");
+    write(ink,"name = \"ink\"\n");
+    verify(l,cat(native," -o correct"),""); verify(l,"./correct","");
+    verify(l,cat(web," -o correct.wasm"),"");
+    check(read(path(l.work,"correct.wasm")).len>8,"missing recovered Wasm output");
+    _zag_println("✓ Native and Wasm manifest diagnostics, repair example, missing dependency, cycle and compiler identity");
+}

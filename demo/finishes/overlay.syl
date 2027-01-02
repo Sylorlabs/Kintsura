@@ -1,0 +1,13 @@
+// In site.syl return ui.tagged(f, 1) from a finish with memory.
+// Keep lit to preserve the material, including its texture and paint.
+// A physical rule in rule.syl can decide where and when memory changes.
+pub fn shade_1(lit: f64, memory: f64, ink: f64, x: f64, y: f64,
+    red: f64, green: f64, blue: f64) f64 {
+    let spacing: f64 = 14.0; // @tune 6 40 0.5 "px" "Distance between rows"
+    let strength: f64 = 0.86; // @tune 0 1 0.01 "ratio" "Brightness on a fresh mark"
+    let line: f64 = fx_abs(fx_frac((x - 0.54 * y) / spacing) - 0.5) * spacing;
+    let pattern: f64 = 1.0 - fx_smooth(0.6, 1.6, line);
+    let pearl: f64 = 0.82 * red + 0.91 * green + blue;
+    let mark: f64 = fx_smooth(0.02, 0.48, memory) * (1.0 - ink);
+    return fx_mix(lit, pearl, mark * pattern * strength);
+}

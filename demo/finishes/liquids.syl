@@ -1,0 +1,54 @@
+// Build each recipe directly from its optical and mechanical properties.
+@import("../../core/math.syl") as m
+@import("../../zk/flow.syl") as flow
+@import("../../zk/medium.syl") as optics
+@import("../../zk/material.syl") as mat
+@import("../../zk/matter.syl") as matter
+
+fn liquid(color: m.V3, roughness: f64, ior: f64, transmission: f64,
+          absorb: m.V3, scatter: m.V3, viscosity: f64, tension: f64, yield_stress: f64) matter.Recipe {
+    let coat: mat.Surface = mat.surface(color, m.v3(0.0, 0.0, 1.0), roughness, 0.0, m.v3(0.0, 0.0, 0.0));
+    let medium: optics.Medium = optics.Medium{ .ior = ior, .transmission = transmission,
+        .absorption = absorb, .scatter = scatter };
+    let motion: flow.Dynamics = flow.Dynamics{ .viscosity = viscosity,
+        .tension = tension, .yield_stress = yield_stress };
+    return matter.custom(coat, medium, motion);
+}
+
+pub fn clear() matter.Recipe {
+    return liquid(m.v3(1.0, 1.0, 1.0), 0.07, 1.333, 1.0,
+        m.v3(0.0, 0.0, 0.0), m.v3(0.0, 0.0, 0.0), 0.12, 0.04, 0.0);
+}
+
+pub fn molasses() matter.Recipe {
+    return liquid(m.v3(1.0, 1.0, 1.0), 0.088, 1.49, 1.0,
+        m.v3(0.43, 1.17, 2.55), m.v3(0.048, 0.006, 0.0009), 2.4, 0.26, 0.006);
+}
+
+pub fn gel() matter.Recipe {
+    return liquid(m.v3(1.0, 1.0, 1.0), 0.14, 1.405, 1.0,
+        m.v3(1.04, 0.225, 0.148), m.v3(0.014, 0.20, 0.31), 0.58, 0.19, 0.016);
+}
+
+pub fn enamel() matter.Recipe {
+    return liquid(m.v3(0.90, 0.075, 0.12), 0.25, 1.55, 0.0,
+        m.v3(0.0, 0.0, 0.0), m.v3(0.0, 0.0, 0.0), 3.5, 0.10, 0.22);
+}
+
+// These three finishes and molasses, gel and enamel are the six .kint tables.
+pub fn emerald_gel() matter.Recipe {
+    return liquid(m.v3(0.035, 0.72, 0.27), 0.085, 1.405, 1.0,
+        m.v3(0.42, 0.075, 0.58), m.v3(0.025, 0.22, 0.12), 0.34, 0.24, 0.008);
+}
+
+pub fn coral_enamel() matter.Recipe {
+    return liquid(m.v3(0.96, 0.13, 0.085), 0.075, 1.55, 0.0,
+        m.v3(0.0, 0.0, 0.0), m.v3(0.0, 0.0, 0.0), 3.8, 0.11, 0.20);
+}
+
+pub fn graphite_metal() matter.Recipe {
+    let graphite: matter.Recipe = liquid(m.v3(0.105, 0.125, 0.15), 0.18, 1.55, 0.0,
+        m.v3(0.0, 0.0, 0.0), m.v3(0.0, 0.0, 0.0), 0.88, 0.34, 0.035);
+    graphite.surface.metal = 0.94;
+    return graphite;
+}

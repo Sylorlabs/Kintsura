@@ -1,0 +1,147 @@
+// A website built with the public package. Every tile is a real button.
+@import("../../zk/site.syl") as ui
+@import("../../zk/finishes.syl") as studio
+
+fn lawn(id: @borrows []u8, label: @borrows []u8, recipe: @borrows []u8, f: ui.Finish) void {
+    ui.button(id, label, recipe, ui.turf(f));
+}
+
+fn detail(hint: @borrows []u8, recipe: @borrows []u8, alias: @borrows []u8) void {
+    show_recipe(hint, recipe, alias, false);
+}
+
+fn show_recipe(hint: @borrows []u8, recipe: @borrows []u8, alias: @borrows []u8, turf: bool) void {
+    ui.closeup(recipe);
+    ui.paragraph(hint);
+    ui.html("<details><summary><code>");
+    if (turf) { ui.html("ui.turf("); }
+    ui.text(alias); ui.html("."); ui.text(recipe); ui.html("()");
+    if (turf) { ui.html(")"); }
+    ui.html("</code><span>View recipe</span></summary><pre><code data-recipe-source=\"");
+    ui.text(recipe);
+    ui.html("\"></code></pre></details></article>\n");
+}
+
+pub fn main() i32 {
+    ui.page("Kintsura · Material library", "Try 25 interactive materials and open their Sylor source.", "en");
+    ui.html("<main id=\"top\"><header><a class=\"logo\" href=\"#top\"><svg width=\"34\" height=\"34\" viewBox=\"0 0 36 36\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" aria-hidden=\"true\"><path d=\"M2 18C10 16 16 10 18 2C20 10 26 16 34 18C26 20 20 26 18 34C16 26 10 20 2 18Z\"/><path d=\"M6 6Q18 14 30 6Q22 18 30 30Q18 22 6 30Q14 18 6 6Z\"/><circle cx=\"18\" cy=\"18\" r=\"4\"/></svg>Kintsura</a><nav aria-label=\"Collections\">");
+    ui.link("#light","Light"); ui.link("#earth","Earth"); ui.link("#fibre","Fibre"); ui.link("#flow","Flow");
+    ui.html("</nav>");
+    ui.settings();
+    ui.html("</header><div class=\"intro\"><div><small>Field notes &nbsp; / &nbsp; 25 finishes</small><h1>Material <i>library</i></h1></div>");
+    ui.paragraph("Brush a surface, paint a mark or use the magnifier to see individual strands and drops. Each recipe opens in Sylor.");
+    ui.html("</div>");
+    ui.model("library","choose",0);
+    ui.html("<div class=\"bar\"><div>");
+    ui.tools();
+    ui.action("reset","Reset marks");
+    ui.action("pause","Pause motion");
+    ui.html("</div><output data-selection>Choose a surface</output></div>");
+
+    ui.region("light", "Light and depth");
+    ui.html("<h2><span>01</span>Light and depth</h2>");
+    ui.layer("light");
+    ui.html("<article>");
+    lawn("grass", "Meadow grass", "grass", ui.grass());
+    show_recipe("Comb the blades against the breeze. Paint the tips and watch them bend.", "grass", "ui", true);
+    ui.html("<article>");
+    ui.button("rain_glass", "Rain glass", "rain_glass", studio.rain_glass());
+    detail("Watch beads join and slide. Drag to wipe a clear path.", "rain_glass", "studio");
+    ui.html("<article>");
+    ui.button("honey", "Wild honey", "honey", studio.honey());
+    detail("Pull a glossy thread. The wet edge flows downward.", "honey", "studio");
+    ui.html("<article>");
+    ui.button("magma", "Magma", "magma", studio.magma());
+    detail("Break the cooling crust to expose heat. Watch it fade.", "magma", "studio");
+    ui.html("<article>");
+    ui.button("nacre", "Mother of pearl", "nacre", studio.nacre());
+    detail("Tilt the fine layers with a stroke to shift their iridescence.", "nacre", "studio");
+    ui.html("<article>");
+    ui.button("copper", "Hammered copper", "copper", studio.copper());
+    detail("Rub across the indentations to burnish a bright track.", "copper", "studio");
+    ui.end_layer();
+    ui.end_region();
+
+    ui.region("earth", "Earth and ice");
+    ui.html("<h2><span>02</span>Earth and ice</h2>");
+    ui.layer("earth");
+    ui.html("<article>");
+    ui.button("stoneware", "Stoneware", "stoneware", studio.stoneware());
+    detail("Press a hollow into soft clay. Watch its edge soften.", "stoneware", "studio");
+    ui.html("<article>");
+    ui.button("powder_snow", "Powder snow", "powder_snow", studio.powder_snow());
+    detail("Compress the snow to show the ground. Let it fill in.", "powder_snow", "studio");
+    ui.html("<article>");
+    ui.button("sand", "Fine sand", "sand", ui.sand());
+    detail("Leave narrow grooves in the warm sand and smooth them back out.", "sand", "ui");
+    ui.html("<article>");
+    ui.button("frost", "Frost", "frost", ui.frost());
+    detail("Clear a path through the branching crystals and let them return.", "frost", "ui");
+    ui.html("<article>");
+    ui.button("black_sand", "Volcanic sand", "black_sand", studio.black_sand());
+    detail("Part fine black grains. A deep groove fills back in slowly.", "black_sand", "studio");
+    ui.html("<article>");
+    ui.button("agate", "Moss agate", "agate", studio.agate());
+    detail("Follow the mineral bands as a bright reflection moves across them.", "agate", "studio");
+    ui.end_layer();
+    ui.end_region();
+
+    ui.region("fibre", "Fibre and fur");
+    ui.html("<h2><span>03</span>Fibre and fur</h2>");
+    ui.layer("fibre");
+    ui.html("<article>");
+    ui.button("fur", "Fox fur", "fur", studio.fur());
+    detail("Comb the long guard hairs against the grain. Follow their sheen.", "fur", "studio");
+    ui.html("<article>");
+    ui.button("bristles", "Wet bristles", "bristles", studio.bristles());
+    detail("Paint the ends. Coated fibres weigh down, gather and transfer color.", "bristles", "studio");
+    ui.html("<article>");
+    ui.button("moss", "Woodland moss", "moss", studio.moss());
+    detail("Press into short dense growth. The clumps spring back quickly.", "moss", "studio");
+    ui.html("<article>");
+    ui.button("velvet", "Velvet", "velvet", ui.velvet());
+    detail("Brush across the nap to shift its sheen.", "velvet", "ui");
+    ui.html("<article>");
+    lawn("dune_grass", "Dune grass", "dune_grass", studio.dune_grass());
+    show_recipe("Reverse the breeze through long seed heads with a broad stroke.", "dune_grass", "studio", true);
+    ui.html("<article>");
+    ui.button("chenille", "Chenille", "chenille", studio.chenille());
+    detail("Comb a short soft pile against the nap. Draw a narrow mark.", "chenille", "studio");
+    ui.html("<article>");
+    ui.button("sea_ice", "Sea ice", "sea_ice", studio.sea_ice());
+    detail("Thaw a fine line over cold blue water with a narrow brush.", "sea_ice", "studio");
+    ui.end_layer();
+    ui.end_region();
+
+    ui.region("flow", "Pigment and flow");
+    ui.html("<h2><span>04</span>Pigment and flow</h2>");
+    ui.layer("flow");
+    ui.html("<article>");
+    ui.button("oil_paint", "Oil paint", "oil_paint", ui.oil_paint());
+    detail("Raise wet ridges and follow the reflected light as they settle.", "oil_paint", "ui");
+    ui.html("<article>");
+    ui.button("water", "Spring water", "water", ui.water());
+    detail("Break a reflection and follow the ripples as they cross.", "water", "ui");
+    ui.html("<article>");
+    ui.button("impasto", "Cobalt impasto", "impasto", studio.impasto());
+    detail("Sweep stiff paint across the ridges. The peaks retain deep tracks.", "impasto", "studio");
+    ui.html("<article>");
+    ui.button("wash", "Vermilion wash", "wash", studio.wash());
+    detail("Carry loose pigment down through the ridges as it settles.", "wash", "studio");
+    ui.html("<article>");
+    ui.button("resin", "Pine resin", "resin", studio.resin());
+    detail("Stretch heavy resin and watch the bubbles drift back into place.", "resin", "studio");
+    ui.html("<article>");
+    ui.button("tide_pool", "Tide pool", "tide_pool", studio.tide_pool());
+    detail("Stir a clear shallow pool. Cross the ripples moving the other way.", "tide_pool", "studio");
+    ui.end_layer();
+    ui.end_region();
+
+    ui.end_model();
+    ui.html("<footer><span>Kintsura for Sylor</span>");
+    ui.html("<label>Detail <select data-quality-choice><option value=\"\">Developer default</option><option value=\"faithful\">Full detail</option><option value=\"reference\">Lock reference</option><option value=\"economy\">Fewer strands</option></select></label>");
+    ui.link("#top","Back to top");
+    ui.html("</footer></main>");
+    ui.end_page();
+    return 0;
+}

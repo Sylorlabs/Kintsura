@@ -1,0 +1,59 @@
+// Bitwise comparison on both sides of a half-turn, at subnormal values
+// and throughout the valid signed 32-bit range of the scalar phase fold.
+fn wind_checks(count:i32) void {
+    let phases:*f64=_zag_malloc((count+8000)*8) as *f64;
+    let ref:*f64=_zag_malloc((count+8000)*8) as *f64;
+    let opt:*f64=_zag_malloc((count+8000)*8) as *f64;
+    wind_corpus(count,phases,ref,opt);
+    _zag_free(phases as *i8); _zag_free(ref as *i8); _zag_free(opt as *i8);
+}
+fn wind_corpus(count:i32,phases:@borrows_mut *f64,ref:@borrows_mut *f64,opt:@borrows_mut *f64) void {
+    let bits:*i64=phases as *i64;
+    phases[0]=0.0; bits[1]=(1 as i64) << 63;
+    bits[2]=1; bits[3]=bits[1]+1;
+    phases[4]=2147483647.5; phases[5]=-2147483648.0;
+    let used:i32=6;
+    let i:i32=0;
+    while (i<252) {
+        let base:i64=i as i64;
+        if (i>=128) { base=65000+i-128; }
+        if (i>=228) { base=((1 as i64) << (i-220))-1; }
+        let sign:i32=-1;
+        while (sign<=1) {
+            let j:i32=0;
+            while (j<=6) {
+                if (j!=3 && j!=5) {
+                    let value:f64=(sign as f64)*((base as f64)+(j as f64)*0.125);
+                    phases[used]=value;
+                    let raw:i64=bits[used];
+                    if (value==0.0) {
+                        bits[used+1]=bits[2]; bits[used+2]=bits[3];
+                    } else {
+                        bits[used+1]=raw-1; bits[used+2]=raw+1;
+                    }
+                    used=used+3;
+                }
+                j=j+1;
+            }
+            sign=sign+2;
+        }
+        i=i+1;
+    }
+    let seed:i64=177;
+    i=0;
+    while (i<count) {
+        let exponent:i64=978+((sample_random(&seed)*77.0) as i64);
+        bits[used]=exponent << 52;
+        phases[used]=phases[used]*(2.0*sample_random(&seed)-1.0);
+        used=used+1; i=i+1;
+    }
+    let refbits:*i64=ref as *i64; let optbits:*i64=opt as *i64;
+    expect(check_wind(used,phases,ref,opt)==used,"Native phase count");
+    i=0;
+    while (i<used) {
+        expect(refbits[i]==optbits[i],"Native wind fold changed a bit");
+        i=i+1;
+    }
+    save_trace("phases.bin",phases,used);
+    save_trace("wind.bin",ref,used);
+}

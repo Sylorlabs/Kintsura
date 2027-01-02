@@ -1,0 +1,13 @@
+@import("ui.syl") as ui
+pub fn main() i32 {
+    ui.page("Ponds", "Study", "en");
+    ui.model("ponds", "count", 0);
+    ui.readout("Touches");
+    ui.layer("pools");
+    ui.button("b", "B", "Lime", ui.lens(ui.water(), "assets/lime.png", 96.0));
+    ui.button("a", "A", "Bands", ui.lens(ui.water(), "assets/stripes.png", 0.0));
+    ui.end_layer();
+    ui.end_model();
+    ui.end_page();
+    return 0;
+}

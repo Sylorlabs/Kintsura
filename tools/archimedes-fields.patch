@@ -1,0 +1,318 @@
+diff --git a/zag-poc/selfhost/native/acodegen.syl b/zag-poc/selfhost/native/acodegen.syl
+--- a/zag-poc/selfhost/native/acodegen.syl
++++ b/zag-poc/selfhost/native/acodegen.syl
+@@ -2685,6 +2685,20 @@
+             // struct literal → fill a scratch block, push its address
+             let w: i32 = ac_type_words(cg, lit_sname);
+             let base: i32 = ac_slot_scratch(cg, w);
++            // Dotted literals can omit fields. The parser rejects duplicate
++            // names and the field loop rejects unknown names, so a shorter
++            // initializer list identifies partial literals. Clear the fresh
++            // scratch block before applying stores, including narrow layouts.
++            let record: StructDecl = StructDecl{ .name = "" };
++            if (ac_find_struct(cg, cg_norm_type(lit_sname), &record) == 1 &&
++                sl.fields.len < record.fields.len) {
++                push[AInstr](out, ai_mov_imm(A_X0(), 0));
++                let word: i32 = 0;
++                while (word < w) {
++                    push[AInstr](out, ai_store(A_X29(), base + word * 8, A_X0()));
++                    word = word + 1;
++                }
++            }
+             let i: i32 = 0;
+             while (i < len[FieldInit](sl.fields)) {
+                 let fi: FieldInit = get[FieldInit](sl.fields, i);
+diff --git a/zag-poc/selfhost/native/ncodegen.syl b/zag-poc/selfhost/native/ncodegen.syl
+--- a/zag-poc/selfhost/native/ncodegen.syl
++++ b/zag-poc/selfhost/native/ncodegen.syl
+@@ -2356,6 +2356,35 @@
+         }
+         i = i + 1;
+     }
++    // Partial dotted literals can target existing storage. Preserve inputs
++    // such as x = Pair{ .left = x.right } until explicit stores have run.
++    // Duplicate initializers are rejected, so complete literals are free.
++    let rec: StructDecl = StructDecl{ .name = "" };
++    if (cg_find_struct(cg, sn, &rec) == 0 || s.fields.len >= rec.fields.len) { return; }
++    let narrow: i32 = (rec.repr_c == 1 || cg_struct_layout_annot(rec, "@repr(packed)") == 1) as i32;
++    push[Instr](out, i_mov_imm(R_RAX(), 0));
++    let j: i32 = 0;
++    while (j < rec.fields.len) {
++        let p: Param = get[Param](rec.fields, j);
++        let k: i32 = 0;
++        while (k < s.fields.len && @strEq(get[FieldInit](s.fields, k).name, p.name) == 0) { k = k + 1; }
++        if (k == s.fields.len) {
++            let pos: i32 = off + cg_field_offset(cg, sn, p.name);
++            if (narrow == 1) {
++                cg_emit_store_scalar_width_at(out, pslot, pos, cg_c_leaf_size(p.pty), R_RAX());
++            } else {
++                // Ordinary fields own an integral count of 8-byte words,
++                // including slices and inline aggregates.
++                let bytes: i32 = cg_round8(cg_type_size(cg, p.pty));
++                let b: i32 = 0;
++                while (b < bytes) {
++                    cg_emit_store_at(out, pslot, pos + b);
++                    b = b + 8;
++                }
++            }
++        }
++        j = j + 1;
++    }
+ }
+ 
+ // Materialize a UNION literal `s` (type `uname`) at [*(rbp+pslot) + off]: write
+diff --git a/zag-poc/selfhost/native/wasm.syl b/zag-poc/selfhost/native/wasm.syl
+--- a/zag-poc/selfhost/native/wasm.syl
++++ b/zag-poc/selfhost/native/wasm.syl
+@@ -943,6 +943,36 @@
+         let idx: i32 = wl_add(loc, slot, fty);
+         wo_local_set(buf, idx);
+         fi = fi + 1;
++    }
++    // A local read and a flattened argument must see the same typed zero.
++    // Bind fresh slots even under shadowing. Do not synthesize unsupported
++    // aggregate, resource, pointer or slice values.
++    let di: i32 = 0;
++    while (di < dl.len) {
++        switch (get[*Node](dl, di).*) {
++            .struct_ => |decl| {
++                if (@strEq(decl.name, s.sname)) {
++                    if (s.fields.len >= decl.fields.len) { return; }
++                    let j: i32 = 0;
++                    while (j < decl.fields.len) {
++                        let p: Param = get[Param](decl.fields, j);
++                        let k: i32 = 0;
++                        while (k < s.fields.len && @strEq(get[FieldInit](s.fields, k).name, p.name) == 0) { k = k + 1; }
++                        if (k == s.fields.len && (wm_scalar_type(p.pty) == 1 || is_i64_ty(p.pty) == 1 ||
++                            is_f32_ty(p.pty) == 1 || @strEq(p.pty, "u32"))) {
++                            let path: []u8 = _zag_str_concat(_zag_str_concat(lname, "."), p.name);
++                            let slot_id: i32 = wl_add(loc, path, p.pty);
++                            w_zero_const(buf, p.pty);
++                            wo_local_set(buf, slot_id);
++                        }
++                        j = j + 1;
++                    }
++                    return;
++                }
++            }
++            else => { }
++        }
++        di = di + 1;
+     }
+ }
+ 
+diff --git a/zag-poc/tests/run_partial_struct.sh b/zag-poc/tests/run_partial_struct.sh
+new file mode 100755
+index 0000000..42ad225
+--- /dev/null
++++ b/zag-poc/tests/run_partial_struct.sh
+@@ -0,0 +1,209 @@
++#!/usr/bin/env bash
++set -eu
++cd "$(dirname "$0")/.."
++compiler=${ZNC:-"$PWD/znc"}
++case "$compiler" in /*) ;; *) compiler="$PWD/${compiler#./}" ;; esac
++case "$(uname -s)-$(uname -m)" in
++    Darwin-arm64) target=macos-arm64 ;;
++    Linux-aarch64|Linux-arm64) target=arm64 ;;
++    Linux-x86_64) target=x86_64 ;;
++    *) echo 'requires macOS ARM64 or Linux ARM64/x86-64' >&2; exit 77 ;;
++esac
++work=$(mktemp -d "${TMPDIR:-/tmp}/sylor-fields.XXXXXX")
++trap 'rm -rf "$work"' EXIT
++cd "$work"
++printf 'name = "fields"\nversion = "0"\nedition = "2027"\n' > sylor.mod
++compile() {
++    "$compiler" "$1.syl" --target "$target" --no-zagd --no-foreground-cache -o "$1"
++}
++cat > pair.syl <<'SYL'
++struct Pair { x: i32, y: i32, }
++fn first() Pair { return Pair{ .x = 1, .y = 73 }; }
++fn second() Pair { return Pair{ .x = 2 }; }
++fn main() i32 {
++    let a: Pair = first();
++    let b: Pair = second();
++    if (a.y != 73 || b.x != 2) { return 1; }
++    if (b.y != 0) { return 2; }
++    return 0;
++}
++SYL
++compile pair
++./pair
++
++cat > finish.syl <<'SYL'
++struct Finish { photo: []u8, kind: i32, depth: f64, }
++fn seed() Finish { return Finish{ .kind = 3, .photo = "ice", .depth = 0.5 }; }
++fn fresh() Finish { return Finish{ .kind = 4 }; }
++fn main() i32 {
++    let a: Finish = seed();
++    let b: Finish = fresh();
++    if (a.photo.len != 3 || a.depth != 0.5 || b.kind != 4) { return 1; }
++    if (b.photo.len != 0) { return 2; }
++    if (b.depth != 0.0) { return 3; }
++    return 0;
++}
++SYL
++compile finish
++./finish
++
++# Colon shorthand still requires every field.
++sed 's/\.x = 2/x: 2/' pair.syl > bad.syl
++if compile bad > log 2>&1 || [ -e bad ] || ! grep -Fq 'record shorthand requires field y' log; then
++    cat log >&2
++    exit 1
++fi
++
++cat > reuse.syl <<'SYL'
++struct Pair { x: i32, y: i32, }
++fn next(k: i32) Pair {
++    if (k == 0) { return Pair{ .y = 73, .x = 6 }; }
++    return Pair{ .x = k };
++}
++fn main() i32 {
++    let k: i32 = 0;
++    while (k < 3) {
++        let p: Pair = next(k);
++        if (k == 0 && (p.y != 73 || p.x != 6)) { return 1; }
++        if (k > 0 && p.x != k) { return 2; }
++        if (k > 0 && p.y != 0) { return p.y; }
++        k = k + 1;
++    }
++    return 0;
++}
++SYL
++compile reuse
++./reuse
++
++cat > overwrite.syl <<'SYL'
++struct Pair { x: i32, y: i32, }
++fn main() i32 {
++    let result: Pair = Pair{ .x = 3, .y = 73 };
++    result = Pair{ .x = result.y + 1 };
++    if (result.x != 74) { return 1; }
++    return result.y;
++}
++SYL
++compile overwrite
++./overwrite
++
++cat > nested.syl <<'SYL'
++struct Pair { x: i32, y: i32, }
++struct Finish { inner: Pair, photo: []u8, depth: f64, kind: i32, }
++fn next(k: i32) Finish {
++    if (k == 0) { return Finish{ .inner = Pair{ .x = 15, .y = 73 }, .photo = "ice", .kind = 5, .depth = 1.25 }; }
++    if (k == 1) { return Finish{ .inner = Pair{ .y = 1 }, .kind = 2 }; }
++    return Finish{ .kind = 3 };
++}
++fn main() i32 {
++    let k: i32 = 0;
++    while (k < 3) {
++        let p: Finish = next(k);
++        if (k == 0 && (p.inner.y != 73 || p.photo.len != 3 || p.depth != 1.25)) { return 1; }
++        if (k > 0 && (p.photo.len != 0 || p.depth != 0.0 || p.inner.x != 0)) { return 2; }
++        if (k > 0 && (p.inner.y != 2 - k || p.kind != k + 1)) { return 3; }
++        k = k + 1;
++    }
++    return 0;
++}
++SYL
++compile nested
++./nested
++
++cat > narrow_packed.syl <<'SYL'
++@repr(packed) struct Sample { c: u8, d: u8, a: u16, b: u32, e: u64, }
++fn next(k: i32) Sample {
++    if (k == 0) { return Sample{ .e = 150, .c = 7, .d = 26, .b = 728, .a = 9 }; }
++    if (k == 1) { return Sample{ .d = 26, .b = 4097, .e = 150 }; }
++    return Sample{ .c = 7, .a = 95 };
++}
++fn main() i32 {
++    let k: i32 = 0;
++    while (k < 3) {
++        let p: Sample = next(k);
++        if (k == 0 && (p.c != 7 || p.d != 26 || p.a != 9 || p.b != 728 || p.e != 150)) { return 1; }
++        if (k == 1 && (p.c != 0 || p.d != 26 || p.a != 0 || p.b != 4097 || p.e != 150)) { return 2; }
++        if (k == 2 && (p.c != 7 || p.d != 0 || p.a != 95 || p.b != 0 || p.e != 0)) { return 3; }
++        k = k + 1;
++    }
++    return 0;
++}
++SYL
++compile narrow_packed
++./narrow_packed
++
++cat > shadow.syl <<'SYL'
++struct Pair { x: i32, y: i32, }
++fn main() i32 {
++    let p: Pair = Pair{ .x = 8, .y = 73 };
++    let i: i32 = 0;
++    while (i < 7) {
++        let p: Pair = Pair{ .x = i };
++        if (p.x != i || p.y != 0) { return 1; }
++        i = i + 1;
++    }
++    if (p.y != 73 || p.x != 8) { return 2; }
++    return 0;
++}
++SYL
++compile shadow
++./shadow
++
++cat > wide.syl <<'SYL'
++struct Pair { left: f32, right: i64, flag: bool, v: i32, }
++fn main() i32 {
++    let r: Pair = Pair{ .v = 5 };
++    if (r.right != 0 || r.flag || r.v != 5) { return 1; }
++    if (r.left != 0.0) { return 2; }
++    return 0;
++}
++SYL
++compile wide
++./wide
++
++cat > flat.syl <<'SYL'
++struct Paint { base: i32, loaded: bool, depth: f64, len: i32, }
++fn score(p: Paint) i32 {
++    if (p.loaded || p.depth != 0.0 || p.len != 0) { return 2; }
++    return p.base;
++}
++fn main() i32 {
++    let item: Paint = Paint{ .base = 11 };
++    if (item.loaded || item.len != 0 || item.depth != 0.0) { return 1; }
++    if (score(item) != 11) { return 3; }
++    if (score(Paint{ .base = 4 }) != 4) { return 4; }
++    return 0;
++}
++SYL
++compile flat
++./flat
++
++cat > fields.syl <<'SYL'
++struct Paint { base: i32, loaded: bool, depth: f64, len: i32, }
++pub fn reading(n: i32) i32 {
++    let count: i32 = 0;
++    let i: i32 = 0;
++    while (i < n) {
++        let paint: Paint = Paint{ .base = 2 };
++        if (paint.loaded || paint.depth != 0.0 || paint.len != 0) { return -1; }
++        count = count + paint.base;
++        i = i + 1;
++    }
++    return count;
++}
++fn main() i32 {
++    if (reading(50) != 100) { return 1; }
++    return 0;
++}
++SYL
++compile fields
++./fields
++
++# Exercise both Wasm APIs. Runtime comparisons are a separate host-side check.
++for name in wide flat shadow fields; do
++    "$compiler" "$name.syl" --target wasm --no-zagd --no-foreground-cache -o "$name.wasm"
++    test -s "$name.wasm"
++done
++"$compiler" fields.syl --target wasm --wasm-exports reading --no-zagd --no-foreground-cache -o library.wasm
++test -s library.wasm
++echo 'Partial struct literals: native execution and Wasm emission passed'

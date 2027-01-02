@@ -1,0 +1,14 @@
+[
+  {"rest":8},
+  {"id":"pile","at":[0.5,0.5],"ticks":1,"pressure":0.5,"tool":"brush"},
+  {"id":"pile","start":[0.15,0.37],"end":[0.85,0.62],"ticks":30,"pressure":0.9,"tool":"paint"},
+  {"rest":32},
+  {"id":"pour","start":[0.15,0.64],"end":[0.85,0.42],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"pour","at":[0.5,0.5],"ticks":6,"pressure":0.53,"tool":"brush"},
+  {"rest":50},
+  {"id":"pile","start":[0.15,0.66],"end":[0.85,0.31],"ticks":30,"pressure":0.8,"tool":"brush"},
+  {"id":"pile","start":[0.15,0.37],"end":[0.85,0.62],"ticks":30,"pressure":1,"tool":"erase"},
+  {"id":"pour","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"paint"},
+  {"id":"pour","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"erase"},
+  {"rest":120}
+]

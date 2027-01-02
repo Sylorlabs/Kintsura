@@ -1,0 +1,8 @@
+[
+  {"rest": 8},
+  {"id": "run", "ticks": 12, "at": [0.52,0.5], "pressure": 0.68},
+  {"id": "run", "ticks": 25, "start": [0.24,0.54], "end": [0.78,0.32], "pressure": 0.92},
+  {"id": "pane", "ticks": 28, "start": [0.24,0.67], "end": [0.73,0.24], "pressure": 0.77},
+  {"id": "pane", "ticks": 1, "at": [0.69,0.58]},
+  {"rest": 42}
+]

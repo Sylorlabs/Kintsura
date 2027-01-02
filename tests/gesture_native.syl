@@ -1,0 +1,29 @@
+// The quick path covers all materials at 60 Hz. Full replay also checks
+// the low and high frame rates with identical input trajectories.
+fn gesture_checks(quick:bool,p:@borrows_mut *f64,a:@borrows_mut *f64,
+    b:@borrows_mut *f64,c:@borrows_mut *f64) void {
+    let hz:i32=30;
+    let limit:i32=120;
+    let rates:i32=30+60+120;
+    if (quick) { hz=60; limit=60; rates=60; }
+    let size:i32=937 * 2 * rates * 18;
+    let log:*f64=_zag_malloc(size*8) as *f64;
+    let offset:i32=0;
+    while (hz<=limit) {
+        let mode:i32=0;
+        while (mode<18) {
+            let code:i32=mode;
+            if (mode==14) { code=65536+5; }
+            if (mode==15) { code=131072+3; }
+            if (mode==16) { code=256+3; }
+            if (mode==17) { code=512+5; }
+            let result:i32=gesture_replay(hz,code,p,a,b,c,&log[offset]);
+            expect(result==0,"Gesture profile or replay drift");
+            offset=offset + 937 * 2 * hz;
+            mode=mode+1;
+        }
+        hz=hz*2;
+    }
+    save_trace("gestures.bin",log,size);
+    _zag_free(log as *i8);
+}

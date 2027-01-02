@@ -1,0 +1,15 @@
+[
+  {"rest":8},
+  {"id":"nap","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"id":"nap","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"tile","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"rest":120},
+  {"id":"nap","start":[0.15,0.35],"end":[0.85,0.62],"ticks":30,"pressure":1,"tool":"paint"},
+  {"rest":50},
+  {"id":"tile","start":[0.85,0.5],"end":[0.15,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"tile","at":[0.5,0.5],"ticks":45,"pressure":1,"tool":"brush"},
+  {"rest":240},
+  {"id":"nap","start":[0.15,0.35],"end":[0.85,0.62],"ticks":30,"pressure":1,"tool":"erase"},
+  {"id":"tile","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"rest":120}
+]

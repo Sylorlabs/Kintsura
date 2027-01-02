@@ -1,0 +1,16 @@
+@import("../../../zk/site.syl") as ui
+
+pub fn main() i32 {
+    ui.page("Twin tracks", "Compare a two-tined rake with a plain brush in the sand.", "en");
+    ui.model("strokes", "count", 0);
+    ui.layer("tracks");
+    let sand: ui.Finish = ui.sand();
+    sand.radius = 0.33;
+    ui.button("rake", "Two tines", "rake", ui.tagged(sand, 1));
+    ui.button("plain", "Round brush", "plain", ui.tagged(sand, 2));
+    ui.end_layer();
+    ui.readout("Strokes");
+    ui.end_model();
+    ui.end_page();
+    return 0;
+}

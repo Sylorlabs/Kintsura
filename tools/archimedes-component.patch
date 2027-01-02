@@ -1,0 +1,384 @@
+diff --git a/README.md b/README.md
+index 20a9b58..8cdb22c 100644
+--- a/README.md
++++ b/README.md
+@@ -105,6 +105,13 @@ history. GPU MLIR targets are development/differential frontends; they are not
+ physical GPU execution and do not require an MLIR installation for ordinary
+ native builds.
+ 
++### Optional UI toolkit
++
++Select [Kintsura during installation](zag-poc/INSTALL.md#optional-kintsura-toolkit)
++or add it later with `make install-kintsura`. Archimedes builds the optional
++tools from trusted local Sylor source. Each project chooses a pinned copy.
++The default Sylor installation and generated programs remain independent.
++
+ ### GitHub syntax highlighting
+ 
+ On github.com, `.syl` files are temporarily classified as **Zig** (via `.gitattributes`)
+diff --git a/zag-poc/INSTALL.md b/zag-poc/INSTALL.md
+index 965e869..3b9b22a 100644
+--- a/zag-poc/INSTALL.md
++++ b/zag-poc/INSTALL.md
+@@ -297,6 +297,48 @@ or syscall boundary in `docs/SUPPORT.md`.
+ 
+ ---
+ 
++## Optional Kintsura toolkit
++
++Kintsura is a separately released UI toolkit. Plain `make install` skips it.
++When selected, Archimedes builds its native Sylor commands on this machine.
++The toolkit uses OpenSSL for SHA-256 and ordinary file utilities. Building
++websites requires a compiler with named WebAssembly exports. Browser
++measurements and replay also use Node.
++
++From `zag-poc`, select a trusted local checkout while installing Sylor.
++
++```sh
++make install PREFIX="$HOME/.local" KINTSURA_SOURCE="/absolute/path/to/kintsura"
++```
++
++To add the toolkit later, use `make install-kintsura` with the same prefix.
++You can use `KINTSURA_SOURCE` or supply a stored ZIP created by `kintsura pack`
++and the trusted archive SHA-256 from the release. The installer checks a
++private copy before reading any entries. Use a digest from a trusted channel.
++
++```sh
++make install-kintsura PREFIX="$HOME/.local" \
++  KINTSURA_ARCHIVE="$ARCHIVE" KINTSURA_SHA256="$DIGEST"
++```
++
++The native launcher in `bin/kintsura` finds its compiler alongside it and its
++release under `share/zag/kintsura`. The alias `bin/sylor-kintsura` uses the
++same selection. Move the entire prefix together. A new installation
++selects a default release for future projects. Existing projects keep
++their pinned sources.
++
++```sh
++"$HOME/.local/bin/kintsura" new garden --example greenhouse
++"$HOME/.local/bin/kintsura" status garden
++"$HOME/.local/bin/kintsura" build garden -o garden/out/site
++```
++
++For an existing project, run `kintsura enable PROJECT` once. Keep
++`vendor/kintsura` and its lock under version control. From a source file in
++the project root, import `@import("vendor/kintsura/zk/site.syl") as ui`.
++See `vendor/kintsura/docs/COMPONENT.md` for offline packaging and
++`vendor/kintsura/tools/sylor/site.md` for editing and publishing.
++
+ ## Permanent install
+ 
+ ```sh
+diff --git a/zag-poc/Makefile b/zag-poc/Makefile
+index 3eb5d2b..200ba8c 100644
+--- a/zag-poc/Makefile
++++ b/zag-poc/Makefile
+@@ -7,6 +7,7 @@
+ #   make           — rebuild Archimedes from seed (= bootstrap)
+ #   make test      — run the authoritative v1 test suite
+ #   make install   — install under PREFIX (default: /usr/local)
++#   make install-kintsura KINTSURA_SOURCE=... — optional UI toolkit
+ #   make clean     — remove scratch artifacts (keeps native toolchain seeds)
+ 
+ .PHONY: all bootstrap znc zagd zag-lsp print-native-host test test-vector-pipeline test-host-selection test-driver-foundation test-zagscript-release test-zagscript-master test-v1-compat test-zagd-product test-zagd-launchd-service test-zagd-core test-zagd-incremental test-zagd-executor test-zagd-background-semantics test-zagd-macos-resource-stress test-macho-debug-writer test-pure-tree test-authority test-bootstrap test-semantics test-typed-authority test-analyzer test-native-total test-native-lint test-hot-reload test-dynamic-abi test-resource-embed test-foreground-cache test-macos-checked-safety test-macos-thread-spawn test-macos-atomic-wait-wake test-macos-machine-control test-macos-scalar-intrinsics test-macos-network-abi test-network-foundation test-http-websocket-foundation test-package-resolution test-lsp test-release-package-layout test-database-drivers test-script-capabilities test-script-allocation-accounting test-zagscript-install-layout test-gpu-isolation test-gfx1010-vm test-gpu-std test-gpu-platform test-gpu-compat test-gpu-runtime test-gpu-zag-runtime test-linux-drm test-std-namespace test-protocol-codecs test-config-log test-docs-truth test-effect-witness test-macos-metal-native-profiles \
+@@ -481,6 +482,27 @@ test: znc $(DEFAULT_TEST_TARGETS)
+ 	@echo "════ all v1 release gates passed ════"
+ 
+ # ── Install ───────────────────────────────────────────────────────────────────
++# Build the optional component with the new compiler during installation,
++# or the installed compiler when adding the toolkit later.
++.PHONY: install-kintsura
++KINTSURA_COMPILER ?= $(DESTDIR)$(BINDIR)/archimedes
++ifneq ($(strip $(KINTSURA_SOURCE)$(KINTSURA_ARCHIVE)$(KINTSURA_SHA256)),)
++install: install-kintsura
++ifneq ($(filter install,$(MAKECMDGOALS)),)
++install-kintsura: znc
++install-kintsura: KINTSURA_COMPILER = $(NATIVE_ZNC)
++endif
++endif
++install-kintsura: export KINTSURA_BIN_DIR = $(DESTDIR)$(BINDIR)
++install-kintsura: export KINTSURA_STORE = $(DESTDIR)$(DATADIR)/zag/kintsura
++install-kintsura: export KINTSURA_BOOTSTRAP = $(KINTSURA_COMPILER)
++install-kintsura:
++	@set -eu; work=$$(mktemp -d "$${TMPDIR:-/tmp}/sylor-kintsura.XXXXXXXX"); trap 'rm -rf "$$work"' EXIT; \
++		"$$KINTSURA_BOOTSTRAP" tools/install-kintsura.syl $(NATIVE_TARGET_ARGS) \
++		--no-zagd --no-foreground-cache --analyze-strict -o "$$work/install-kintsura"; \
++		"$$work/install-kintsura" --install "$$work" "$$KINTSURA_BOOTSTRAP" \
++		"$$KINTSURA_BIN_DIR" "$$KINTSURA_STORE"
++
+ install: znc zagd zag-lsp
+ 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(LIBDIR)/zag/std" "$(DESTDIR)$(DATADIR)/zag"
+ 	$(INSTALL) -m755 "$(NATIVE_ZNC)" "$(DESTDIR)$(BINDIR)/archimedes"
+diff --git a/zag-poc/tools/install-kintsura.syl b/zag-poc/tools/install-kintsura.syl
+new file mode 100644
+index 0000000..36100d3
+--- /dev/null
++++ b/zag-poc/tools/install-kintsura.syl
+@@ -0,0 +1,267 @@
++// Optional component installer and relocatable native launcher.
++// Archimedes and generated Sylor programs never load this installer.
++@import("std:rt")
++@import("std:checksum")
++
++fn same(a: []u8,b: []u8) bool { return _zag_strcmp(a,b)==1; }
++fn cat(a: []u8,b: []u8) []u8 { return _zag_str_concat(a,b); }
++fn join(a: []u8,b: []u8,c: []u8) []u8 { return cat(cat(a,b),c); }
++fn path(a: []u8,b: []u8) []u8 { return join(a,"/",b); }
++fn parent(p: []u8) []u8 {
++    let i: i32=p.len-1;
++    while (i>0 && p[i]!=47) { i=i-1; }
++    if (i<=0) { return "/"; }
++    return p[0..i];
++}
++fn stop(s: []u8) void {
++    _zag_eprintln(cat("Kintsura · ",s)); _zag_exit(1);
++}
++fn require(ok: bool,s: []u8) void {
++    if (!ok) { stop(s); }
++}
++fn quote(s: []u8) []u8 {
++    let p: *u8=_zag_malloc(s.len*4+2) as *u8;
++    p[0]=39; let n: i32=1; let i: i32=0;
++    while (i<s.len) {
++        if (s[i]==39) { p[n]=39; p[n+1]=92; p[n+2]=39; n=n+3; }
++        p[n]=s[i]; n=n+1; i=i+1;
++    }
++    p[n]=39; n=n+1; return p[0..n];
++}
++fn run(command: []u8) void {
++    if (_zag_exec_cmd(command)!=0) { stop(cat("Failed to run ",command)); }
++}
++fn capture(cmd: []u8) []u8 {
++    let out: []u8=_zag_exec_capture(cmd);
++    if (out.len<=1 || out[out.len-1]!=10) { stop(cat("No result from ",cmd)); }
++    return out[0..out.len-1];
++}
++fn absolute(p: []u8) []u8 {
++    if (p.len==0 || _zag_str_index_of_byte(p,10)>=0 || _zag_str_index_of_byte(p,13)>=0) { stop("Expected a path"); }
++    if (p[0]==47) { return p; }
++    return path(capture("pwd -P"),p);
++}
++fn real(p: []u8) []u8 { return capture(cat("realpath ",quote(absolute(p)))); }
++fn exists(p: []u8) bool { return _zag_file_exists(p)!=0; }
++fn ensure(p: []u8) void { run(cat("mkdir -p ",quote(p))); }
++fn no_link(p: []u8) void {
++    if (_zag_exec_cmd(cat("test -L ",quote(p)))==0) { stop(cat("Refusing symbolic link ",p)); }
++}
++fn regular_tree(p: []u8) void {
++    no_link(p);
++    let find: []u8=join("find ",quote(p)," ! -type f ! -type d -print -quit");
++    if (_zag_exec_capture(find).len!=0) { stop(cat("Expected only regular files in ",p)); }
++}
++fn read(p: []u8) []u8 {
++    let s: []u8=_zag_read_file(p);
++    if (s.len<0) { stop(cat("Could not read ",p)); }
++    return s;
++}
++fn write(p: []u8,s: []u8) void {
++    if (_zag_write_file(p,s)!=0) { stop(cat("Could not write ",p)); }
++}
++fn digest(s: []u8) bool {
++    if (s.len!=64) { return false; }
++    let i: i32=0;
++    while (i<s.len) {
++        let c: i32=s[i] as i32;
++        if ((c<48 || c>57) && (c<97 || c>102)) { return false; }
++        i=i+1;
++    }
++    return true;
++}
++fn sha256(file: []u8) []u8 {
++    let line: []u8=capture(cat("openssl dgst -sha256 -r < ",quote(file)));
++    if (line.len<64 || !digest(line[0..64])) { stop("Cannot compute SHA-256"); }
++    return line[0..64];
++}
++
++// Accept exactly the stored ZIP format written by kintsura pack. Read the
++// local and central headers together and write regular files ourselves.
++// An archive cannot create a symlink, an absolute path or a parent traversal.
++fn u16le(s: []u8,i: i32) i32 {
++    if (i<0 || i+2>s.len) { stop("Truncated ZIP"); }
++    return (s[i] as i32)+256*(s[i+1] as i32);
++}
++fn u32le(s: []u8,i: i32) i32 { return u16le(s,i)+65536*u16le(s,i+2); }
++fn crc(s: []u8,i: i32) i64 {
++    return (u16le(s,i) as i64)+65536*(u16le(s,i+2) as i64);
++}
++fn portable(name: []u8) bool {
++    if (name.len<1 || name.len>247 || name[name.len-1]==47) { return false; }
++    let i: i32=0;
++    while (i<name.len) {
++        let c: i32=name[i] as i32;
++        let simple: bool=(c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==95;
++        if (!simple && (i==0 || name[i-1]==47 || (c!=46 && c!=45 && c!=43 && c!=47))) { return false; }
++        if (c==46 && name[i-1]==46) { return false; }
++        i=i+1;
++    }
++    return true;
++}
++fn unpack(archive: []u8,dest: []u8) void {
++    require(!exists(dest),"Expected a fresh unpack directory");
++    let data: []u8=read(archive);
++    require(data.len>=22 && data.len<=134217728,"Expected a stored ZIP no larger than 128 MiB");
++    let end: i32=data.len-22;
++    require(u32le(data,end)==101010256 && u32le(data,end+4)==0 && u16le(data,end+20)==0,"Expected a Kintsura ZIP");
++    let n: i32=u16le(data,end+10);
++    let central: i32=u32le(data,end+16);
++    require(n>0 && n<=8192 && u16le(data,end+8)==n && central>=0 && central<=end && u32le(data,end+12)==end-central,"Invalid ZIP directory");
++    ensure(dest);
++    let c: i32=central; let local: i32=0; let i: i32=0; let last: []u8="";
++    while (i<n) {
++        require(c+46<=end && local+30<=central && u32le(data,c)==33639248 && u32le(data,local)==67324752,"Invalid ZIP header");
++        let flag: i32=u16le(data,c+8);
++        require((flag==0 || flag==2048) && u16le(data,local+6)==flag &&
++            u16le(data,c+10)==0 && u16le(data,local+8)==0,"Use the stored ZIP from kintsura pack");
++        let mode: i32=u16le(data,c+40)&61440;
++        require((mode==0 || mode==32768) && (u16le(data,c+38)&16)==0,"Expected regular files, no symlinks");
++        let size: i32=u32le(data,c+20); let len: i32=u16le(data,c+28);
++        require(size==u32le(data,c+24) && size==u32le(data,local+18) && size==u32le(data,local+22) &&
++            local==u32le(data,c+42) && len==u16le(data,local+26),"Inconsistent ZIP entry");
++        let body: i32=local+30+len+u16le(data,local+28);
++        let next: i32=c+46+len+u16le(data,c+30)+u16le(data,c+32);
++        require(size>=0 && body<=central && size<=central-body && next<=end,"Truncated ZIP entry");
++        let name: []u8=data[c+46..c+46+len];
++        require(portable(name) && same(name,data[local+30..local+30+len]),"Unsafe ZIP entry name");
++        let contents: []u8=data[body..body+size];
++        require(crc(data,c+16)==crc(data,local+14) && checksum_crc32(contents)==crc(data,c+16),"ZIP checksum mismatch");
++        let file: []u8=path(dest,name);
++        let dir: []u8=parent(file);
++        if (!same(last,dir)) { ensure(dir); last=dir; }
++        require(!exists(file),"Duplicate ZIP entry");
++        write(file,contents);
++        local=body+size; c=next; i=i+1;
++    }
++    require(c==end && local==central && exists(path(dest,"component.lock.json")),"Incomplete Kintsura release");
++}
++
++fn bootstrap(compiler: []u8,root: []u8,work: []u8,out: []u8) void {
++    let tools: []u8=path(root,"tools/sylor");
++    no_link(root); no_link(path(root,"tools"));
++    require(exists(path(tools,"bootstrap.syl")),"Expected Kintsura tools/sylor/bootstrap.syl");
++    regular_tree(tools);
++    let setup: []u8=path(work,"setup");
++    let cmd: []u8=join("cd ",quote(tools)," && ");
++    cmd=join(cmd,quote(compiler)," bootstrap.syl --no-zagd --no-foreground-cache --analyze-strict -o ");
++    run(cat(cmd,quote(setup)));
++    cmd=join(quote(setup)," --root ",quote(root));
++    cmd=join(cmd," --compiler ",quote(compiler));
++    run(join(cmd," --out ",quote(out)));
++}
++fn relative(from: []u8,to: []u8) []u8 {
++    let a: []u8=cat(from,"/");
++    let i: i32=0; let start: i32=0;
++    while (i<a.len && i<to.len && a[i]==to[i]) {
++        if (a[i]==47) { start=i+1; }
++        i=i+1;
++    }
++    let p: []u8="";
++    i=start;
++    while (i<a.len) { if (a[i]==47) { p=cat(p,"../"); } i=i+1; }
++    return cat(p,to[start..to.len]);
++}
++fn publish_release(dir: []u8,store: []u8,pin: []u8) []u8 {
++    no_link(store); ensure(store);
++    let dest: []u8=path(store,pin);
++    no_link(dest);
++    if (exists(dest)) {
++        regular_tree(dest);
++        run(join("diff -qr ",quote(dir),cat(" ",quote(dest))));
++    } else {
++        let stage: []u8=capture(cat("mktemp -d ",quote(path(store,".kintsura-XXXXXXXX"))));
++        let copy: []u8=path(stage,"release");
++        run(join("cp -R ",quote(dir),cat(" ",quote(copy))));
++        regular_tree(copy);
++        run(join("mv ",quote(copy),cat(" ",quote(dest))));
++        run(cat("rmdir ",quote(stage)));
++    }
++    return real(dest);
++}
++fn publish_command(source: []u8,bin: []u8,release: []u8) void {
++    no_link(bin); ensure(bin);
++    let pointer: []u8=path(bin,".kintsura-location");
++    no_link(pointer);
++    let cli: []u8=path(bin,"kintsura"); let alias: []u8=path(bin,"sylor-kintsura");
++    no_link(cli); no_link(alias);
++    if ((exists(cli) || exists(alias)) && !exists(pointer)) { stop("Choose a bin directory without an unrelated kintsura executable"); }
++    let tmp: []u8=capture(cat("mktemp -d ",quote(path(bin,".kintsura-XXXXXXXX"))));
++    let installer: []u8=path(tmp,"launcher");
++    let other: []u8=path(tmp,"alias");
++    let location: []u8=path(tmp,"location");
++    run(join("install -m755 ",quote(source),cat(" ",quote(installer))));
++    run(join("install -m755 ",quote(source),cat(" ",quote(other))));
++    write(location,relative(real(bin),release));
++    run(join("mv -f ",quote(installer),cat(" ",quote(cli))));
++    run(join("mv -f ",quote(other),cat(" ",quote(alias))));
++    run(join("mv -f ",quote(location),cat(" ",quote(pointer))));
++    run(cat("rmdir ",quote(tmp)));
++    _zag_println(cat("Installed ",cli));
++}
++fn install(work: []u8,compiler: []u8,bin: []u8,store: []u8) void {
++    let archive: []u8=_zag_getenv("KINTSURA_ARCHIVE");
++    let expected: []u8=_zag_getenv("KINTSURA_SHA256");
++    let local: []u8=_zag_getenv("KINTSURA_SOURCE");
++    if (local.len>0 && (archive.len>0 || expected.len>0)) { stop("Choose one source directory or one archive and digest"); }
++    if (local.len==0 && (archive.len==0 || !digest(expected))) {
++        stop("Supply KINTSURA_SOURCE or both KINTSURA_ARCHIVE and KINTSURA_SHA256");
++    }
++    let stage: []u8=path(work,"release");
++    let tools: []u8=path(stage,"bin");
++    let src: []u8=path(stage,"Source");
++    let zip: []u8=path(stage,"component.zip");
++    let cli: []u8=quote(path(tools,"kintsura"));
++    ensure(stage);
++    if (local.len>0) {
++        let root: []u8=absolute(local);
++        bootstrap(compiler,root,work,tools);
++        let cmd: []u8=join("ARCHIMEDES=",quote(compiler)," KINTSURA_ROOT=");
++        cmd=join(cmd,quote(root)," ");
++        run(join(cmd,cli,cat(" pack ",quote(zip))));
++    } else {
++        let input: []u8=absolute(archive);
++        no_link(input);
++        require(_zag_exec_cmd(cat("test -f ",quote(input)))==0,"Expected a regular release archive");
++        run(join("cp ",quote(input),cat(" ",quote(zip))));
++        require(same(sha256(zip),expected),"Archive SHA-256 mismatch");
++    }
++    unpack(zip,src);
++    if (local.len==0) { bootstrap(compiler,src,work,tools); }
++    let pin: []u8=sha256(path(src,"component.lock.json"));
++    let verify: []u8=join("ARCHIMEDES=",quote(compiler)," KINTSURA_ROOT=");
++    verify=join(verify,quote(src)," ");
++    verify=join(verify,cli,cat(" verify ",quote(zip)));
++    run(join(verify," --pin ",quote(pin)));
++    regular_tree(stage);
++    let release: []u8=publish_release(stage,store,pin);
++    publish_command(_zag_arg(0),bin,release);
++    _zag_println(cat("Kintsura content pin ",pin));
++}
++fn launch() i32 {
++    let file: []u8=_zag_arg(0);
++    if (_zag_str_index_of_byte(file,47)<0) { file=capture(cat("command -v ",quote(file))); }
++    let bin: []u8=parent(real(file));
++    let pointer: []u8=path(bin,".kintsura-location");
++    no_link(pointer);
++    let release: []u8=real(path(bin,read(pointer)));
++    let root: []u8=path(release,"Source");
++    let cli: []u8=path(release,"bin/kintsura");
++    let arch: []u8=_zag_getenv("ARCHIMEDES");
++    if (arch.len==0) { arch=path(bin,"archimedes"); }
++    let cmd: []u8=join("export KINTSURA_ROOT=",quote(root),cat(" ARCHIMEDES=",quote(arch)));
++    let pid: []u8=_zag_i64_to_str(_zag_raw_syscall(39,0,0,0,0,0,0));
++    cmd=join(cmd," KINTSURA_LAUNCH_PID=",pid);
++    _zag_str_free(pid);
++    cmd=join(cmd,"; exec ",quote(cli));
++    let i: i32=1;
++    while (i<_zag_argc()) { cmd=join(cmd," ",quote(_zag_arg(i))); i=i+1; }
++    return _zag_exec_cmd(cmd);
++}
++fn main() i32 {
++    if (_zag_argc()==6 && same(_zag_arg(1),"--install")) {
++        install(real(_zag_arg(2)),real(_zag_arg(3)),absolute(_zag_arg(4)),absolute(_zag_arg(5)));
++        return 0;
++    }
++    return launch();
++}

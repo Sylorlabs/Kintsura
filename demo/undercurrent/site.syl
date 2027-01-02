@@ -1,0 +1,51 @@
+@import("../../zk/site.syl") as ui
+@import("../../zk/finishes.syl") as finishes
+
+pub fn stream() ui.Finish {
+    let f: ui.Finish = ui.lens(ui.water(), "assets/riverbed.png", 42.0);
+    f.wind = 0.41;
+    f.radius = 0.21;
+    f.recovery = 0.60;
+    f.paint = "#F1CC93";
+    return f;
+}
+
+pub fn conservatory() ui.Finish {
+    let f: ui.Finish = ui.lens(finishes.rain_glass(), "assets/fern.png", 19.0);
+    f.radius = 0.30;
+    f.recovery = 0.39;
+    f.paint = "#F2C152";
+    return f;
+}
+
+fn current() void {
+    ui.html("<svg viewBox='0 0 56 40' aria-hidden='true' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round'>");
+    ui.html("<path id='eddy' d='M2 18Q13 7 26 15T54 12'/><use href='#eddy' y='6'/><use href='#eddy' y='12'/><circle cx='36' cy='7' r='5' fill='currentColor' stroke='none'/></svg>");
+}
+
+pub fn main() i32 {
+    ui.page("Undercurrent · Kintsura", "Touch two studies in moving water. Send ripples across a bed of river stones or clear the rain from a glasshouse window.", "en");
+    ui.html("<main><header><div class='mark'>");
+    current();
+    ui.html("Kintsura</div><nav aria-label='Display'>");
+    ui.action("pause", "Pause motion");
+    ui.settings();
+    ui.html("</nav></header><section class='intro'><div><p class='eyebrow'>Field studies &nbsp; / &nbsp; Water in motion</p>");
+    ui.heading("Undercurrent");
+    ui.html("</div><p class='hint'>Trace the water or wipe the glass.<br> Tap either scene to leave a drop.</p><p class='paused'>Motion paused. Tap either scene to leave a drop.</p></section>");
+    ui.model("rainfall", "collect", 0);
+    ui.layer("valley");
+    ui.html("<article><div class='caption'><span>01</span> Mountain stream</div>");
+    ui.button("run", "Stir the stream", "stream", stream());
+    ui.html("</article><article><div class='caption'><span>02</span> Fern house</div>");
+    ui.button("pane", "Clear the glass", "conservatory", conservatory());
+    ui.html("</article>");
+    ui.end_layer();
+    ui.html("<footer><div aria-live='polite' aria-atomic='true'>");
+    ui.readout("Drops");
+    ui.html("</div><span>Enter or Space to add a drop</span></footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

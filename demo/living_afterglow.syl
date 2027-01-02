@@ -1,0 +1,6 @@
+// One composition point switches the ordinary buttons to an app's own
+// memory rule, without copying any Kintsura gesture or simulation code.
+@import("../zk/living_core.syl")
+@import("../zk/living/dispatch.syl")
+@import("../zk/living_input.syl")
+@import("finishes/afterglow.syl")

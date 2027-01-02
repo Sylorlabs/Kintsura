@@ -1,0 +1,20 @@
+// Each slider has its own model. Raising rainfall changes the water supply
+// only. A running drop keeps its speed until the forces on it change.
+pub fn adjust(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    if (action == 1) { return amount; }
+    return value;
+}
+
+pub fn rate(value: i32) f64 {
+    if (value <= 40) { return (value as f64) / 40.0; }
+    return 1.0 + ((value - 40) as f64) / 30.0;
+}
+
+pub fn retention(value: i32) f64 {
+    if (value <= 40) { return 0.15 + 0.85 * (value as f64) / 40.0; }
+    return 1.0 + ((value - 40) as f64) / 30.0;
+}
+
+pub fn gravity_fraction(value: i32) f64 {
+    return (value as f64) / 100.0;
+}

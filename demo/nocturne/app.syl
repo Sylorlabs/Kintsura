@@ -1,0 +1,4 @@
+// A spark belongs to the collection even after the path has gone dark.
+pub fn gather(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    return value + amount;
+}

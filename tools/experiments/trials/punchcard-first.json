@@ -1,0 +1,20 @@
+[
+  {"rest":8},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.6999999,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.7,"tool":"brush"},
+  {"rest":120},
+  {"id":"die","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.2500001,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.25,"tool":"brush"},
+  {"id":"proof","at":[0.5,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"rest":480},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.0099999,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.2,"tool":"brush"},
+  {"id":"die","at":[0.5,0.5],"ticks":30,"pressure":0.7,"tool":"brush"},
+  {"id":"die","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"paint"},
+  {"id":"die","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"erase"},
+  {"id":"proof","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"rest":90}
+]

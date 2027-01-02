@@ -1,0 +1,13 @@
+// The pressed wing changes quickly. A feather holds its tilt longer.
+pub fn living_effect(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    let lift: f64 = 21.0; // @tune 1 60 0.1 "1/s" "How quickly a touch tilts the surface"
+    let wing: f64 = 0.94; // @tune 0.1 3 0.01 "1/s" "Wing return rate"
+    let feather: f64 = 0.33; // @tune 0.1 3 0.01 "1/s" "Feather return rate"
+    let rate: f64 = wing;
+    if (living_tag(kind) == 12) { rate = feather; }
+    let force: f64 = 0.0;
+    if (tool == 0) { force = touch * press; }
+    return living_deposit(memory, dt, lift * force, rate);
+}

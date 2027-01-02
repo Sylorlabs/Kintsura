@@ -1,0 +1,15 @@
+// A symmetric two-tined rake on tag 1. Distance across the stroke is
+// measured in brush radii. A tine sits half a radius to either side.
+pub fn living_stamp(kind: i32, tool: i32, along: f64, across: f64,
+    pressure: f64, speed: f64, standard: f64) f64 {
+    if (living_tag(kind) != 1 || tool == 2) { return standard; }
+    let width: f64 = 0.19 + 0.15 * pressure;
+    let offset: f64 = living_abs(across) - 0.5;
+    return living_pad(along, offset / width);
+}
+
+// Keep the ordinary deposit, erosion and recovery laws on both controls.
+pub fn living_rule(kind: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64) f64 {
+    return living_default(kind, dt, time, u, v, touch, press, memory);
+}

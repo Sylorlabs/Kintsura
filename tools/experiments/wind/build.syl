@@ -1,0 +1,57 @@
+// Compile three variants from the same production assembly. Recover the old
+// traversal only in a new study directory. A moved patch hunk fails the build.
+@import("../../sylor/cli_base.syl")
+@import("../../sylor/web_wasm.syl")
+
+struct WindBuild { root: []u8, out: []u8, compiler: []u8, current: []u8, baseline: []u8 }
+
+fn emit_wind(b: WindBuild, name: []u8, source: []u8, exports: []u8) void {
+    let file: []u8=cat(name,".syl");
+    write(path(b.out,file),source);
+    let wasm: []u8=compile_wasm(b.out,b.compiler,file,path(b.out,cat(name,".wasm")),exports);
+    _zag_println(tri(name," bytes ",num(wasm.len)));
+}
+
+fn meadow_pair(b: WindBuild,suffix: []u8,rule: []u8) void {
+    let app: App=assemble(b.root,b.out,path(b.root,"demo/meadow"),path(b.root,rule),eq(suffix,"-contact"));
+    let source: []u8=read(path(b.out,"application.syl"));
+    let original: []u8=insert(source,b.current,b.baseline);
+    emit_wind(b,cat("original",suffix),original,app.exports);
+    emit_wind(b,cat("drift",suffix),source,app.exports);
+    if (suffix.len==0) {
+        let anchor: []u8="// Scalar equations";
+        let newer: []u8=b.current;
+        let older: []u8=b.baseline;
+        let wave: []u8=cat(newer[0..cut(newer,anchor)],older[cut(older,anchor)..older.len]);
+        emit_wind(b,"folded",insert(source,newer,wave),app.exports);
+    }
+}
+
+fn main() i32 {
+    let root: []u8=kit_root();
+    let compiler: []u8=find_compiler(root);
+    let dest: []u8=_zag_getenv("WIND_LAB");
+    if (dest.len==0 || _zag_argc()!=1) { fail("Set WIND_LAB to a new study directory and run without arguments"); }
+    let out: []u8=full_path(dest);
+    run(cat("mkdir ",quote(out)));
+    let kernel_dir: []u8=path(out,"zk/living");
+    ensure(kernel_dir);
+    let file: []u8=path(kernel_dir,"batch.syl");
+    cp_one(path(root,"zk/living/batch.syl"),file);
+    let patch: []u8=path(root,"tools/experiments/wind/candidate.patch");
+    run(cat(tri("cd ",quote(out)," && patch -f -R -F 0 -p1 -i "),quote(patch)));
+    let current: []u8=replace(kernel(root,"batch.syl")," @cabi_export","");
+    let old: []u8=replace(read(file)," @cabi_export","");
+    if (!contains(current,"fn living_drift_fibres(") || contains(old,"fn living_drift_fibres(")) {
+        fail("Unexpected wind traversal after reversing the patch");
+    }
+    let build: WindBuild=WindBuild{.root=root,.out=out,.compiler=compiler,.current=current,.baseline=old};
+    let rule: []u8="zk/living/rule.syl";
+    meadow_pair(build,"",rule);
+    meadow_pair(build,"-afterglow","demo/finishes/afterglow.syl");
+    meadow_pair(build,"-gesture","demo/finishes/gesture.syl");
+    meadow_pair(build,"-contact",rule);
+    let greenhouse: App=assemble(root,out,path(root,"demo/greenhouse"),path(root,rule),false);
+    emit_wind(build,"greenhouse",read(path(out,"application.syl")),greenhouse.exports);
+    return 0;
+}

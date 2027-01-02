@@ -1,0 +1,79 @@
+// Rebuild the reader from a completed recording, without invoking a browser.
+// Only the public model crosses from build metadata into the portable file.
+@import("review_base.syl")
+
+fn replay_csv_integer(s: []u8,file: []u8) []u8 {
+    let n: JsonIntResult=json_parse_int(s);
+    if (n.ok==0) { fail(cat("Expected integer samples in ",file)); }
+    return num(n.value as i32);
+}
+fn replay_geometry(folder: []u8) []u8 {
+    let file: []u8=path(folder,"desktop/sequence.csv");
+    if (!exists(file)) { return "[]"; }
+    let rows: Strings=split(trim(read(file)),"\n");
+    let names: Strings=split(trim(rows.data[0]),",");
+    let width: i32=position(names,"width"); let height: i32=position(names,"height");
+    if (width<0 || height<0) { fail(cat("Expected width and height in ",file)); }
+    let items: Strings=strings();
+    let i: i32=1;
+    while (i<rows.n) {
+        let r: Strings=split(trim(rows.data[i]),","); i=i+1;
+        if (r.n!=names.n) { fail(cat("Incomplete stage in ",file)); }
+        let w: []u8=replay_csv_integer(r.data[width],file);
+        let h: []u8=replay_csv_integer(r.data[height],file);
+        append(&items,tri("[",tri(w,",",h),"]"));
+    }
+    return arr(items);
+}
+fn replay_calls(folder: []u8) []u8 {
+    let file: []u8=path(folder,"desktop/model.csv");
+    if (!exists(file)) { return "{}"; }
+    let rows: Strings=split(trim(read(file)),"\n");
+    let names: Strings=split("before action amount coverage wetness after"," ");
+    let calls: Strings=strings();
+    let i: i32=0;
+    while (i<rows.n) {
+        let row: []u8=trim(rows.data[i]); i=i+1;
+        if (!starts(row,0,"action,")) { continue; }
+        let r: Strings=split(row,",");
+        if (r.n!=9) { fail(cat("Incomplete release in ",file)); }
+        let fields: Strings=strings();
+        let j: i32=0;
+        while (j<names.n) { put(&fields,names.data[j],replay_csv_integer(r.data[j+3],file)); j=j+1; }
+        put(&calls,replay_csv_integer(r.data[1],file),obj(fields));
+    }
+    return obj(calls);
+}
+fn write_replay_view(root: []u8,folder: []u8) void {
+    let fields: Strings=strings();
+    let names: Strings=split("report input sequence"," ");
+    let i: i32=0;
+    while (i<names.n) {
+        let name: []u8=names.data[i]; i=i+1;
+        let file: []u8=path(folder,cat(name,".json"));
+        if (!exists(file)) { fail(cat("Missing replay data ",file)); }
+        let source: []u8=trim(read(file));
+        let d: JsonDocument=review_json(source,file);
+        json_document_free(&d);
+        put(&fields,name,source);
+    }
+    let file: []u8=path(folder,"build/build.json");
+    let model: []u8="{}";
+    if (exists(file)) {
+        let d: JsonDocument=review_json(read(file),file);
+        if (section(d,d.root,"model")>=0) { model=field_json(d,d.root,"model"); }
+        json_document_free(&d);
+    }
+    put(&fields,"model",model); put(&fields,"geometry",replay_geometry(folder)); put(&fields,"calls",replay_calls(folder));
+    let template: []u8=path(root,"tools/sylor/replay_view.html");
+    if (!exists(template)) { fail(cat("Missing replay reader ",template)); }
+    let html: []u8=insert(read(template),"__DATA__",replace(obj(fields),"<","\\u003c"));
+    let dest: []u8=path(folder,"index.html");
+    if (is_link(dest) || (exists(dest) && !contains(read(dest),"<title>Kintsura · Stroke replay</title>"))) {
+        fail(cat("A different page already exists at ",dest));
+    }
+    let work: []u8=temp_dir(folder);
+    let fresh: []u8=path(work,"index.html");
+    write(fresh,html); run(tri("mv ",quote(fresh),cat(" ",quote(dest)))); dispose_temp(work);
+    _zag_println(cat("Review ",dest));
+}

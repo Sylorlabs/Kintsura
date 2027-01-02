@@ -1,0 +1,106 @@
+// Shader variants are generated from the same tagged source on both targets.
+@import("web_util.syl")
+
+fn shader_mask(marker: []u8) i32 {
+    let i: i32 = skip_ws(marker,9);
+    let mask: i32 = 0;
+    while (i < marker.len) {
+        if (!digit(at(marker,i))) { fail(cat("Invalid shader block: ",marker)); }
+        let kind: i32 = 0;
+        while (digit(at(marker,i))) {
+            kind = kind*10 + at(marker,i)-48;
+            if (kind > 30) { fail(cat("Invalid shader material: ",marker)); }
+            i=i+1;
+        }
+        mask = mask | (1 << kind);
+        i = skip_ws(marker,i);
+    }
+    return mask;
+}
+
+fn specialize(src: []u8, kinds: i32) []u8 {
+    let out: Buf = buffer(src.len+1);
+    let i: i32=0;
+    let depth: i32=0;
+    // Track the outermost disabled block so nested cuts cannot re-enable it.
+    let disabled: i32=0;
+    while (i < src.len) {
+        let j: i32 = seek(src,i,"\n");
+        if (j < 0) { j=src.len; } else { j=j+1; }
+        let marker: []u8 = trim(src[i..j]);
+        if (starts(marker,0,"// @only ")) {
+            depth=depth+1;
+            if (disabled==0 && (shader_mask(marker) & kinds) == 0) { disabled=depth; }
+        } else if (eq(marker,"// @end")) {
+            if (depth==0) { fail("Unexpected shader block ending"); }
+            if (depth==disabled) { disabled=0; }
+            depth=depth-1;
+        } else if (disabled==0) {
+            add(&out,src[i..j]);
+        }
+        i=j;
+    }
+    if (depth!=0) { fail("Missing shader block ending"); }
+    return text(out);
+}
+
+fn shader_splice(s: []u8, left: []u8, right: []u8, code: []u8) []u8 {
+    let a: i32=cut(s,left);
+    let b: i32=cut(s,right);
+    if (a>=b) { fail(cat("Shader splice boundaries changed near ",left)); }
+    return tri(s[0..a],code,s[b..s.len]);
+}
+
+fn leaf_vertex(root: []u8, vertex: []u8) []u8 {
+    let source: []u8 = shader_splice(vertex,"        float clump = ","        tissue = mix(tissue,",
+                                      read(path(root,"render/grass.vert")));
+    source=insert(source,"size - vec2(1.0, 1.5)","size + vec2(-1.0, reach * .21)");
+    source=insert(source,"uniform vec2 uViewport;","uniform vec2 uViewport, uOffset;");
+    return insert(source,"(aRect.xy + vLocal)","(aRect.xy - uOffset + vLocal)");
+}
+
+// Each consecutive triple is the inclusive start, exclusive end and replacement.
+// Browser live edits apply exactly these same cuts to the preview.
+fn light_edits(root: []u8) Strings {
+    let edits: Strings = strings();
+    append(&edits,"vec4 sampleTile(");
+    append(&edits,"void main() {");
+    append(&edits,"");
+    append(&edits,"        float line = vShape.x");
+    append(&edits,"        color = vColor *");
+    append(&edits,read(path(root,"render/grass.frag")));
+    append(&edits,"    } else if (vMeta.w < .5 || abs(vMeta.w - 5.0) < .5) {");
+    append(&edits,"        vec2 p = vLocal + mod(");
+    append(&edits,"    } else {\n");
+    append(&edits,"    } else {\n        color = coat(uv,edge);");
+    append(&edits,"    float depth = 1.0 - .28");
+    append(&edits,"    }\n");
+    return edits;
+}
+
+fn leaf_fragment(root: []u8, fragment: []u8) []u8 {
+    let edits: Strings = light_edits(root);
+    let i: i32=0;
+    let result: []u8 = fragment;
+    while (i < edits.n) {
+        result=shader_splice(result,edits.data[i],edits.data[i+1],edits.data[i+2]);
+        i=i+3;
+    }
+    return result;
+}
+
+fn light_edits_json(root: []u8) []u8 {
+    let edits: Strings = light_edits(root);
+    let b: Buf=buf();
+    let i: i32=0;
+    add(&b,"[");
+    while (i < edits.n) {
+        if (i>0) { add(&b,","); }
+        add(&b,"["); add(&b,json(edits.data[i]));
+        add(&b,","); add(&b,json(edits.data[i+1]));
+        add(&b,","); add(&b,json(edits.data[i+2])); add(&b,"]");
+        i=i+3;
+    }
+    add(&b,"]");
+    return text(b);
+}

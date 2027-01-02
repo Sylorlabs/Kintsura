@@ -1,5 +1,5 @@
 // Common starting points. Every function returns an ordinary, editable
-// Surface or Glass. The comments feed tools/materials.py at development time.
+// Surface or Glass. The comments feed kintsura legacy materials at development time.
 // The renderer has no IDs or name-based dispatch for these effects.
 @import("../core/math.syl") as m
 @import("../render/glass.syl") as glass

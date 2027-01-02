@@ -1,0 +1,16 @@
+[
+  {"rest":8},
+  {"id":"pane","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"id":"pane","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"vein","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"rest":120},
+  {"id":"pane","start":[0.18,0.33],"end":[0.82,0.64],"ticks":30,"pressure":0.8,"tool":"brush"},
+  {"id":"vein","start":[0.85,0.5],"end":[0.15,0.5],"ticks":30,"pressure":0.9,"tool":"brush"},
+  {"id":"vein","at":[0.5,0.5],"ticks":30,"pressure":0.6,"tool":"brush"},
+  {"rest":360},
+  {"id":"pane","start":[0.18,0.33],"end":[0.82,0.64],"ticks":30,"pressure":0.95,"tool":"paint"},
+  {"id":"pane","start":[0.18,0.33],"end":[0.82,0.64],"ticks":30,"pressure":0.95,"tool":"erase"},
+  {"id":"vein","start":[0.18,0.33],"end":[0.82,0.64],"ticks":30,"pressure":0.95,"tool":"paint"},
+  {"id":"vein","start":[0.18,0.33],"end":[0.82,0.64],"ticks":30,"pressure":0.95,"tool":"erase"},
+  {"rest":120}
+]

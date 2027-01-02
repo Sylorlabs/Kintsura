@@ -1,0 +1,19 @@
+// Optional adapter to an existing zk.button / zk.icon_button. In a
+// composing module import this next to living_input.syl. The application
+// owns Ui and normal declaration, accessibility, layout and drawing.
+@import("rec.syl") as rec
+@import("state.syl") as state
+@import("site.syl") as site
+
+pub fn node(s: @borrows_mut *Controls, io: @borrows *state.State, records: @borrows *rec.Recs,
+    id: i32, tag: i32, recipe: site.Finish, tool: i32) bool {
+    if (id < 0 || id >= records.*.cap) { return false; }
+    if (rec.has(records, id, rec.F_HIDDEN()) || rec.has(records, id, rec.F_CULLED())) { return false; }
+    let slot: i32 = rec.slot(records, id);
+    if (slot < 0 || slot >= state.cap()) { return false; }
+    // Registration belongs to the same prior layout as the input hit.
+    if (io.*.order[slot] < 0 || state.rect_w(io, slot) <= 0.0 || state.rect_h(io, slot) <= 0.0) {
+        return false;
+    }
+    return attach(s, io, slot, tag, recipe, tool);
+}

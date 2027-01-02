@@ -1,14 +1,14 @@
 #!/bin/sh
-# tests/run_lint.sh — fixture gate for tools/kintsura_lint.syl (and its Python oracle).
+# tests/run_lint.sh — fixture gate for tools/kintsura_lint.syl (and its Sylor reference).
 #
 # Every file under tests/lint_cases/ marks the lines that must be flagged with a
 # trailing `// expect: Z00x [Z00y ...]`. A file with no marker (neg_*) must lint
 # clean. The expected set of (line, code) is compared with the lint's output.
-# If python3 is available, tools/kintsura_lint.py (Z001-Z004 only) runs the same
+# The independent reference scan in tools/sylor/legacy_lint.syl (Z001-Z004 only) runs the same
 # fixtures and must agree on those codes, and the Sylor lint must agree with it
 # on the real app files (Z001-Z004, unique line+code).
 set -u
-ZNC="${ZNC:-../Sylor/zag-poc/znc-macos-arm64}"
+ZNC="${ARCHIMEDES:-${ZNC:-$PWD/out/toolchain-fields/archimedes}}"
 OUT="${OUT:-$(pwd)/out}"
 LINT="$OUT/kintsura_lint"
 TMP="$OUT/lint_test"
@@ -33,6 +33,18 @@ found() {
     awk -v pat="${1:-Z00[0-9]}" '{ split($1, a, ":"); if ($2 ~ "^" pat "$") print a[2], $2 }' | sort -u
 }
 
+# Both linters use status 1 for findings. A compiler or launcher failure
+# must not count as clean output, even for a file with no expected markers.
+lint_pairs() {
+    "$@" > "$TMP/scan.txt"
+    status=$?
+    if [ "$status" -gt 1 ] || ! grep -q '^kintsura_lint: ' "$TMP/scan.txt"; then
+        echo "lint command failed ($status): $*" >&2
+        exit 1
+    fi
+    found 'Z00[1-4]' < "$TMP/scan.txt"
+}
+
 N=0
 for f in tests/lint_cases/*.syl tests/lint_cases/art/*.syl; do
     N=$((N + 1))
@@ -45,31 +57,30 @@ for f in tests/lint_cases/*.syl tests/lint_cases/art/*.syl; do
     else
         echo "$f: FAILED (rc=$rc, want rc=$want_rc)"; diff "$TMP/want.txt" "$TMP/got.txt" | head -10; FAIL=1
     fi
-    # the prototype must agree on Z001-Z004
-    # (the Python oracle has no art/ exemption)
-    if command -v python3 > /dev/null 2>&1 && [ "${NO_PY:-0}" != 1 ] && [ "${f#tests/lint_cases/art/}" = "$f" ]; then
-        python3 tools/kintsura_lint.py "$f" | found 'Z00[1-4]' > "$TMP/pygot.txt"
-        expected "$f" 'Z00[1-4]' > "$TMP/pywant.txt"
-        if ! cmp -s "$TMP/pywant.txt" "$TMP/pygot.txt"; then
-            echo "$f: PYTHON ORACLE DISAGREES"; diff "$TMP/pywant.txt" "$TMP/pygot.txt" | head -5; FAIL=1
+    # the reference scan must agree on Z001-Z004
+    # (the Sylor reference has no art/ exemption)
+    if [ "${f#tests/lint_cases/art/}" = "$f" ]; then
+        lint_pairs tools/legacy.sh lint "$f" > "$TMP/actual.txt"
+        expected "$f" 'Z00[1-4]' > "$TMP/markers.txt"
+        if ! cmp -s "$TMP/markers.txt" "$TMP/actual.txt"; then
+            echo "$f: SYLOR REFERENCE DISAGREES"; diff "$TMP/markers.txt" "$TMP/actual.txt" | head -5; FAIL=1
         fi
     fi
 done
 
-# parity on real files (the Python lint reports one Z003 per line, the Sylor lint
+# parity on real files (the reference lint reports one Z003 per line, the Sylor lint
 # one per occurrence, so compare unique line+code)
-if command -v python3 > /dev/null 2>&1 && [ "${NO_PY:-0}" != 1 ]; then
-    P=0
-    for f in demo/*.syl ui/*.syl kit/kit.syl tests/*.syl zk.syl; do
-        python3 tools/kintsura_lint.py "$f" | found 'Z00[1-4]' > "$TMP/pygot.txt"
-        "$LINT" "$f" | found 'Z00[1-4]' > "$TMP/got.txt"
-        if ! cmp -s "$TMP/pygot.txt" "$TMP/got.txt"; then
-            echo "parity: $f differs"; diff "$TMP/pygot.txt" "$TMP/got.txt" | head -5; FAIL=1
-        fi
-        P=$((P + 1))
-    done
-    echo "parity: $P real files agree with the Python oracle on Z001-Z004"
-fi
+P=0
+for f in demo/*.syl ui/*.syl kit/kit.syl tests/*.syl zk.syl; do
+    [ -f "$f" ] || continue
+    lint_pairs tools/legacy.sh lint "$f" > "$TMP/actual.txt"
+    lint_pairs "$LINT" "$f" > "$TMP/got.txt"
+    if ! cmp -s "$TMP/actual.txt" "$TMP/got.txt"; then
+        echo "parity: $f differs"; diff "$TMP/actual.txt" "$TMP/got.txt" | head -5; FAIL=1
+    fi
+    P=$((P + 1))
+done
+echo "parity: $P real files agree with the Sylor reference on Z001-Z004"
 
 # the shipped example apps must stay clean
 for f in demo/zk_display.syl demo/zk_centre.syl demo/zk_centre_live.syl demo/zk_centre_replay.syl; do

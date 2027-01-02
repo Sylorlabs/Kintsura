@@ -12,4 +12,5 @@ koryphaios.json
 zag-out/
 out/
 .DS_Store
-out/
+__pycache__/
+*.pyc

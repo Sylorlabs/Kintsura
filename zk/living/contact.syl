@@ -1,0 +1,165 @@
+// Optional second pass for painted fibres. Compile after physics.syl.
+// Distances are in blade lengths. A cell represents a clump of blades.
+// The outer 40 percent of a curved strand can carry the mobile bead.
+// At equal arc fractions t, the relative bend scales with q = t*t.
+// Minimize the squared gap over that interval, including crossed tips.
+pub fn living_overlap(ox: f64, oy: f64, dx: f64, dy: f64) f64 {
+    let span: f64 = dx * dx + dy * dy;
+    if (span < 0.000001) { return 0.0; }
+    let q: f64 = living_clamp((0.0 - ox * dx - oy * dy) / span, 0.36, 1.0);
+    let x: f64 = ox + q * dx;
+    let y: f64 = oy + q * dy;
+    let near: f64 = 1.0 - (x * x + y * y) / 0.0676;
+    if (near <= 0.0) { return 0.0; }
+    return near * near * (3.0 - 2.0 * near);
+}
+
+// A bead flows into free space. The downhill term grows quadratically
+// with load. Each edge carries at most 7*dt of the donor or free capacity.
+pub fn living_bead(load: f64, wet: f64, other: f64, downhill: f64) f64 {
+    return load * wet * (1.0 - other) * (2.2 + 4.8 * load * living_unit(downhill));
+}
+
+// Visit each unordered edge once. Read the frozen pair, then accumulate
+// equal and opposite impulses and mass in the destination buffers.
+// For an isolated seam each endpoint has just one edge and can alias its
+// own source. All reads of the pair precede writes to those channels.
+pub fn living_pair(i: i32, j: i32, ox: f64, oy: f64,
+    dt: f64, adhesion: f64, transfer: f64,
+    a: @borrows *f64, b: @borrows *f64, outA: @borrows_mut *f64, outB: @borrows_mut *f64) i32 {
+    unsafe {
+        let tipA: f64 = a[i+5];
+        let tipB: f64 = b[j+5];
+        let wetA: f64 = a[i+6];
+        let wetB: f64 = b[j+6];
+        let glue: f64 = tipA * wetA;
+        if (tipB * wetB > glue) { glue = tipB * wetB; }
+        if (glue <= 0.0005) { return 0; }
+        let dx: f64 = b[j] - a[i];
+        let dy: f64 = b[j+1] - a[i+1];
+        let contact: f64 = living_overlap(ox, oy, dx, dy);
+        if (contact == 0.0) { return 0; }
+        let active: i32 = 0;
+        if (adhesion > 0.0) {
+            // The wet film tries to close the remaining tip separation
+            // and damps relative movement. The two roots remain fixed.
+            let pull: f64 = dt * adhesion * contact * glue;
+            let fx: f64 = pull * (105.0 * (ox + dx) + 4.0 * (b[j+2] - a[i+2]));
+            let fy: f64 = pull * (105.0 * (oy + dy) + 4.0 * (b[j+3] - a[i+3]));
+            outA[i+2] = outA[i+2] + fx;
+            outB[j+2] = outB[j+2] - fx;
+            outA[i+3] = outA[i+3] + fy;
+            outB[j+3] = outB[j+3] - fy;
+            if (fx != 0.0 || fy != 0.0) { active = 1; }
+        }
+        if (transfer > 0.0) {
+            // Project gravity along the pair, halfway from root to tip.
+            let fall: f64 = (oy + 0.5 * dy) * 4.0;
+            let give: f64 = living_bead(tipA, wetA, tipB, fall);
+            let take: f64 = living_bead(tipB, wetB, tipA, 0.0 - fall);
+            let change: f64 = dt * transfer * contact * (give - take);
+            if (change != 0.0) {
+                let moisture: f64 = change * (1.0 - wetB);
+                if (change < 0.0) { moisture = change * (1.0 - wetA); }
+                outA[i+5] = outA[i+5] - change;
+                outB[j+5] = outB[j+5] + change;
+                outA[i+6] = outA[i+6] - moisture;
+                outB[j+6] = outB[j+6] + moisture;
+                active = 1;
+            }
+        }
+        return active;
+    }
+}
+
+// p = [dt, wet paint weight, wet adhesion, tip transfer]. Both state
+// buffers contain n*m*8 doubles. dst is always fully written for a valid
+// grid, even on a paused step. src and dst must be disjoint.
+pub fn living_contact(n: i32, m: i32, p: @borrows *f64, src: @borrows *f64, dst: @borrows_mut *f64) i32 @cabi_export {
+    return living_contact_for(0, n, m, p, src, dst);
+}
+
+// On a rigid plate fluid can transfer, but its weight cannot bend the plate.
+pub fn living_contact_for(code: i32, n: i32, m: i32, p: @borrows *f64, src: @borrows *f64, dst: @borrows_mut *f64) i32 @cabi_export {
+    if (n < 1 || m < 1) { return 0; }
+    let active: i32 = 0;
+    unsafe {
+        let size: i32 = n * m * 8;
+        let i: i32 = 0;
+        while (i < size) {
+            dst[i] = src[i];
+            i = i + 1;
+        }
+        let dt: f64 = living_clamp(p[0], 0.0, 0.03333333333333333);
+        let weight: f64 = living_unit(p[1]);
+        let adhesion: f64 = living_unit(p[2]);
+        // Water has pressure, height and flow state in the motion lanes.
+        // Exchange wet pigment without applying fibre forces to the pool.
+        if (living_anchored(code) || (code & 255) == 4) { weight = 0.0; adhesion = 0.0; }
+        let transfer: f64 = living_unit(p[3]);
+        if (dt == 0.0 || weight + adhesion + transfer == 0.0) { return 0; }
+        // Apply the force across the step, accounting for the damping
+        // it would encounter on an untouched, nominal grass spring.
+        let impulseDt: f64 = living_response(1, 0, dt, 0.0, 1.0);
+        let row: i32 = 0;
+        while (row < m) {
+            let col: i32 = 0;
+            while (col < n) {
+                i = (row * n + col) * 8;
+                if (adhesion + transfer > 0.0) {
+                    if (col + 1 < n) {
+                        if (living_pair(i, i + 8, 0.34, 0.0, dt, adhesion, transfer,
+                            src, src, dst, dst) == 1) { active = 1; }
+                    }
+                    if (row + 1 < m) {
+                        if (living_pair(i, i + 8*n, 0.0, 0.34, dt, adhesion, transfer,
+                            src, src, dst, dst) == 1) { active = 1; }
+                    }
+                }
+                // All four edges touching this cell have now contributed.
+                // The wet load adds downward acceleration and viscous drag.
+                let load: f64 = src[i+5] * src[i+6];
+                if (weight > 0.0 && load > 0.0005) {
+                    let impulse: f64 = impulseDt * weight * load;
+                    dst[i+2] = dst[i+2] - impulse * (2.6 * src[i+2]);
+                    dst[i+3] = dst[i+3] + impulse * (72.0 - 2.6 * src[i+3]);
+                    active = 1;
+                }
+                if (weight + adhesion > 0.0) {
+                    let dx: f64 = 0.5 * dt * (dst[i+2] - src[i+2]);
+                    let dy: f64 = 0.5 * dt * (dst[i+3] - src[i+3]);
+                    dst[i] = living_clamp(src[i] + dx, 0.0 - 1.0, 1.0);
+                    dst[i+1] = living_clamp(src[i+1] + dy, 0.0 - 1.0, 1.0);
+                }
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+    }
+    return active;
+}
+
+// Optional coupling across the seam between side-by-side controls. Each
+// cell participates at most once. Never use with overlapping buffers.
+pub fn living_bridge(n: i32, m: i32, dt: f64, amount: f64, left: @borrows_mut *f64, right: @borrows_mut *f64) i32 {
+    if (n < 1 || m < 1 || dt <= 0.0 || amount <= 0.0) { return 0; }
+    let h: f64 = living_clamp(dt, 0.0, 0.03333333333333333);
+    let rate: f64 = living_unit(amount);
+    let active: i32 = 0;
+    let row: i32 = 0;
+    while (row < m) {
+        let j: i32 = row * n * 8;
+        if (living_pair(j + 8 * (n - 1), j, 0.34, 0.0, h, 0.0, rate,
+            left, right, left, right) == 1) { active = 1; }
+        row = row + 1;
+    }
+    return active;
+}
+
+// The Linux native C ABI cannot export floating-point arguments. This
+// adapter accepts [dt, amount]. Sylor and Wasm use living_bridge directly.
+pub fn living_bridge_params(n: i32, m: i32, p: @borrows *f64, left: @borrows_mut *f64, right: @borrows_mut *f64) i32 @cabi_export {
+    unsafe {
+        return living_bridge(n, m, p[0], p[1], left, right);
+    }
+}

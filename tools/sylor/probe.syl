@@ -1,0 +1,231 @@
+// Public probe and replay use one normalized input grammar.
+@import("review_base.syl")
+
+struct Stroke {
+    ticks: i32, rest: bool, start: []u8, end: []u8, pressure: []u8, tool: i32, id: []u8
+}
+struct Trace {
+    data: *Stroke, count: i32, start: []u8, end: []u8, sample: []u8, aspect: []u8
+}
+fn cli_number(s: []u8) []u8 {
+    let n: []u8=trim(s);
+    if (starts(n,0,"+")) { n=n[1..n.len]; }
+    if (starts(n,0,".")) { n=cat("0",n); }
+    if (starts(n,0,"-.")) { n=cat("-0",n[1..n.len]); }
+    let d: JsonDocument=json_parse_value(n);
+    if (d.ok==0 || json_value_at(d,d.root).kind!=json_kind_number()) { fail(cat("Expected a number, got ",json(s))); }
+    json_document_free(&d);
+    return n;
+}
+fn cli_point(k: []u8, fallback: []u8) []u8 {
+    let o: i32=option(k);
+    if (o==0) { return fallback; }
+    let x: []u8=cli_number(supplied(o+1));
+    let y: []u8=cli_number(supplied(o+2));
+    check_range(x,"0,1",cat(k," coordinates")); check_range(y,"0,1",cat(k," coordinates"));
+    return tri("[",tri(x,",",y),"]");
+}
+fn sequence_input(a: ReviewArgs) []u8 {
+    if (option("--watch")>0 && (option("--drops")>0 || option("--sequence")>0)) {
+        fail("Choose --watch, --drops GROUP or a gesture sequence");
+    }
+    if (option("--sequence")>0) {
+        let flags: Strings=split("--ticks --hold --pressure --tool --start --end --at"," ");
+        let i: i32=0;
+        while (i<flags.n) {
+            if (option(flags.data[i])>0) { fail("Put contact options in the sequence. Use --sample to follow one point throughout."); }
+            i=i+1;
+        }
+        let file: []u8=parameter("--sequence","");
+        if (eq(file,"-")) {
+            file=path(a.work,"stdin.json");
+            run(cat("cat > ",quote(file)));
+        }
+        if (!exists(file)) { fail(cat("Missing sequence file ",file)); }
+        return read(file);
+    }
+    if (eq(a.cmd,"replay")) { fail("Use --sequence FILE or --sequence - to supply replay strokes"); }
+    let observing: bool=option("--watch")>0 || option("--drops")>0;
+    let length: []u8="90";
+    if (observing) { length="300"; }
+    let total: JsonIntResult=json_parse_int(parameter("--ticks",length));
+    if (total.ok==0 || total.value<1 || total.value>36000) { fail("Choose 1 to 36000 ticks"); }
+    if (observing) {
+        if (option("--hold")+option("--at")+option("--start")+option("--end")+option("--pressure")+option("--tool")>0) {
+            fail("Use --sequence for actions after placing drops. --watch takes no gestures");
+        }
+        return tri("[{\"rest\":",num(total.value as i32),"}]");
+    }
+    let initial: i32=total.value as i32;
+    if (initial>20) { initial=20; }
+    let hold: JsonIntResult=json_parse_int(parameter("--hold",num(initial)));
+    if (hold.ok==0 || hold.value<1 || hold.value>total.value) { fail("Choose a positive hold up to the total tick count"); }
+    let fields: Strings=strings();
+    put(&fields,"ticks",num(hold.value as i32));
+    put(&fields,"pressure",cli_number(parameter("--pressure","1")));
+    put(&fields,"tool",json(parameter("--tool","brush")));
+    if (option("--at")>0) {
+        if (option("--start")>0 || option("--end")>0) { fail("Use either --at or --start and --end"); }
+        put(&fields,"at",cli_point("--at",""));
+    } else {
+        put(&fields,"start",cli_point("--start","[0.15,0.5]"));
+        put(&fields,"end",cli_point("--end","[0.85,0.5]"));
+    }
+    let stages: Strings=strings(); append(&stages,obj(fields));
+    if (hold.value<total.value) { append(&stages,tri("{\"rest\":",num((total.value-hold.value) as i32),"}")); }
+    return arr(stages);
+}
+fn unit_number(v: JsonValue) bool {
+    if (v.kind!=json_kind_number()) { return false; }
+    let n: JsonFloatResult=json_parse_float(v.text);
+    return n.ok==1 && n.value>=0.0 && n.value<=1.0;
+}
+fn stroke_point(d: JsonDocument,j: i32,msg: []u8) []u8 {
+    let p: JsonValue=json_value_at(d,j);
+    if (p.kind!=json_kind_array() || p.child_count!=2 ||
+        !unit_number(json_value_at(d,json_value_child(d,j,0))) || !unit_number(json_value_at(d,json_value_child(d,j,1)))) {
+        fail(cat(msg," needs two coordinates in [0,1] for at or each of start and end"));
+    }
+    return raw_value(d,j);
+}
+fn read_stroke(d: JsonDocument,j: i32,n: i32,replay: bool,elapsed: i32) Stroke {
+    let v: JsonValue=json_value_at(d,j);
+    let msg: []u8=cat("Step ",num(n));
+    if (v.kind!=json_kind_object()) { fail(cat(msg," needs a stroke or a rest")); }
+    let i: i32=0;
+    while (i<v.child_count) {
+        let key: []u8=json_value_object_key(d,j,i); i=i+1;
+        if (!in_words(" ticks rest start end at pressure tool ",key) && !(replay && eq(key,"id"))) {
+            fail(tri(msg," has an unknown field ",json(key)));
+        }
+    }
+    let rest: bool=section(d,j,"rest")>=0;
+    let id: JsonValue=json_value_at(d,section(d,j,"id"));
+    if (section(d,j,"id")>=0 && (rest || id.kind!=json_kind_string() || id.text.len==0)) {
+        fail(cat(msg," needs an id on a stroke only"));
+    }
+    if (rest && v.child_count!=1) { fail(cat(msg," cannot mix rest and contact")); }
+    let time: []u8="ticks";
+    if (rest) { time="rest"; }
+    let t: JsonValue=json_value_at(d,section(d,j,time));
+    let ticks: JsonIntResult=json_parse_int(t.text);
+    if (t.kind!=json_kind_number() || ticks.ok==0 || ticks.value<1 || ticks.value>(36000-elapsed) as i64) {
+        fail(cat(msg," needs positive integer ticks and the total must be at most 36000"));
+    }
+    let s: Stroke=Stroke{.ticks=ticks.value as i32,.rest=rest,.start="",.end="",.pressure="1",.tool=0,.id=id.text};
+    if (rest) { return s; }
+    let point: i32=section(d,j,"at");
+    if (point>=0) {
+        if (section(d,j,"start")>=0 || section(d,j,"end")>=0) { fail(cat(msg," must use either at or start and end")); }
+        s.start=stroke_point(d,point,msg); s.end=s.start;
+    } else {
+        s.start=stroke_point(d,section(d,j,"start"),msg); s.end=stroke_point(d,section(d,j,"end"),msg);
+    }
+    if (section(d,j,"pressure")>=0) {
+        let pressure: JsonValue=json_value_at(d,section(d,j,"pressure"));
+        if (!unit_number(pressure)) { fail(cat(msg," needs pressure in [0,1]")); }
+        s.pressure=pressure.text;
+    }
+    if (section(d,j,"tool")>=0) {
+        s.tool=position(split("brush paint erase"," "),prop(d,j,"tool"));
+        if (s.tool<0) { fail(cat(msg," needs tool brush, paint or erase")); }
+    }
+    return s;
+}
+fn read_trace(a: ReviewArgs) Trace {
+    let d: JsonDocument=review_json(sequence_input(a),"the stroke sequence");
+    let root: JsonValue=json_value_at(d,d.root);
+    if (root.kind!=json_kind_array() || root.child_count<1 || root.child_count>1024) { fail("Use a JSON array of 1 to 1024 strokes and rests"); }
+    let t: Trace=Trace{.data=_zag_malloc(@sizeOf[Stroke]()*root.child_count) as *Stroke,.count=root.child_count,
+        .start="",.end="[0.5,0.5]",.sample="",.aspect=cli_number(parameter("--aspect","2"))};
+    let aspect: JsonFloatResult=json_parse_float(t.aspect);
+    if (aspect.ok==0 || !(aspect.value>0.0 && aspect.value<100.0)) { fail("Choose an aspect ratio between 0 and 100"); }
+    let i: i32=0; let elapsed: i32=0;
+    while (i<t.count) {
+        let s: Stroke=read_stroke(d,json_value_child(d,d.root,i),i+1,eq(a.cmd,"replay"),elapsed);
+        if (s.id.len==0) { s.id=a.key; }
+        t.data[i]=s;
+        if (!s.rest) {
+            if (t.start.len==0) { t.start=s.start; }
+            t.end=s.end;
+        }
+        elapsed=elapsed+s.ticks; i=i+1;
+    }
+    if (t.start.len==0) { t.start=t.end; }
+    t.sample=cli_point("--sample",t.end);
+    if (eq(a.cmd,"replay")) { t.sample=cli_point("--sample","[0.5,0.5]"); }
+    return t;
+}
+fn encoded_stages(t: Trace, first: []u8) []u8 {
+    let names: Strings=split("brush paint erase"," ");
+    let stages: Strings=strings();
+    let i: i32=0;
+    while (i<t.count) {
+        let s: Stroke=t.data[i]; i=i+1;
+        let fields: Strings=strings();
+        if (s.rest && first.len>0) { put(&fields,"rest",num(s.ticks)); }
+        else { put(&fields,"ticks",num(s.ticks)); }
+        if (s.rest) {
+            if (first.len==0) { put(&fields,"rest","true"); }
+        } else {
+            put(&fields,"start",s.start); put(&fields,"end",s.end); put(&fields,"pressure",s.pressure);
+            if (first.len>0) {
+                if (s.id.len==0) { s.id=first; }
+                put(&fields,"id",json(s.id)); put(&fields,"tool",json(names.data[s.tool]));
+            } else { put(&fields,"tool",num(s.tool)); }
+        }
+        append(&stages,obj(fields));
+    }
+    return arr(stages);
+}
+// Read the same validated initial conditions as the button on this page.
+fn probe_drops(page: SitePage,key: []u8) []u8 {
+    let request: JsonIntResult=json_parse_int(parameter("--drops",""));
+    if (request.ok==0 || request.value<=0 || request.value>2147483647) { fail("Number drop groups from 1"); }
+    let group: i32=0; let taking: bool=false; let i: i32=0;
+    let result: Strings=strings();
+    let names: Strings=split("x y radius grip affinity"," ");
+    while (i<page.deposits.n) {
+        let d: Attrs=tag_attrs(page.deposits.data[i]); i=i+1;
+        if (has_attr(d,"pane")) {
+            if (taking) { break; }
+            if (eq(get_attr(d,"pane"),key)) { group=group+1; taking=group==request.value as i32; }
+        } else if (taking) {
+            let fields: Strings=strings(); let j: i32=0;
+            while (j<names.n) {
+                let name: []u8=names.data[j]; j=j+1;
+                put(&fields,name,cli_number(get_attr(d,name)));
+            }
+            append(&result,obj(fields));
+        }
+    }
+    if (!taking) { fail(tri("No such ui.start_drops group on ",key,cat(". Available groups: ",num(group)))); }
+    return arr(result);
+}
+fn probe(a: ReviewArgs) void {
+    let t: Trace=read_trace(a);
+    let s: SampleSite=sample_site(a);
+    let i: i32=selected_index(s,a.key);
+    let d: Attrs=tag_attrs(s.page.controls.data[i]);
+    let fields: Strings=strings();
+    put(&fields,"id",json(s.page.ids.data[i])); put(&fields,"recipe",native_attributes(d));
+    let params: Strings=split("grip rain slope drying"," ");
+    let overrides: Strings=strings(); let j: i32=0;
+    while (j<params.n) {
+        let name: []u8=params.data[j]; j=j+1;
+        let flag: []u8=cat("--",name);
+        if (option(flag)>0) {
+            let value: []u8=cli_number(parameter(flag,""));
+            check_range(value,field_bounds(name),flag);
+            put(&overrides,name,value);
+        }
+    }
+    if ((overrides.n>0 || option("--drops")>0) && checked_kind(d)!=11) { fail("Choose a condensation surface for rain options"); }
+    if (overrides.n>0) { put(&fields,"overrides",obj(overrides)); }
+    if (option("--drops")>0) { put(&fields,"drops",probe_drops(s.page,s.page.ids.data[i])); }
+    if (option("--summary")>0) { put(&fields,"summary","true"); }
+    put(&fields,"material",json(material_name(d))); put(&fields,"bindings",review_bindings(s.page,s.page.ids.data[i]));
+    put(&fields,"stages",encoded_stages(t,"")); put(&fields,"start",t.start); put(&fields,"end",t.end);
+    put(&fields,"sample",t.sample); put(&fields,"aspect",t.aspect);
+    _zag_println(sample_wasm(a,s,fields));
+}

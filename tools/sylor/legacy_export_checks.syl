@@ -1,0 +1,70 @@
+// Self-contained export and locality checks. Four panels are also suitable
+// as smoke inputs for the Linux stage. They carry no performance baseline.
+@import("legacy_checks.syl")
+
+fn boundary_mesh(n: i32) []u8 {
+    let b: Buf=buf();
+    let stride: i32=2; if (n>=65536) { stride=4; }
+    le_write(&b,n as i64,4); le_write(&b,9,4);
+    let i: i32=0;
+    while (i<n) {
+        let x: i64=1000; if (i<3) { x= -1000; }
+        le_write(&b,x,2); le_write(&b,0,2); le_write(&b,100,2);
+        i=i+1;
+    }
+    // Every unused vertex has a unique payload. Two faces with the same
+    // center and opposite winding must stay in input order.
+    i=0;
+    while (i<n) { le_write(&b,i as i64,4); i=i+1; }
+    le_write(&b,3,stride); le_write(&b,4,stride); le_write(&b,(n-1) as i64,stride);
+    le_write(&b,0,stride); le_write(&b,1,stride); le_write(&b,2,stride);
+    le_write(&b,2,stride); le_write(&b,1,stride); le_write(&b,0,stride);
+    return text(b);
+}
+
+fn check_boundary(file: []u8,n: i32) void {
+    let m: Mesh=read_mesh(read(file));
+    let stride: i32=2; if (n>=65536) { stride=4; }
+    ensure(m.stride==stride && m.vertices==n && m.indices==9,"Wrong index width or counts");
+    let indexes: []u8="012210345";
+    let i: i32=0;
+    while (i<9) {
+        ensure(vertex(&m,i)==at(indexes,i)-48,"Incorrectly ordered triangles");
+        i=i+1;
+    }
+    i=0;
+    while (i<n) {
+        let expected: i32=i;
+        if (i==5) { expected=n-1; }
+        if (i>5) { expected=i-1; }
+        ensure(le_read(m.raw,8+6*n+4*i,4)==expected,"Unstable vertex order");
+        i=i+1;
+    }
+}
+
+fn check_exports(root: []u8) void {
+    if (_zag_argc()>3) { usage_error("check-exports [NEW_SYNTHETIC_DIRECTORY]"); }
+    let dir: []u8=temporary();
+    let src: []u8=path(dir,"study data");
+    if (_zag_argc()==3) { src=full_path(_zag_arg(2)); }
+    run(cat("mkdir ",quote(src)));
+    write(path(src,"credits.txt"),"Synthetic Kintsura test panels and index-width fixtures. No study data.\n");
+    write(path(src,"base.bin"),panel_mesh(-20400,14000,20400,-13400,-3600));
+    write(path(src,"right.bin"),panel_mesh(-17800,5400,-8600,-7600,-1200));
+    write(path(src,"left.bin"),panel_mesh(8600,5400,17800,-7600,-1200));
+    write(path(src,"cortex.bin"),panel_mesh(-12400,17800,12400,1800,8800));
+    let names: Strings=split("hind.bin cranium.bin cast.bin"," ");
+    let i: i32=0;
+    while (i<3) { write(path(src,names.data[i]),boundary_mesh(65535+i)); i=i+1; }
+    let dst: []u8=path(dir,"ordered");
+    let exe: []u8=quote(_zag_arg(0));
+    run(tri(cat(exe," mesh-locality "),quote(src),cat(" ",quote(dst))));
+    i=0;
+    while (i<3) { check_boundary(path(dst,names.data[i]),65535+i); i=i+1; }
+    _zag_println("PASS 16-bit and 32-bit indices, stable ties, winding and unused vertices");
+    legacy_copy(path(src,"credits.txt"),dst);
+    let node: []u8=tri("KINTSURA_LEGACY=",exe," node ");
+    run(tri(node,quote(path(root,"tests/web_surface.mjs")),cat(" ",quote(dst))));
+    run(tri(node,quote(path(root,"tests/web_export.mjs")),cat(" ",quote(src))));
+    release_temporary(dir);
+}

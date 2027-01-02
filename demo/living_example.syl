@@ -1,0 +1,26 @@
+@import("living_afterglow.syl") as live
+@import("../zk/site.syl") as site
+@import("../zk/state.syl") as state
+
+fn frame(s: @borrows_mut *live.Controls, io: @borrows_mut *state.State,
+    x: f64, y: f64, down: i32) bool {
+    state.begin(io, x, y, down, 1.0 / 60.0);
+    live.begin(s, io.*.dt);
+    let fire: bool = live.button(s, io, 201, site.grass(), 0, 0.0, 0.0, 220.0, 88.0, 480.0, 160.0);
+    let second: bool = live.button(s, io, 202, site.frost(), 0, 240.0, 0.0, 220.0, 88.0, 480.0, 160.0);
+    return fire || second;
+}
+
+fn main() i32 {
+    let s: live.Controls = live.init(2, 28, 11);
+    let io: state.State = state.state_new();
+    let fresh: bool = frame(&s, &io, 0.0, 0.0, 0);
+    let pressed: bool = frame(&s, &io, 110.0, 44.0, 1);
+    let clicked: bool = frame(&s, &io, 110.0, 44.0, 0);
+    let glow: f64 = live.mean(&s, 201, 7);
+    let clear: f64 = live.mean(&s, 202, 7);
+    state.state_free(&io);
+    live.destroy(&s);
+    if (fresh || pressed || !clicked || glow <= 0.0 || clear != 0.0) { return 1; }
+    return 0;
+}

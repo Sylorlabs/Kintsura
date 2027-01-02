@@ -20,7 +20,7 @@ case "${1:-}" in
     *) echo "usage: $0 [--retained ASSETS [1080p] | --live ASSETS | --live-test ASSETS | --test [msaa] | --run ASSETS | --bench ASSETS | --stage ASSETS [adaptive]]" >&2; exit 2 ;;
 esac
 mkdir -p out
-"${ZNC:-../Sylor/zag-poc/znc}" "$src" --no-zagd --analyze-strict --dynamic \
+"${ZNC:-${ARCHIMEDES:-../Sylor/zag-poc/znc}}" "$src" --no-zagd --no-foreground-cache --analyze-strict --dynamic \
     --needed libEGL.so.1 --needed libGLESv2.so.2 $extra -o "$bin"
 if [ "${1:-}" != --live ]; then export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"; fi
 if [ "$#" -gt 0 ]; then exec "$bin" "$@"; fi

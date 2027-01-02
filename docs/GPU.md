@@ -103,7 +103,7 @@ Set `v.soft = true` on any material for local pressure and surface waves. Set `p
 
 Keep a `cadence.target(60.0)` budget per viewport and feed `cadence.sample(&budget, elapsed_ms, false)` after completed frames. Use true when measuring display intervals. Skip loads and idle gaps. Multiply the base viewport dimensions by `cadence.scale(&budget, moving)`. Reserve 1.5× capacity per dimension. The scale moves between 1, 1.25 and 1.5, with extra sampling restored at rest. This leaves the MSAA sample count, lighting model and all triangles intact. The stage benchmark defaults to a fixed resolution for comparable results.
 
-The optional command `python3 tools/mesh_locality.py "$ASSETS" out/ordered` groups nearby opaque triangles and reindexes their vertices. It checks oriented triangle identity and vertex attributes on every file. Only use for opaque models without order-dependent depth ties. Compare frame times on the target device before adopting the new order.
+The optional command `kintsura legacy mesh-locality "$ASSETS" out/ordered` groups nearby opaque triangles and reindexes their vertices. It checks oriented triangle identity and vertex attributes on every file. Only use for opaque models without order-dependent depth ties. Compare frame times on the target device before adopting the new order.
 
 ## Reproduce the full-detail run
 
@@ -111,7 +111,7 @@ Set `ASSETS` to the playground's `dist/assets` directory. For a separate checkou
 
 ```sh
 tests/run_surface.sh "$ASSETS"
-python3 tests/check_stage.py --require-fps 60
+kintsura legacy check-stage --require-fps 60
 ```
 
 The first command checks the controller, the GPU renderer with and without MSAA, the SDL event path and the output pixels. The stage test runs 8 warmup and 60 measured frames on the four full-resolution meshes at 720×420 with 4× MSAA, orbiting the camera and varying pressure and wave phase. The second command fails if 95% of the measured frames cannot fit within 16.67 ms each. Passing correctness checks alone says nothing about meeting this budget. The browser's Test FPS reports animation frame cadence including browser scheduling at the displayed canvas size, which is a different workload.

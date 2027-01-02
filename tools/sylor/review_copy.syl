@@ -1,0 +1,155 @@
+// Keep nearby instructions and headings in page order. Once a card closes,
+// discard its text if every control in it was outside the selected sample.
+@import("review_base.syl")
+
+struct CopyFrame {
+    tag: []u8, hidden: bool, closed: bool, boundary: bool, space: bool,
+    start: i32, count: i32, kept: i32, owner: i32
+}
+struct ControlCopy {
+    tag: []u8, hidden: bool, aria: []u8, label: Buf
+}
+struct Reading {
+    controls: *ControlCopy, ids: Strings, parts: Buf, items: Strings,
+    stack: *CopyFrame, depth: i32, count: i32, kept: i32
+}
+fn clean_copy(s: []u8) []u8 {
+    let b: Buf=buf(); let i: i32=0; let space: bool=false;
+    while (i<s.len) {
+        let c: i32=at(s,i);
+        if (c<=32 || c==127) { space=b.n>0; }
+        else {
+            if (space) { byte(&b,32); space=false; }
+            byte(&b,c);
+        }
+        i=i+1;
+    }
+    return text(b);
+}
+fn flush_copy(r: *Reading) void {
+    let item: []u8=clean_copy(text(r.*.parts));
+    if (item.len>0) { append(&r.*.items,tri("{\"text\":",json(item),"}")); }
+    r.*.parts.n=0;
+}
+fn omit_copy(xs: *Strings) void {
+    let marker: []u8="{\"omitted\":true}";
+    if (xs.*.n==0 || !eq(xs.*.data[xs.*.n-1],marker)) { append(xs,marker); }
+}
+fn close_copy(r: *Reading) void {
+    r.*.depth=r.*.depth-1;
+    let f: CopyFrame=r.*.stack[r.*.depth];
+    if (f.boundary) {
+        flush_copy(r);
+        if (f.count<r.*.count && f.kept==r.*.kept) {
+            r.*.items.n=f.start; omit_copy(&r.*.items);
+        }
+    } else if (f.space) { add(&r.*.parts," "); }
+}
+fn hidden_style(s: []u8) bool {
+    let rules: Strings=split(lower(s),";");
+    let i: i32=0;
+    while (i<rules.n) {
+        let rule: Strings=split(rules.data[i],":"); i=i+1;
+        if (rule.n==2) {
+            let key: []u8=trim(rule.data[0]);
+            let value: []u8=trim(replace(rule.data[1],"!important",""));
+            if ((eq(key,"display") && eq(value,"none")) || (eq(key,"visibility") && eq(value,"hidden"))) { return true; }
+        }
+    }
+    return false;
+}
+fn open_copy(r: *Reading, tag: []u8, raw: []u8) void {
+    let d: Attrs=parse_attrs(raw,true);
+    let key: []u8=get_attr(d,"data-kid");
+    let boundary: bool=key.len>0 || in_words(" address article aside blockquote br dd details div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr label li main nav ol p pre section summary table td th tr ul ",tag);
+    let space: bool=in_words(" a span option button ",tag);
+    if (boundary) { flush_copy(r); }
+    else if (space) { add(&r.*.parts," "); }
+    let hidden: bool=in_words(" head title script style noscript template iframe ",tag) || has_attr(d,"hidden") || hidden_style(get_attr(d,"style"));
+    let owner: i32=-1;
+    if (r.*.depth>0) {
+        let parent: CopyFrame=r.*.stack[r.*.depth-1];
+        if (parent.hidden || (parent.closed && !eq(tag,"summary"))) { hidden=true; }
+        owner=parent.owner;
+    }
+    let f: CopyFrame=CopyFrame{.tag=tag,.hidden=hidden,.closed=eq(tag,"details") && !has_attr(d,"open"),
+        .boundary=boundary,.space=space,.start=r.*.items.n,.count=r.*.count,.kept=r.*.kept,.owner=owner};
+    if (key.len>0) {
+        r.*.count=r.*.count+1;
+        let i: i32=position(r.*.ids,key);
+        f.owner=-1;
+        if (in_words(" button label a ",tag)) { f.owner=i; if (i<0) { f.owner=-2; } }
+        if (i>=0) {
+            let aria: []u8="null";
+            if (has_attr(d,"aria-label")) { aria=json(get_attr(d,"aria-label")); }
+            r.*.controls[i]=ControlCopy{.tag=tag,.hidden=hidden,.aria=aria,.label=buf()};
+            r.*.kept=r.*.kept+1;
+            append(&r.*.items,tri("{\"id\":",json(key),"}"));
+        }
+    }
+    if (eq(tag,"br") && f.owner>=0 && !hidden) { add(&r.*.controls[f.owner].label," "); }
+    if (in_words(" area base br col embed hr img input link meta param source track wbr ",tag) || ends(raw,"/")) { return; }
+    if (r.*.depth>=2048) { fail("Review supports up to 2048 nested elements"); }
+    r.*.stack[r.*.depth]=f; r.*.depth=r.*.depth+1;
+}
+fn reading_order(html: []u8, ids: Strings) Reading {
+    let r: Reading=Reading{.controls=_zag_malloc(@sizeOf[ControlCopy]()*ids.n) as *ControlCopy,
+        .ids=ids,.parts=buf(),.items=strings(),.stack=_zag_malloc(@sizeOf[CopyFrame]()*2048) as *CopyFrame,
+        .depth=0,.count=0,.kept=0};
+    let i: i32=0;
+    while (i<html.len) {
+        let j: i32=seek(html,i,"<");
+        if (j<0) { j=html.len; }
+        if (i<j && r.depth>0) {
+            let f: CopyFrame=r.stack[r.depth-1];
+            if (!f.hidden && !f.closed) {
+                let data: []u8=html_text(html[i..j]);
+                if (f.owner>=0) { add(&r.controls[f.owner].label,data); }
+                if (f.owner==-1) { add(&r.parts,data); }
+            }
+        }
+        if (j==html.len) { break; }
+        if (starts(html,j,"<!--")) {
+            let end: i32=seek(html,j+4,"-->");
+            if (end<0) { fail("Unterminated HTML comment"); }
+            i=end+3; continue;
+        }
+        let closing: bool=at(html,j+1)==47;
+        let a: i32=j+1; if (closing) { a=a+1; }
+        if (!word(at(html,a))) { i=a; continue; }
+        let b: i32=word_end(html,a);
+        while (at(html,b)==45 || at(html,b)==58) { b=word_end(html,b+1); }
+        let tag: []u8=lower(html[a..b]);
+        let end: i32=tag_end(html,b); i=end+1;
+        if (closing) {
+            let k: i32=r.depth-1;
+            while (k>=0 && !eq(r.stack[k].tag,tag)) { k=k-1; }
+            if (k>=0) { while (r.depth>k) { close_copy(&r); } }
+        } else if (eq(tag,"script") || eq(tag,"style")) {
+            let stop: []u8=tri("</",tag,">");
+            let z: i32=seek(html,i,stop);
+            if (z<0) { fail(cat("Unclosed ",tag)); }
+            i=z+stop.len;
+        } else { open_copy(&r,tag,html[b..end]); }
+    }
+    while (r.depth>0) { close_copy(&r); }
+    flush_copy(&r);
+    if (r.kept!=ids.n) { fail("Could not locate selected controls in page order"); }
+    return r;
+}
+fn reading_context(r: Reading) []u8 {
+    let items: Strings=strings();
+    let i: i32=0;
+    while (i<r.items.n) {
+        let keep: bool=i<8 || i>=r.items.n-8;
+        let j: i32=i-5;
+        while (!keep && j<=i+5) {
+            if (starts(r.items.data[j],0,"{\"id\":")) { keep=true; }
+            j=j+1;
+        }
+        if (!keep || starts(r.items.data[i],0,"{\"omitted\"")) { omit_copy(&items); }
+        else { append(&items,r.items.data[i]); }
+        i=i+1;
+    }
+    return arr(items);
+}

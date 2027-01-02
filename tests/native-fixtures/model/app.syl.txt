@@ -1,0 +1,4 @@
+pub fn settle(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    if (action == 1) { return value + 13 * amount + coverage; }
+    return value - 3 * amount - wetness;
+}

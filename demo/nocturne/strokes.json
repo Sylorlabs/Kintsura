@@ -1,0 +1,9 @@
+[
+  {"rest": 10},
+  {"id": "grass", "ticks": 30, "at": [0.5,0.5], "pressure": 0.8},
+  {"rest": 120},
+  {"id": "velvet", "ticks": 15, "start": [0.18,0.53], "end": [0.82,0.51], "pressure": 0.35},
+  {"id": "velvet", "ticks": 1, "at": [0.5,0.5], "tool": "paint"},
+  {"id": "grass", "ticks": 2, "at": [0.5,0.5], "tool": "erase"},
+  {"id": "velvet", "ticks": 1, "at": [0.5,0.5], "pressure": 0}
+]

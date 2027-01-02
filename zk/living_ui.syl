@@ -1,0 +1,15 @@
+// Full Kintsura UI adapter. Only this entry point brings in the window
+// host. A custom rule can instead use node with its own regular button.
+@import("living_buttons.syl")
+@import("../zk.syl") as zk
+@import("site.syl") as site
+
+// Declare a standard zk.button and track its material under the same key.
+// Layout, accessibility and appearance remain under the app's zk theme.
+pub fn control(s: @borrows_mut *Controls, ui: @borrows_mut *zk.Ui, tag: i32,
+    title: @borrows []u8, style: zk.Btn, recipe: site.Finish, tool: i32) bool {
+    zk.key(ui, tag);
+    let action: bool = zk.button(ui, title, style);
+    let tapped: bool = node(s, &ui.*.io, &ui.*.rc, zk.last(ui), tag, recipe, tool);
+    return action && tapped;
+}

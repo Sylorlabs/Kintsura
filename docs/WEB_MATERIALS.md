@@ -1,6 +1,6 @@
 # Web materials
 
-Run `python3 tools/export_web.py path/to/models path/to/empty/kit` from the toolkit root. The first argument is the directory with cranium.bin, cortex.bin, hind.bin, cast.bin, base.bin, left.bin, right.bin and credits.txt. Publish the entire output directory unchanged. Serve over HTTP with JavaScript MIME for .mjs. Link kit/credits.txt for mesh attribution. No bundler, compiler or image generator needed.
+Run `kintsura legacy export-web path/to/models path/to/empty/kit` from the toolkit root. The first argument is the directory with cranium.bin, cortex.bin, hind.bin, cast.bin, base.bin, left.bin, right.bin and credits.txt. Publish the entire output directory unchanged. Serve over HTTP with JavaScript MIME for .mjs. Link kit/credits.txt for mesh attribution. The prebuilt CLI uses the checked-in material assets. See [the developer commands](LEGACY_TOOLS.md) to rebake them.
 
 ```js
 import {materials, mountMaterial, mountPaint, mountControls} from './kit/materials.mjs';

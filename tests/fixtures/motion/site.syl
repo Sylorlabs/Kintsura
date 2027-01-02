@@ -1,0 +1,17 @@
+@import("../../../zk/site.syl") as ui
+@import("../../../zk/finishes.syl") as studio
+
+pub fn main() i32 {
+    ui.page("Kintsura · Motion", "Stir the crust. Pull a thread through both liquids.", "en");
+    ui.model("review","choose",0);
+    ui.layer("flow");
+    ui.button("magma", "Magma", "magma", studio.magma());
+    ui.button("honey", "Wild honey", "honey", studio.honey());
+    // Remove both ambient swell and fine capillary waves. This fixture
+    // measures the visible wake that remains after the hand leaves.
+    ui.button("water", "Spring water", "water", ui.current(ui.water(), 0.0, 1.0, 1.0));
+    ui.end_layer();
+    ui.end_model();
+    ui.end_page();
+    return 0;
+}

@@ -1,0 +1,8 @@
+[
+  {"id": "meadow", "ticks": 30, "at": [0.5, 0.5], "pressure": 0.4},
+  {"rest": 120},
+  {"id": "lagoon", "ticks": 30, "at": [0.5, 0.5], "pressure": 1.0},
+  {"id": "meadow", "ticks": 16, "start": [0.15, 0.6], "end": [0.85, 0.4], "tool": "paint"},
+  {"id": "lagoon", "ticks": 16, "start": [0.15, 0.4], "end": [0.85, 0.6], "tool": "brush"},
+  {"id": "meadow", "ticks": 15, "at": [0.5, 0.5], "tool": "erase"}
+]

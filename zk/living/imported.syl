@@ -1,0 +1,8 @@
+// The demonstration shell's own safety catch is outside a project's pair
+// of imported buttons. A legacy app-wide rule must not take it over.
+pub fn living_apply(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    if (kind == 1) { return living_default(kind, dt, time, u, v, touch, press, memory); }
+    return living_unit(living_rule(kind, dt, time, u, v, touch, press, memory));
+}

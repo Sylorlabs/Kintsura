@@ -1,0 +1,91 @@
+// Exercise the source authors actually receive. One module per snippet keeps
+// a copied recipe from relying on another snippet in the same catalogue.
+@import("web_test_base.syl")
+
+fn example_button(html: []u8,key: []u8) []u8 {
+    let id: []u8=tri("data-kid=\"",key,"\"");
+    require_web(count_of(html,id)==1,cat("expected one Atelier button with ID ",key));
+    let start: i32=seek(html,0,id);
+    return html[start..tag_end(html,start)];
+}
+
+// Turf is a presentation choice on two cards. It belongs around the
+// constructor in the displayed call, outside the recipe itself.
+fn check_example_card(gallery: []u8,key: []u8,example: []u8,expression: []u8) bool {
+    let button: []u8=example_button(gallery,key);
+    let attrs: Attrs=tag_attrs(button);
+    same(get_attr(attrs,"recipe"),key,cat("Atelier recipe for button ",key));
+    let start: i32=seek(gallery,0,button);
+    let end: i32=seek(gallery,start,"</article>");
+    require_web(end>start,cat("incomplete Atelier card for ",key));
+    let card: []u8=gallery[start..end];
+    let marker: []u8=tri("data-recipe-source=\"",key,"\">");
+    let a: i32=cut(card,marker)+marker.len;
+    let z: i32=seek(card,a,"</code>");
+    require_web(z>a,cat("missing Atelier source for ",key));
+    same(html_text(card[a..z]),example,cat("Atelier source and catalog example for ",key));
+    let turf: bool=has_attr(attrs,"turf");
+    if (turf) { expression=tri("ui.turf(",expression,")"); }
+    has(card,tri("<code>",expression,"</code>"));
+    return turf;
+}
+
+fn web_examples(t: WebTest,comparison: []u8) void {
+    build_fixture(t,"","");
+    let gallery: []u8=read(path(t.site,"index.html"));
+    let cli: []u8=tri("cd ",quote(t.app),cat(" && ",t.cli));
+    let catalog: JsonDocument=json_doc(web_result(t,cat(cli," catalog --json"),""));
+    let copies: []u8=web_result(t,cat(cli," catalog --copies"),"");
+    let n: i32=json_value_at(catalog,catalog.root).child_count;
+    require_web(n==25 && count_of(gallery,"data-kid=\"")==n && count_of(gallery,"data-recipe-source=\"")==n,
+        "expected 25 catalogue entries, Atelier buttons and source panels");
+
+    // This second project contains only the public UI with its named
+    // constructors removed. Leave the installed and vendored kits untouched.
+    let work: []u8=path(t.work,"examples");
+    ensure(path(work,"vendor/kintsura/zk"));
+    let module: []u8="vendor/kintsura/zk/site.syl";
+    let ui: []u8=read(path(t.app,module));
+    let header: []u8=tri("@import(\"",module,"\") as ui\n");
+    require_web(count_of(syl_code(copies),"@import")==1 && contains(copies,header),
+        "catalog --copies should import only the project UI");
+    write(path(work,"copies.syl"),copies);
+    let head: Buf=buf(); add(&head,header); add(&head,"@import(\"copies.syl\") as local\n");
+    let body: Buf=buf(); add(&body,"fn main() i32 {\n");
+    let names: Strings=strings();
+    let i: i32=0;
+    while (i<n) {
+        let item: i32=at_index(catalog,catalog.root,i); i=i+1;
+        let key: []u8=member_text(catalog,item,"name");
+        require_web(simple_id(key) && position(names,key)<0,cat("invalid or duplicate catalogue name ",key));
+        append(&names,key);
+        let example: []u8=member_text(catalog,item,"example");
+        let alias: []u8=member_text(catalog,item,"alias");
+        if (eq(alias,"ui")) { ui=insert(ui,member_text(catalog,item,"recipe"),""); }
+
+        let expression: []u8=tri(alias,".",cat(key,"()"));
+        same(member_text(catalog,item,"expression"),expression,cat("catalog expression for ",key));
+        let turf: bool=check_example_card(gallery,key,example,expression);
+
+        lacks(syl_code(example),"@import");
+        let file: []u8=tri("sample_",key,".syl");
+        write(path(work,file),tri(header,example,"\n"));
+        add(&head,tri("@import(\"",file,"\") as sample_")); add(&head,cat(key,"\n"));
+        let call: []u8=tri("sample_",key,tri(".",key,"()"));
+        add(&body,tri("    if (!same_Finish(",call,tri(", local.",key,"())) {\n")));
+        add(&body,tri("        _zag_eprintln(\"Catalog example differs from --copies for ",key,"\"); return 1;\n    }\n"));
+        if (turf) { call=tri("ui.turf(",call,")"); }
+        add(&body,tri("    ui.button(\"",key,"\", \"\", \"")); add(&body,tri(key,"\", ",cat(call,");\n")));
+    }
+    lacks(syl_code(ui),"() Finish {");
+    write(path(work,module),ui);
+    add(&body,"    return 0;\n}\n");
+    write(path(work,"main.syl"),tri(text(head),comparison,text(body)));
+    let rebuilt: []u8=normalize_numbers(page_program(find_compiler(t.root),work,work,"main.syl"));
+    i=0;
+    while (i<n) {
+        let key: []u8=names.data[i]; i=i+1;
+        same(example_button(rebuilt,key),example_button(gallery,key),cat("Atelier material attributes for ",key));
+    }
+    _zag_println(cat(num(n)," standalone Atelier examples and catalog copies matched without named presets"));
+}

@@ -1,0 +1,101 @@
+// Read the host's screenshot format (1280x800, 8-bit RGBA) and recover
+// filtered scanlines. Pixel checks run outside all benchmark measurements.
+@import("web_png.syl")
+
+fn native_abs(x: i32) i32 {
+    if (x<0) { return 0-x; }
+    return x;
+}
+
+fn paeth(a: i32, b: i32, c: i32) i32 {
+    let da: i32=native_abs(b-c);
+    let db: i32=native_abs(a-c);
+    let dc: i32=native_abs(a+b-2*c);
+    if (da<=db && da<=dc) { return a; }
+    if (db<=dc) { return b; }
+    return c;
+}
+
+fn screenshot_pixels(file: []u8) ZlibInflateResult {
+    let png: []u8=read(file);
+    if (png.len<45 || png.len>8388608 || png_word(png,0)!=2303741511 || png_word(png,4)!=218765834 ||
+        !starts(png,12,"IHDR") || png_word(png,16)!=1280 || png_word(png,20)!=800 ||
+        png[24]!=8 || png[25]!=6 || png[26]!=0 || png[27]!=0 || png[28]!=0) {
+        fail(cat("Expected 1280x800 RGBA screenshot ",file));
+    }
+    let z: Buf=buffer(png.len);
+    let i: i32=8;
+    while (i+12<=png.len) {
+        let n: i64=png_word(png,i);
+        if (n>(png.len-i-12) as i64) { fail(cat("Truncated screenshot ",file)); }
+        let end: i32=i+8+n as i32;
+        if (checksum_crc32(png[i+4..end])!=png_word(png,end)) { fail(cat("Corrupt screenshot ",file)); }
+        if (starts(png,i+4,"IDAT")) { add(&z,png[i+8..end]); }
+        i=end+4;
+    }
+    if (i!=png.len || !starts(png,png.len-8,"IEND")) { fail(cat("Incomplete screenshot ",file)); }
+    let rgba: ZlibInflateResult=zlib_inflate(text(z),4096800);
+    _zag_free(z.bytes as *i8); _zag_str_free(png);
+    if (rgba.error!=ZlibInflateError.none || rgba.bytes.len!=4096800) { fail(cat("Corrupt image ",file)); }
+    let p: *u8=rgba.bytes.data;
+    let y: i32=0;
+    while (y<800) {
+        let row: i32=y*5121;
+        let filter: i32=p[row] as i32;
+        if (filter>4) { fail(cat("Invalid PNG filter ",file)); }
+        let j: i32=row+1;
+        while (j<row+5121 && filter>0) {
+            let a: i32=0; let b: i32=0; let c: i32=0;
+            if (j>=row+5) { a=p[j-4] as i32; }
+            if (y>0) {
+                b=p[j-5121] as i32;
+                if (j>=row+5) { c=p[j-5125] as i32; }
+            }
+            let value: i32=a;
+            if (filter==2) { value=b; }
+            if (filter==3) { value=(a+b)/2; }
+            if (filter==4) { value=paeth(a,b,c); }
+            p[j]=((p[j] as i32)+value) as u8;
+            j=j+1;
+        }
+        y=y+1;
+    }
+    return rgba;
+}
+
+struct PixelDelta { worst_sum: i32, peak: i32, large: i32, changed: i32 }
+
+fn pixel_delta(a: *u8,b: *u8,x: i32,y: i32,w: i32,h: i32,settings: bool) PixelDelta {
+    let d: PixelDelta=PixelDelta{.worst_sum=0,.peak=0,.large=0,.changed=0};
+    let k: i32=0;
+    while (k<3) {
+        let sum: i32=0;
+        let row: i32=y;
+        while (row<y+h) {
+            let i: i32=row*5121+1+x*4+k;
+            let col: i32=x;
+            while (col<x+w) {
+                if (!settings || row<562 || row>=586 || col<648 || col>=1140) {
+                    let delta: i32=native_abs((a[i] as i32)-(b[i] as i32));
+                    if (delta>d.peak) { d.peak=delta; }
+                    if (delta>=16) { d.large=d.large+1; }
+                    if (delta>0) { d.changed=d.changed+1; }
+                    sum=sum+delta;
+                }
+                i=i+4; col=col+1;
+            }
+            row=row+1;
+        }
+        if (sum>d.worst_sum) { d.worst_sum=sum; }
+        k=k+1;
+    }
+    return d;
+}
+
+fn compare_screenshots(ref: []u8, candidate: []u8) PixelDelta {
+    let a: ZlibInflateResult=screenshot_pixels(ref);
+    let b: ZlibInflateResult=screenshot_pixels(candidate);
+    let d: PixelDelta=pixel_delta(a.bytes.data,b.bytes.data,0,0,1280,800,ends(ref,"settings.png"));
+    zlib_inflate_free(&a); zlib_inflate_free(&b);
+    return d;
+}

@@ -3,12 +3,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p out
-"${ZNC:-../Sylor/zag-poc/znc}" tests/cadence.syl --no-zagd --analyze-strict -o out/test-cadence
+export ZNC="${ARCHIMEDES:-${ZNC:-$PWD/out/toolchain-fields/archimedes}}"
+"$ZNC" tests/cadence.syl --no-zagd --no-foreground-cache --analyze-strict -o out/test-cadence
 out/test-cadence
 demo/build_gpu.sh --test msaa
 if [ "$#" -gt 0 ]; then
     demo/build_gpu.sh --live-test "$1"
     demo/build_gpu.sh --stage "$1" >out/stage.log
     cat out/stage.log
-    python3 tests/check_stage.py
+    tools/legacy.sh check-stage
 fi

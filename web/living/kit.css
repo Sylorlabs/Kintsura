@@ -1,0 +1,136 @@
+/* Only the material backing is painted. Text, focus and semantics are DOM. */
+.k-layer { position:relative; isolation:isolate; display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); }
+.k-plane { pointer-events:none; position:absolute; z-index:0; top:0; left:0; width:100%; height:100%; display:block; }
+.k-material {
+  --k-radius:17px; border:0; border-radius:var(--k-radius); position:relative;
+  display:grid; place-items:center; width:100%; box-sizing:border-box; min-height:76px; min-width:0; padding:1rem;
+  cursor:pointer; user-select:none; -webkit-user-select:none;
+  background:#2b5028; color:white; font:inherit; font-weight:600; line-height:1.3;
+  -webkit-tap-highlight-color:transparent;
+}
+.k-material[hidden] {display:none}
+.k-layer[data-k-pan] .k-material {cursor:grab;touch-action:pinch-zoom}
+.k-layer[data-k-pan] .k-material:active {cursor:grabbing}
+.k-magnify {display:inline-flex;gap:1px;border-radius:30px;align-items:center;box-sizing:border-box;
+  background:var(--k-tools,#eee);color:var(--k-tools-ink,#292a28);padding:3px}
+.k-magnify button {appearance:none;display:grid;place-items:center;min-width:36px;min-height:36px;
+  font:inherit;line-height:1;color:inherit;cursor:pointer;border:0;border-radius:24px;background:none}
+.k-magnify button[data-zoom=pan] {font-size:14px;padding:0 14px}
+.k-magnify button[data-zoom=out],.k-magnify button[data-zoom=in] {font-size:22px}
+.k-magnify button[data-zoom=reset] {min-width:50px;font:14px/1.2 ui-monospace,monospace}
+.k-magnify button:disabled {opacity:.42;cursor:default}
+.k-magnify button:hover:not(:disabled) {background:var(--k-tools-hover,#ddd)}
+.k-magnify button[aria-pressed=true] {background:var(--k-accent,#174534);color:var(--k-accent-ink,#fff)}
+.k-closeup:not([hidden]) {display:inline-grid;place-items:center}
+.k-closeup {width:40px;height:40px;border:0;border-radius:50%;cursor:zoom-in;padding:0;
+  background:var(--k-tools,#eee);color:var(--k-tools-ink,#292a28)}
+.k-study {width:min(95vw,max(290px,calc((100dvh - 9.5rem)*var(--k-aspect))));max-width:96vw;
+  max-height:96dvh;box-sizing:border-box;border:0;padding:0 1rem;margin:auto;
+  background:#faf9f4;color:#282820;border-radius:24px;overscroll-behavior:contain;
+  box-shadow:0 12px 60px #0e120d52;font:400 15px/1.4 system-ui,sans-serif}
+.k-study::backdrop {background:rgb(14 16 12 / .8)}
+.k-study-title,.k-study-controls {display:flex;align-items:center;gap:.65rem;padding:.83rem .12rem}
+.k-study-title strong {font-size:1.22rem;letter-spacing:-.03em;font-weight:550;margin-right:auto}
+.k-study-title button {display:flex;align-items:center;gap:.5rem;cursor:pointer;
+  border:1px solid #28282038;border-radius:30px;color:inherit;font:inherit;background:transparent;
+  padding:.43rem .84rem;min-height:38px}
+.k-study-title [data-dismiss] {background:#282820;color:#fff}
+.k-study-title [data-dismiss] span {font-size:20px;line-height:.8}
+.k-study-stage {position:relative;width:100%;aspect-ratio:var(--k-aspect);isolation:isolate}
+.k-study-stage>.k-material {position:relative;width:100%;height:100%;margin:0;min-height:0;padding:0;box-sizing:border-box}
+.k-study-stage>.k-material>span {position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+.k-study-stage>.k-material::before {box-shadow:none}
+.k-study-controls {justify-content:space-between;flex-wrap:wrap}
+.k-study-controls .k-tools {margin:0}
+.k-study button:focus-visible,.k-closeup:focus-visible {outline:3px solid var(--k-focus,#1e643d);outline-offset:2px}
+@media (max-width:540px) {
+  .k-study {padding:0 .58rem;border-radius:18px}
+  .k-study-title {gap:.39rem;flex-wrap:wrap}
+  .k-study-title strong {font-size:1rem}
+  .k-study-title button {font-size:.84rem;padding:.43rem .6rem}
+  .k-study-controls {justify-content:center}
+}
+[data-k-show][hidden] {display:none!important}
+.k-ready .k-material { background:transparent !important; }
+/* The plane precedes the positioned controls in DOM order. Let an
+   author's badges, overlapping siblings and z-index keep their order. */
+.k-material.k-local { isolation:isolate; }
+.k-material.k-local>.k-tile {position:absolute;z-index:-1;display:block;pointer-events:none;
+  max-width:none;max-height:none;min-width:0;min-height:0;padding:0;border:0;margin:0;}
+.k-material::before { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  box-shadow:inset 0 1px 1px #ffffff50, inset 0 -3px 8px #12190732, 0 3px 7px #2835091c;
+  transition:box-shadow .18s ease; }
+.k-material:hover::before { box-shadow:inset 0 0 0 1px #f5f8f6b0,0 3px 11px #182c162a; }
+.k-material:focus-visible {outline:3px solid var(--k-focus,#1e643d);outline-offset:4px}
+.k-material:active::before {box-shadow:inset 0 3px 18px #132502ab}
+.k-material:where(button,a,label)>span { position:relative; pointer-events:none; max-width:100%; box-sizing:border-box;
+  overflow-wrap:anywhere; padding:.42em 1.05em; border-radius:2em; background:var(--k-label,#0d1f11bd);
+  color:var(--k-label-ink,#fff); text-shadow:0 1px 3px #0006; }
+.k-material[aria-disabled=true]>span {color:#dee5e7;background:#314553;}
+:where(button[data-command="settings"]) {padding:.56rem 1rem; border-radius:2em; font:inherit;
+  color:inherit; border:1px solid currentColor; cursor:pointer; background:transparent}
+:where(.k-tools + button[data-command="settings"]) {margin:.45rem 0 .45rem .45rem}
+.k-toggle {display:inline-flex;gap:.65rem;align-items:center;cursor:pointer}
+.k-toggle input { margin:0;appearance:none;width:2.55rem;height:1.48rem;padding:.2rem;background:#c7cfc2;border-radius:2rem;cursor:pointer; }
+.k-toggle input::before { content:"";display:block;background:white;width:1.08rem;height:1.08rem;border-radius:1rem;box-shadow:0 1px 2px #0003;transition:transform .18s ease;}
+.k-toggle input:checked {background:var(--k-accent,#246a47)}
+.k-toggle input:checked::before {transform:translateX(1.07rem)}
+.k-field {display:grid;gap:.5rem;min-width:0}
+.k-field input {min-width:0; padding:.8rem 1rem; font:inherit; color:var(--k-input-ink,#202f23); border:1px solid #c8d0c6; background:var(--k-input,#fff);border-radius:.65rem;}
+.k-tools {display:inline-flex;flex-wrap:wrap;gap:.25rem;padding:4px;border-radius:2rem;background:var(--k-tools,#ebeee8);color:var(--k-tools-ink,#202f23)}
+.k-tools button,.k-settings button,.k-default-settings {border:none;cursor:pointer;color:inherit;font:inherit;background:transparent}
+.k-tools button {border-radius:2rem;min-height:2.1rem;padding:.42rem .9rem;}
+.k-tools [aria-pressed="true"] {background:var(--k-accent,#246a47);color:var(--k-accent-ink,#fff);}
+.k-tools button:not([aria-pressed=true]):hover {background:var(--k-tools-hover,#fff9)}
+.k-value {color:inherit}
+.k-settings {color:#202f23; border:1px solid #c8d0c6; padding:1.75rem; background:#fcfcf8;border-radius:1.3rem;box-sizing:border-box; width:min(26rem,calc(100vw - 2rem));max-height:calc(100dvh - 3rem);font:14px/1.45 system-ui,sans-serif;box-shadow:0 16px 70px #1113;}
+.k-settings::backdrop {background:#07190772}
+.k-settings .k-close {position:absolute;top:.8rem;right:.8rem; border-radius:50%; width:2.5rem; height:2.5rem; font-size:1.5rem;background:#e8ede7;}
+.k-settings small {font-size:.67rem;letter-spacing:.16em; font-weight:650;}
+.k-settings h2 {font:normal 1.9rem Georgia,serif; margin:.4rem 0 0;}
+.k-settings fieldset {display:flex; flex-direction:column; gap:12px; border:0; margin:1.35rem 0; padding:0;}
+.k-settings legend {font-weight:bold; margin-bottom:.55rem;}
+.k-settings label {display:flex;gap:.5rem;align-items:flex-start;cursor:pointer;border-radius:10px;background:#eef1e9;padding:.75rem;}
+.k-settings span {font-size:13px;color:#495845}
+.k-settings span b {display:block;color:#1e3522;margin-bottom:2px;}
+.k-settings input {accent-color:var(--k-accent,#246a47)}
+.k-settings label.k-option {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;background:none;padding:.25rem 0;font-size:.875rem}
+.k-option select {font:inherit;color:inherit;background:#fff;border:1px solid #cdd1c6;border-radius:.4rem;padding:.45rem;max-width:100%}
+.k-settings dl {column-gap:1rem;overflow-wrap:anywhere}
+.k-settings dl dd {max-width:12rem}
+.k-settings .k-restore {color:#204d2b;text-decoration:underline;text-underline-offset:3px;padding:.5rem 0;}
+.k-settings details {padding-top:1rem;border-top:1px solid #c8d0c6;margin-top:.75rem}
+.k-settings summary {cursor:pointer}
+.k-settings dl {display:grid;grid-template-columns:1fr auto;font-size:13px; row-gap:.33rem}
+.k-settings dd {font-variant-numeric:tabular-nums;margin:0;text-align:right}
+.k-economy-hint {display:block;font-size:.72rem;opacity:.82}
+.k-software {font:13px/1.4 system-ui,sans-serif;}
+@media(forced-colors:active) {
+  .k-plane,.k-material.k-local>.k-tile{display:none}
+  .k-material {outline:1px solid ButtonText;}
+  .k-toggle input {appearance:auto}
+  .k-toggle input:before {display:none}
+  .k-tools [aria-pressed=true] {outline:2px solid Highlight}
+}
+@media(prefers-reduced-motion:reduce){.k-material::before,.k-toggle input::before {transition:none}}
+
+.k-material input[type=range] {position:relative;accent-color:#f8ffea;width:90%;cursor:ew-resize;min-height:1.7rem}
+a.k-material {text-underline-offset:.16em}
+.k-material:not(button,a) {cursor:auto;user-select:text;-webkit-user-select:text}
+.k-material:not(button,a)>* {z-index:1}
+.k-value output {font-weight:600;font-variant-numeric:tabular-nums}
+
+/* Automatic defaults yield to site.css, including a plain button selector.
+   Explicit choices only affect Brush on material buttons. */
+:where(.k-material) {touch-action:var(--k-brush-touch,pan-y pinch-zoom)}
+:where([data-kintsura-brush-touch="auto"] button.k-material[data-k-drag]) {
+  touch-action:var(--k-brush-touch,pinch-zoom);
+}
+[data-kintsura-tool="brush"][data-kintsura-brush-touch="draw"] button.k-material[data-kid] {
+  touch-action:pinch-zoom !important;
+}
+[data-kintsura-tool="brush"][data-kintsura-brush-touch="scroll"] button.k-material[data-kid] {
+  touch-action:pan-y pinch-zoom !important;
+}
+[data-kintsura-tool="paint"] :is(button,a).k-material,
+[data-kintsura-tool="erase"] :is(button,a).k-material {touch-action:pinch-zoom;cursor:crosshair}

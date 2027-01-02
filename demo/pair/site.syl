@@ -1,0 +1,48 @@
+@import("../../zk/site.syl") as ui
+
+// The first number is the family. The two colors are surface and pigment.
+// Run "catalog" for more families. You can replace either function entirely.
+pub fn sample_a() ui.Finish {
+    let f: ui.Finish = ui.surface(0, "#397D54", "#FFE085");
+    f.wind = 0.62;
+    return f;
+}
+
+pub fn sample_b() ui.Finish {
+    let f: ui.Finish = ui.surface(4, "#22697F", "#BDF5DE");
+    f.wind = 0.38;
+    f.roughness = 0.08;
+    return f;
+}
+
+pub fn main() i32 {
+    ui.page("Swatchbook", "Two interactive surfaces built with Sylor.", "en");
+    ui.html("<main><header>");
+    ui.heading("Swatchbook");
+    ui.settings();
+    ui.html("</header>");
+    // These two buttons both send actions to count() in app.syl.
+    // Keep them and their readout inside the model in all three hosts.
+    ui.model("samples", "count", 0);
+    // Connect a finish to the model in all three hosts with
+    // ui.bind("meadow", "wind", "breeze");
+    // and in app.syl add pub fn breeze(n: i32) f64 { return (n as f64) * 0.01; }
+    // For a direct website slider use ui.adjust("meadow", "wind", "Wind");
+    // outside the layer instead. Try "strand_width", "taper" or "tip_color".
+    // This instruction also appears in the desktop and game panels.
+    // If pressure matters, name the surface, range and result here.
+    ui.guide("Drag to brush the surface. Choose Paint to add color or Erase to lift it.");
+    ui.tools();
+    ui.layer("workbench");
+    ui.button("meadow", "Meadow", "sample_a", sample_a());
+    ui.button("lagoon", "Lagoon", "sample_b", sample_b());
+    ui.end_layer();
+    ui.html("<footer>");
+    ui.paragraph("Click in Brush, or press Enter or Space to count a sample.");
+    ui.readout("Activations");
+    ui.html("</footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

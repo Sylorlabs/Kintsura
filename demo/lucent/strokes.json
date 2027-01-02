@@ -1,0 +1,13 @@
+[
+  {"id":"lagoon", "ticks":4,  "at":[0.5,0.5], "pressure":0.2499999},
+  {"id":"lagoon", "ticks":12, "start":[0.18,0.5], "end":[0.82,0.5], "pressure":0.25},
+  {"id":"ember",  "ticks":12, "start":[0.18,0.5], "end":[0.82,0.5], "pressure":0.7499999},
+  {"id":"lagoon", "ticks":16, "start":[0.56,0.23], "end":[0.44,0.77], "pressure":0.75},
+  {"rest":60},
+  {"id":"lagoon", "ticks":4,  "at":[0.5,0.5], "pressure":0.50},
+  {"id":"ember",  "ticks":8,  "at":[0.5,0.5], "pressure":1.0},
+  {"id":"lagoon", "ticks":10, "start":[0.24,0.25], "end":[0.76,0.75], "tool":"paint"},
+  {"id":"lagoon", "ticks":10, "at":[0.5,0.5], "tool":"erase"},
+  {"id":"ember",  "ticks":1,  "at":[0.5,0.5], "pressure":0.0},
+  {"rest":30}
+]

@@ -1,0 +1,44 @@
+@import("web_contract.syl")
+@import("families.syl")
+
+fn control_tag(d: Attrs) i32 {
+    if (!has_attr(d,"kind")) { return 0; }
+    return (_zag_str_to_i64(get_attr(d,"kind")) as i32)>>8;
+}
+fn material_name(d: Attrs) []u8 {
+    let result: []u8=family_name(checked_kind(d));
+    let backing: []u8=get_attr(d,"backing");
+    if (backing.len>0 && !eq(backing,"0")) { result=tri(result," over ",family_name(_zag_str_to_i64(backing) as i32)); }
+    if (has_attr(d,"photo")) {
+        let depth: []u8=get_attr(d,"depth");
+        if (ends(depth,".0")) { depth=depth[0..depth.len-2]; }
+        result=cat(tri(result," over ",get_attr(d,"photo")),tri(" · depth ",depth," px"));
+    }
+    let tag: i32=control_tag(d);
+    if (tag>0) { result=tri(result," · tag ",num(tag)); }
+    return result;
+}
+fn material_summary(page: SitePage) []u8 {
+    let labels: Strings=strings();
+    let groups: *Strings=_zag_malloc(@sizeOf[Strings]()*(page.ids.n+1)) as *Strings;
+    let i: i32=0;
+    while (i<page.ids.n) {
+        let name: []u8=material_name(tag_attrs(page.controls.data[i]));
+        let j: i32=position(labels,name);
+        if (j<0) { j=labels.n; append(&labels,name); groups[j]=strings(); }
+        append(&groups[j],page.ids.data[i]);
+        i=i+1;
+    }
+    let lines: Buf=buf();
+    i=0;
+    while (i<labels.n) {
+        let ids: Strings=groups[i];
+        let count: i32=ids.n;
+        if (ids.n>3) { ids.n=3; }
+        add(&lines,join(ids,", "));
+        if (count>3) { add(&lines,tri(" and ",num(count-3)," more")); }
+        add(&lines,tri(" · ",labels.data[i],"\n"));
+        i=i+1;
+    }
+    return text(lines);
+}

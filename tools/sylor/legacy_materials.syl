@@ -1,0 +1,211 @@
+// Derive preset signatures, control defaults and recipes from their sources.
+@import("legacy_base.syl")
+
+struct Preset {
+    name: []u8, description: []u8, args: []u8, result: []u8, expression: []u8,
+    advanced: []u8, controls: []u8, listing: []u8,
+}
+
+fn default_arg(name: []u8) []u8 {
+    let names: Strings=split("x y w h heat pressure hit_x hit_y seconds from_x from_y to_x to_y"," ");
+    let values: Strings=split("x y w h 1.0 0.8 160.0 80.0 0.5 32.0 60.0 220.0 92.0"," ");
+    let k: i32=position(names,name);
+    if (k<0) { fail(cat("Missing preset default for ",name)); }
+    return values.data[k];
+}
+
+fn add_controls(root: []u8,p: *Preset) void {
+    let name: []u8=p.*.name;
+    let module: []u8="terrain"; let call: []u8=name;
+    let factory: []u8="grass_defaults"; let record: []u8="Grass";
+    let fields: Strings=split("radius bend recovery seed"," ");
+    let notes: Strings=split("influence in px|strength from 0 to 1|seconds to rest|texture variation","|");
+    if (eq(name,"rake")) {
+        factory="sand_defaults"; record="Sand";
+        fields=split("radius depth settle seed"," ");
+        notes=split("groove radius in px|depth in px|seconds to rest, 0 keeps the groove|texture variation","|");
+    } else if (eq(name,"pour")) {
+        module="syrup"; factory="defaults"; call="ribbon"; record="Syrup";
+        fields=split("radius height viscosity seed"," ");
+        notes=split("initial radius in px|height in px|positive time multiplier|texture variation","|");
+    } else if (!eq(name,"brush")) { return; }
+    let source: []u8=read(path(root,tri("zk/",module,".syl")));
+    let marker: []u8=tri("pub fn ",factory,tri("() ",record," {"));
+    let start: i32=cut(source,marker)+marker.len;
+    let end: i32=seek(source,start,"}");
+    if (end<0) { fail(cat("Unclosed constructor ",factory)); }
+    let body: []u8=source[start..end];
+    let lines: Buf=buf(); let listing: Buf=buf(); let controls: Strings=strings();
+    add(&lines,tri("@import(\"../zk/",module,cat(".syl\") as ",module)));
+    add(&lines,"\n@import(\"../zk/material.syl\") as mat\n\n");
+    add(&lines,tri("pub fn custom(",p.*.args,") mat.Surface {\n"));
+    add(&lines,tri("    let options: ",module,cat(".",record)));
+    add(&lines,tri(" = ",module,tri(".",factory,"();\n")));
+    let i: i32=0;
+    while (i<fields.n) {
+        let field: []u8=fields.data[i];
+        let j: i32=skip_ws(body,cut(body,cat(".",field))+1+field.len);
+        if (at(body,j)!=61) { fail(cat("Expected a default for ",field)); }
+        j=skip_ws(body,j+1);
+        let k: i32=j;
+        while (digit(at(body,k)) || at(body,k)==46) { k=k+1; }
+        let value: []u8=body[j..k];
+        if (!digit(at(value,0))) { fail(cat("Expected a numeric default for ",field)); }
+        append(&controls,tri(json(field),tri(":{\"default\":",value,",\"description\":"),cat(json(notes.data[i]),"}")));
+        let assignment: []u8=tri(field," = ",value);
+        add(&lines,tri("    options.",assignment,tri("; // ",notes.data[i],"\n")));
+        add(&listing,tri("    ",assignment,tri("  ",notes.data[i],"\n")));
+        i=i+1;
+    }
+    if (split(body,"=").n!=fields.n+1) { fail(cat("Update controls for ",name)); }
+    add(&lines,tri("    return ",module,cat(".",call)));
+    add(&lines,"(x, y, from_x, from_y, to_x, to_y, seconds, options);\n}\n");
+    p.*.advanced=text(lines); p.*.listing=text(listing);
+    p.*.controls=tri("{",join(controls,","),"}");
+}
+
+fn preset(root: []u8,note: []u8,signature: []u8) Preset {
+    let a: i32=seek(signature,0,"("); let b: i32=seek(signature,0,")");
+    if (!starts(signature,0,"pub fn ") || a<=7 || b<=a || !ends(signature," {")) {
+        fail(cat("Unrecognized preset signature ",signature));
+    }
+    let name: []u8=signature[7..a];
+    let args: []u8=signature[a+1..b]; let result: []u8=trim(signature[b+1..signature.len-2]);
+    let parts: Strings=split(args,","); let values: Strings=strings(); let i: i32=0;
+    while (i<parts.n) {
+        let part: []u8=parts.data[i]; let colon: i32=cut(part,":");
+        append(&values,default_arg(trim(part[0..colon]))); i=i+1;
+    }
+    let expression: []u8=tri(cat("presets.",name),"(",cat(join(values,", "),")"));
+    let p: Preset=Preset{.name=name,.description=note,.args=args,.result=result,.expression=expression,
+        .advanced="",.controls="",.listing=""};
+    add_controls(root,&p);
+    return p;
+}
+
+fn example_text(p: Preset,advanced: bool) []u8 {
+    if (advanced) { return p.advanced; }
+    let target: []u8="@import(\"../zk/material.syl\") as mat";
+    let args: []u8="x: f64, y: f64";
+    if (eq(p.result,"glass.Glass")) {
+        target="@import(\"../render/glass.syl\") as glass"; args=cat(args,", w: f64, h: f64");
+    }
+    let b: Buf=buf();
+    add(&b,tri("@import(\"../zk/presets.syl\") as presets\n",target,"\n\n"));
+    add(&b,tri("pub fn custom(",args,tri(") ",p.result," {\n")));
+    add(&b,tri("    let material: ",p.result,tri(" = ",p.expression,";\n")));
+    add(&b,"    return material;\n}\n"); return text(b);
+}
+
+fn advanced_command(name: []u8) []u8 {
+    return tri("kintsura legacy materials ",name," --example --advanced");
+}
+fn live_command(name: []u8) []u8 { return tri("kintsura legacy materials ",name," --live"); }
+
+fn preset_json(p: Preset) []u8 {
+    let b: Buf=buf();
+    add(&b,cat("{\"name\":",json(p.name))); add(&b,cat(",\"description\":",json(p.description)));
+    add(&b,cat(",\"parameters\":",json(p.args))); add(&b,cat(",\"returns\":",json(p.result)));
+    add(&b,cat(",\"reads_backdrop\":",json_stringify_bool(eq(p.result,"glass.Glass") as i32)));
+    add(&b,cat(",\"expression\":",json(p.expression)));
+    if (p.controls.len>0) {
+        add(&b,cat(",\"controls\":",p.controls));
+        add(&b,cat(",\"advanced_example\":",json(advanced_command(p.name))));
+    }
+    add(&b,"}"); return text(b);
+}
+
+fn recipe_json(name: []u8) []u8 {
+    let b: Buf=buf();
+    add(&b,cat("{\"name\":",json(name)));
+    add(&b,cat(",\"expression\":",json(tri("matter.",name,"()"))));
+    add(&b,cat(",\"example\":",json(live_command(name))));
+    add(&b,",\"guide\":\"docs/MATTER.md\",\"controls\":[");
+    let fields: Strings=split("motion.viscosity motion.tension motion.yield_stress medium.ior medium.absorption medium.scatter medium.transmission surface.base surface.emission surface.metal surface.normal surface.roughness"," ");
+    let i: i32=0;
+    while (i<fields.n) { if (i>0) { byte(&b,44); } add(&b,json(fields.data[i])); i=i+1; }
+    add(&b,"]}"); return text(b);
+}
+
+// Suggest the nearest short spelling using a single edit-distance row.
+fn closest(name: []u8,names: Strings) []u8 {
+    let best: i32=3; let answer: []u8=join(names,", "); let i: i32=0;
+    if (name.len>64) { return answer; }
+    while (i<names.n) {
+        let s: []u8=names.data[i]; i=i+1;
+        let row: *i32=_zag_malloc((1+s.len)*@sizeOf[i32]()) as *i32;
+        let j: i32=0; while (j<=s.len) { row[j]=j; j=j+1; }
+        j=0;
+        while (j<name.len) {
+            let k: i32=0; let last: i32=j;
+            row[0]=j+1;
+            while (k<s.len) {
+                let prev: i32=row[k+1];
+                if (s[k]!=name[j]) { last=last+1; }
+                if (row[k]+1<last) { last=row[k]+1; }
+                if (prev+1<last) { last=prev+1; }
+                row[k+1]=last; last=prev; k=k+1;
+            }
+            j=j+1;
+        }
+        if (row[s.len]<best) { best=row[s.len]; answer=s; }
+        _zag_free(row as *i8);
+    }
+    return answer;
+}
+
+fn legacy_materials(root: []u8) void {
+    let name: []u8=""; let live: bool=false; let advanced: bool=false;
+    let machine: bool=false; let example: bool=false;
+    let i: i32=2;
+    while (i<_zag_argc()) {
+        let a: []u8=_zag_arg(i); i=i+1;
+        if (eq(a,"--json")) { machine=true; }
+        else if (eq(a,"--example")) { example=true; }
+        else if (eq(a,"--live")) { live=true; }
+        else if (eq(a,"--advanced")) { advanced=true; }
+        else if (name.len==0 && !starts(a,0,"-")) { name=a; }
+        else { usage_error("materials [NAME] [--json | --example] [--live | --advanced]"); }
+    }
+    if (machine && example) { usage_error("Choose --json or --example"); }
+    if (live && (advanced || example)) { usage_error("--live emits a complete editable program by default"); }
+    if (advanced && !eq(name,"brush") && !eq(name,"pour") && !eq(name,"rake")) { usage_error("--advanced needs brush, rake or pour"); }
+    if (example && name.len==0) { usage_error("--example needs a preset name"); }
+    let file: []u8="zk/presets.syl"; if (live) { file="zk/matter.syl"; }
+    let lines: Strings=split(read(path(root,file)),"\n");
+    let seen: Strings=strings(); let items: Strings=strings();
+    i=0;
+    while (i<lines.n) {
+        let line: []u8=trim(lines.data[i]); i=i+1;
+        let n: []u8="";
+        if (live) {
+            if (!starts(line,0,"pub fn ") || !ends(line,"() Recipe {")) { continue; }
+            let a: i32=seek(line,7,"(");
+            n=line[7..a];
+            if (name.len==0 || eq(n,name)) {
+                if (machine) { append(&items,recipe_json(n)); }
+                else if (name.len==0) { _zag_println(live_command(n)); }
+                else { _zag_print(replace(read(path(root,"tools/live_example.syl.txt")),"PRESET",n)); }
+            }
+        } else {
+            if (!starts(line,0,"// preset: ")) { continue; }
+            if (i>=lines.n) { fail("Missing preset signature"); }
+            let p: Preset=preset(root,line[11..line.len],trim(lines.data[i]));
+            n=p.name;
+            if (name.len==0 || eq(n,name)) {
+                if (machine) { append(&items,preset_json(p)); }
+                else if (example) { _zag_print(example_text(p,advanced)); }
+                else {
+                    _zag_println(tri(p.expression," -> ",tri(p.result,"   ",p.description)));
+                    if (p.controls.len>0) { _zag_println(cat("    Customize with ",advanced_command(n))); }
+                    if (advanced) { _zag_print(p.listing); }
+                }
+            }
+        }
+        if (n.len==0 || position(seen,n)>=0) { fail(cat("Empty or duplicate preset ",n)); }
+        append(&seen,n);
+    }
+    if (seen.n==0) { fail(cat("No presets in ",file)); }
+    if (name.len>0 && position(seen,name)<0) { usage_error(tri("Unknown preset ",name,cat(". Try ",closest(name,seen)))); }
+    if (machine) { _zag_println(tri("[\n",join(items,",\n"),"\n]")); }
+}

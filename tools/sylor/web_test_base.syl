@@ -1,0 +1,58 @@
+@import("inspect_session.syl")
+@import("web_family.syl")
+
+struct WebTest {
+    root: []u8, work: []u8, app: []u8, site: []u8, single: []u8, offline: []u8,
+    cli: []u8, exe: []u8, name: []u8
+}
+fn require_web(ok: bool,msg: []u8) void { if (!ok) { fail(cat("Web regression · ",msg)); } }
+fn has(s: []u8,part: []u8) void { require_web(contains(s,part),cat("expected ",part)); }
+fn lacks(s: []u8,part: []u8) void { require_web(!contains(s,part),cat("unexpected ",part)); }
+fn same(a: []u8,b: []u8,what: []u8) void { require_web(eq(a,b),cat("did not match · ",what)); }
+fn missing(p: []u8) void { require_web(!exists(p),cat("unexpected file ",p)); }
+fn delete_file(p: []u8) void { run(cat("rm -f ",quote(p))); }
+fn symlink_file(dest: []u8,link: []u8) void { run(tri("ln -s ",quote(dest),cat(" ",quote(link)))); }
+fn count_of(s: []u8,token: []u8) i32 {
+    let n: i32=0; let i: i32=seek(s,0,token);
+    while (i>=0) { n=n+1; i=seek(s,i+token.len,token); }
+    return n;
+}
+fn web_result(t: WebTest,cmd: []u8,error: []u8) []u8 {
+    let log: []u8=path(t.work,"messages");
+    let out: []u8=path(t.work,"result");
+    let rc: i32=_zag_exec_cmd(tri(cmd," > ",tri(quote(out)," 2> ",quote(log))));
+    let stderr: []u8=read(log); let stdout: []u8=read(out);
+    if ((rc==0)!=(error.len==0) || (error.len>0 && !contains(stderr,error))) {
+        _zag_eprintln(cmd); _zag_eprintln(stderr);
+        if (stdout.len>0 && stdout.len<1500) { _zag_eprintln(stdout); }
+        fail(tri("Expected ",error,cat(" · ",t.work)));
+    }
+    return stdout;
+}
+fn web_cli(t: WebTest,args: []u8,error: []u8) []u8 { return web_result(t,tri(t.cli," ",args),error); }
+fn case_bad(t: WebTest,kind: []u8,value: []u8,msg: []u8) void {
+    let out: []u8=web_result(t,tri(t.exe," --case ",tri(kind," ",quote(value))),msg);
+}
+fn new_example(t: WebTest,name: []u8) void {
+    let out: []u8=web_cli(t,tri("new ",quote(t.app),cat(" --example ",name)),"");
+}
+fn build_fixture(t: WebTest,flags: []u8,error: []u8) void {
+    let args: []u8=tri("build ",quote(t.app),tri(" -o ",quote(t.site),cat(" ",flags)));
+    let out: []u8=web_cli(t,args,error);
+}
+fn build_single(t: WebTest,error: []u8) void { build_fixture(t,cat("--standalone ",quote(t.single)),error); }
+fn build_pages(t: WebTest,error: []u8) void { build_fixture(t,cat("--offline-dir ",quote(t.offline)),error); }
+fn json_doc(s: []u8) JsonDocument {
+    let d: JsonDocument=json_parse_value(s);
+    require_web(d.ok==1,"invalid report JSON"); return d;
+}
+fn child(d: JsonDocument,root: i32,field: []u8) i32 {
+    let k: i32=json_object_find(d,root,field); require_web(k>=0,cat("missing field · ",field)); return k;
+}
+fn at_index(d: JsonDocument,root: i32,i: i32) i32 {
+    require_web(json_value_at(d,root).child_count>i,cat("missing element ",num(i)));
+    return json_value_child(d,root,i);
+}
+fn cli_field(t: WebTest,cmd: []u8,opts: []u8) JsonDocument {
+    return json_doc(web_cli(t,tri(cmd," ",tri(quote(t.app)," ",opts)),""));
+}

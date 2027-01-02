@@ -1,0 +1,15 @@
+@import("ui.syl") as ui
+
+pub fn main() i32 {
+    ui.page("Ink pad", "Stroke test", "en");
+    ui.model("strokes", "record", 0);
+    ui.readout("Score");
+    ui.layer("inks");
+    ui.button("blue", "Draw", "Blue ink", ui.tagged(ui.grass(), 1));
+    ui.button("green", "Stamp", "Green ink", ui.grass());
+    ui.end_layer();
+    ui.end_model();
+    ui.tools();
+    ui.end_page();
+    return 0;
+}

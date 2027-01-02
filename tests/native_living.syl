@@ -1,0 +1,261 @@
+// Executable tests against public Sylor imports and the native runtime.
+@import("std:rt")
+@import("../zk/living_buttons.syl") as live
+@import("../zk/rec.syl") as rec
+@import("../zk/state.syl") as state
+@import("../zk/site.syl") as site
+
+fn tags(s: @borrows_mut *live.Controls) i32 {
+    let grass: site.Finish = site.grass();
+    grass.wind = 0.0;
+    grass.stick = 0.8;
+    let paint: live.Stroke = live.stroke(0.5, 0.5, 1.0, 1.0, 1);
+    if (live.update(s, 1, grass, paint)) { return 1; }
+    live.begin(s, 1.0 / 60.0);
+    if (live.update(s, 0, grass, paint)) { return 2; }
+    if (!live.update(s, 1, grass, paint) || !live.update(s, 3, grass, live.idle())) { return 3; }
+    if (live.update(s, 1, grass, paint) || live.update(s, 5, grass, paint)) { return 4; }
+    let pigment: f64 = live.sample(s, 1, 2, 2, 5);
+    if (pigment < 0.3 || live.mean(s, 3, 5) != 0.0) { return 5; }
+    if (s.*.visible != 2 || s.*.count != 2 || s.*.updated != 2 || s.*.running != 1) { return 6; }
+    let offset: i32 = live.grid_offset(s, 3);
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 3, grass, live.idle()) || !live.update(s, 1, grass, live.idle())) { return 7; }
+    if (s.*.updated != 1 || live.grid_offset(s, 3) != offset) { return 8; }
+    if (live.sample(s, 1, 2, 2, 5) != pigment || live.mean(s, 3, 5) != 0.0) { return 9; }
+    let elapsed: f64 = live.seconds(s, 1);
+    live.begin(s, 0.0);
+    if (!live.update(s, 1, grass, paint)) { return 10; }
+    if (s.*.updated != 0 || s.*.running != 0 || live.seconds(s, 1) != elapsed) { return 11; }
+    live.begin(s, 2.0);
+    if (!live.update(s, 3, grass, live.idle())) { return 12; }
+    if (s.*.dt > 0.033334 || live.seconds(s, 1) != elapsed || s.*.visible != 1) { return 13; }
+    if (!live.release(s, 1) || live.release(s, 1) || live.grid_offset(s, 3) != offset) { return 14; }
+    if (!live.update(s, 5, grass, live.idle()) || live.mean(s, 5, 5) != 0.0) { return 15; }
+    if (live.mean(s, 1, 7) != 0.0 || live.sample(s, 3, 5, 3, 0) != 0.0) { return 16; }
+    if (live.sample(s, 5, 0, 0, 8) != 0.0 || live.grid_offset(s, 1) >= 0) { return 17; }
+    live.wake(s, 5);
+    if (s.*.running != 1) { return 18; }
+    live.begin(s, 1.0 / 60.0);
+    grass.keep_time = 1;
+    if (!live.update(s, 3, grass, live.idle()) || !live.update(s, 5, site.water(), live.idle())) { return 19; }
+    if (s.*.running != 2 || s.*.updated != 2 || !live.release(s, 3) || !live.release(s, 5)) { return 20; }
+    if (s.*.running != 0 || s.*.count != 0 || s.*.visible != 0) { return 21; }
+    return 0;
+}
+
+fn gaps(s: @borrows_mut *live.Controls) i32 {
+    let f: site.Finish = site.grass();
+    f.radius = 0.125;
+    let l: live.Stroke = live.stroke(0.1, 0.5, 1.0, 1.0, 1);
+    let r: live.Stroke = live.stroke(0.9, 0.5, 1.0, 1.0, 1);
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 101, f, l) || !live.update(s, 103, f, l)) { return 22; }
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 101, f, r)) { return 23; }
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 103, f, r)) { return 24; }
+    if (live.sample(s, 101, 2, 2, 5) < 0.3 || live.sample(s, 103, 2, 2, 5) != 0.0) { return 25; }
+    if (live.connect(s, 101, 103, 1.0) || live.connect(s, 103, 103, 1.0)) { return 26; }
+    live.begin(s, 0.0);
+    if (!live.update(s, 103, f, r)) { return 27; }
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 103, f, l) || live.sample(s, 103, 2, 2, 5) != 0.0) { return 28; }
+    if (!live.release(s, 101) || !live.release(s, 103)) { return 29; }
+    return 0;
+}
+
+// Independently call both numerical entry points with the same recipe,
+// seed and brush. Compare every output double through two exact seconds.
+fn direct(s: @borrows_mut *live.Controls, mem: @borrows_mut *f64) i32 {
+    let f: site.Finish = site.grass();
+    f.weight = 0.6;
+    f.exchange = 0.4;
+    f.adhesion = 0.95;
+    f.stick = 0.7;
+    f.gravity = 0.1;
+    let j: i32 = 0;
+    while (j < 420) { mem[j] = 0.0; j = j + 1; }
+    let dt: f64 = 1.0 / 60.0;
+    let tick: i32 = 0;
+    while (tick < 120) {
+        if (tick == 60) { f = site.strands(f, 0.67, 0.29); f.height = 1.56; }
+        live.begin(s, dt);
+        if (!live.update(s, 1, f, live.stroke(0.5, 0.5, 2.0, 1.0, 1))) { return 30; }
+        mem[0] = dt;
+        mem[1] = dt * (tick as f64);
+        mem[2] = 7920.0;
+        mem[3] = 0.5;
+        mem[4] = 0.5;
+        mem[5] = 0.5;
+        mem[6] = 0.5;
+        mem[7] = 2.0;
+        mem[8] = f.radius;
+        mem[11] = 1.0;
+        mem[12] = f.wind;
+        mem[13] = f.recovery;
+        mem[14] = f.stick;
+        mem[15] = f.gravity;
+        mem[16] = f.transfer;
+        if (tick < 60) {
+            if (live.advance_surface(0, 1, 5, 5, mem, &mem[20], &mem[220]) != 1) { return 31; }
+        } else {
+            mem[17] = f.height;
+            mem[18] = f.strand_width;
+            mem[19] = f.taper;
+            if (live.advance_strands(0, 1, 5, 5, mem, &mem[20], &mem[220]) != 1) { return 31; }
+        }
+        mem[1] = f.weight;
+        mem[2] = f.adhesion;
+        mem[3] = f.exchange;
+        if (live.living_contact(5, 5, mem, &mem[220], &mem[20]) != 1) { return 32; }
+        let start: i32 = live.grid_offset(s, 1);
+        j = 0;
+        while (j < 200) {
+            if (mem[20+j] != s.*.data[start+j]) { return 33; }
+            j = j + 1;
+        }
+        tick = tick + 1;
+        if (live.seconds(s, 1) != (tick as f64) * dt) { return 35; }
+    }
+    live.begin(s, 0.011);
+    if (!live.update(s, 1, f, live.idle()) || live.seconds(s, 1) != 2.0 + 0.011) { return 36; }
+    if (!live.release(s, 1)) { return 34; }
+    return 0;
+}
+
+// Contact is opt-in and limited to the two visible controls.
+fn seam(s: @borrows_mut *live.Controls) i32 {
+    live.begin(s, 1.0 / 60.0);
+    if (!live.update(s, 1, site.grass(), live.idle()) || !live.update(s, 2, site.grass(), live.idle())) { return 35; }
+    let a: i32 = live.grid_offset(s, 1) + 4*8;
+    let b: i32 = live.grid_offset(s, 2);
+    // Set up an exact crossing. The first root holds one wet bead.
+    s.*.data[a] = 0.34;
+    s.*.data[b] = 0.0;
+    s.*.data[a+1] = 0.0;
+    s.*.data[b+1] = 0.0;
+    s.*.data[a+5] = 1.0;
+    s.*.data[a+6] = 1.0;
+    if (live.connect(s, 1, 2, 0.0) || s.*.data[b+5] != 0.0) { return 36; }
+    if (!live.connect(s, 1, 2, 1.0) || s.*.data[b+5] <= 0.0) { return 37; }
+    if (s.*.data[a+5] + s.*.data[b+5] != 1.0) { return 38; }
+    if (!live.release(s, 1) || !live.release(s, 2)) { return 39; }
+    return 0;
+}
+
+fn click(s: @borrows_mut *live.Controls, io: @borrows_mut *state.State, x: f64, down: i32, tool: i32) bool {
+    state.begin(io, x, 50.0, down, 1.0 / 60.0);
+    live.begin(s, io.*.dt);
+    return live.button(s, io, 51, site.frost(), tool, 0.0, 0.0, 100.0, 100.0, 200.0, 100.0);
+}
+
+fn gestures(s: @borrows_mut *live.Controls, io: @borrows_mut *state.State) i32 {
+    if (click(s, io, 50.0, 0, 0)) { return 40; }
+    if (live.button(s, io, 52, site.grass(), 0, 201.0, 0.0, 100.0, 100.0, 200.0, 100.0)) { return 41; }
+    if (s.*.count != 1 || io.*.nreg != 1) { return 42; }
+    if (click(s, io, 50.0, 1, 0) || !click(s, io, 51.0, 0, 0)) { return 43; }
+    if (live.sample(s, 51, 2, 2, 7) < 0.3) { return 44; }
+    if (click(s, io, 50.0, 1, 0) || click(s, io, 68.0, 1, 0) || click(s, io, 50.0, 0, 0)) { return 45; }
+    if (click(s, io, 50.0, 1, 0) || click(s, io, 55.0, 0, 0)) { return 46; }
+    if (click(s, io, 50.0, 1, 1) || click(s, io, 50.0, 0, 1)) { return 47; }
+    if (live.sample(s, 51, 2, 2, 5) <= 0.3) { return 48; }
+    if (click(s, io, 50.0, 1, 2) || click(s, io, 50.0, 0, 2)) { return 49; }
+    if (live.sample(s, 51, 2, 2, 5) >= 0.3) { return 50; }
+    if (click(s, io, 50.0, 1, 0)) { return 51; }
+    state.cancel_press(io);
+    if (click(s, io, 50.0, 0, 0)) { return 52; }
+    if (click(s, io, 50.0, 1, 0) || click(s, io, 151.0, 1, 0) || click(s, io, 50.0, 0, 0)) { return 53; }
+    if (click(s, io, 50.0, 1, 0)) { return 54; }
+    state.begin(io, 50.0, 50.0, 1, 1.0 / 60.0);
+    live.begin(s, io.*.dt);
+    if (click(s, io, 50.0, 1, 0) || click(s, io, 50.0, 0, 0)) { return 55; }
+    if (!live.release(s, 51)) { return 56; }
+    return 0;
+}
+
+fn overlap(s: @borrows_mut *live.Controls, io: @borrows_mut *state.State) i32 {
+    let i: i32 = 0;
+    while (i < 3) {
+        let down: i32 = 0;
+        if (i == 1) { down = 1; }
+        state.begin(io, 50.0, 50.0, down, 1.0 / 60.0);
+        live.begin(s, io.*.dt);
+        if (live.button(s, io, 61, site.frost(), 0, 0.0, 0.0, 100.0, 100.0, 120.0, 100.0)) { return 57; }
+        let top: bool = live.button(s, io, 62, site.frost(), 0, 0.0, 0.0, 100.0, 100.0, 120.0, 100.0);
+        if (top != (i == 2) || io.*.dups != 0 || io.*.nreg != 2) { return 58; }
+        i = i + 1;
+    }
+    if (live.mean(s, 61, 7) != 0.0 || live.mean(s, 62, 7) <= 0.0) { return 59; }
+    if (!live.release(s, 61) || !live.release(s, 62)) { return 60; }
+    return 0;
+}
+
+// Exercise the actual Kintsura record, widget slot and input tables.
+// The button's stack id changes while its persistent hit slot remains.
+fn existing(s: @borrows_mut *live.Controls, io: @borrows_mut *state.State, r: @borrows_mut *rec.Recs) i32 {
+    let i: i32 = 0;
+    while (i < 4) {
+        let down: i32 = 0;
+        if (i == 1) { down = 1; }
+        state.begin(io, 50.0, 50.0, down, 1.0 / 60.0);
+        live.begin(s, io.*.dt);
+        let slot: i32 = state.slot_for(io, state.mix(37, 401));
+        rec.reset(r);
+        rec.init(r, i, rec.K_BUTTON(), 0);
+        rec.set_slot(r, i, slot);
+        if (i == 3) { rec.add_flag(r, i, rec.F_CULLED()); }
+        let tap: bool = live.node(s, io, r, i, 401, site.frost(), 0);
+        if (tap != (i == 2) || tap != state.clicked(io, slot)) { return 61; }
+        if ((i == 0 || i == 3) && s.*.updated != 0) { return 62; }
+        state.unregister_all(io);
+        state.register(io, slot, 0.0, 0.0, 100.0, 100.0);
+        i = i + 1;
+    }
+    if (live.mean(s, 401, 7) <= 0.0 || !live.release(s, 401)) { return 63; }
+    return 0;
+}
+
+// A reused slot begins clean even after more lifetimes than its
+// capacity. Probe the unsigned native seed at the edge of the tag range.
+fn recycling(s: @borrows_mut *live.Controls) i32 {
+    let i: i32 = 0;
+    let storage: *f64 = s.*.data;
+    while (i < 1100) {
+        let tag: i32 = 2147483647 - i;
+        live.begin(s, 1.0 / 60.0);
+        if (!live.update(s, tag, site.grass(), live.stroke(0.1, 0.5, 1.0, 0.0, 1))) { return 65; }
+        if (live.mean(s, tag, 5) != 0.0 || s.*.count != 1) { return 66; }
+        if (i == 0 && s.*.data[20 + 2*s.*.words + 2] != 24850.0) { return 67; }
+        live.begin(s, 1.0 / 60.0);
+        if (!live.update(s, tag, site.grass(), live.stroke(0.9, 0.5, 1.0, 1.0, 1))) { return 68; }
+        if (live.sample(s, tag, 2, 2, 5) != 0.0 || live.sample(s, tag, 4, 2, 5) <= 0.0) { return 69; }
+        if (!live.release(s, tag) || s.*.count != 0 || storage != s.*.data) { return 70; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn main() i32 {
+    let bad: live.Controls = live.init(2, 65536, 65536);
+    let s: live.Controls = live.init(2, 5, 5);
+    let io: state.State = state.state_new();
+    let r: rec.Recs = rec.recs_new(4);
+    let values: *f64 = _zag_malloc(420 * 8) as *f64;
+    let result: i32 = 0;
+    if (bad.capacity != 0 || s.capacity != 2) { result = 64; }
+    if (result == 0) { result = tags(&s); }
+    if (result == 0) { result = gaps(&s); }
+    if (result == 0) { result = direct(&s, values); }
+    if (result == 0) { result = seam(&s); }
+    if (result == 0) { result = gestures(&s, &io); }
+    if (result == 0) { result = overlap(&s, &io); }
+    if (result == 0) { result = existing(&s, &io, &r); }
+    if (result == 0) { result = recycling(&s); }
+    _zag_free(values as *i8);
+    rec.recs_free(&r);
+    state.state_free(&io);
+    live.destroy(&s);
+    live.destroy(&bad);
+    return result;
+}

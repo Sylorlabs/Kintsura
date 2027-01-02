@@ -1,0 +1,17 @@
+@import("texture.syl")
+pub fn main() i32 {
+    let wide: i32=513;
+    let n: i32=wide*319*3;
+    let rgb: *u8=_zag_malloc(n) as *u8;
+    let r: RandomSource=RandomSource{.x=77341};
+    let i: i32=0;
+    while (i<n) {
+        if (i<32091) { rgb[i]=128; }
+        else if (i%1024<186) { rgb[i]=component8(255.0*uniform(&r)); }
+        else { rgb[i]=((i/3+i/(3*wide))&255) as u8; }
+        i=i+1;
+    }
+    write(_zag_arg(1),texture_png(wide,319,rgb));
+    write(_zag_arg(2),rgb[0..n]);
+    return 0;
+}

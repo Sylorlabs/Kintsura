@@ -1,0 +1,262 @@
+// Offline verification of the two complete full-density CPU studies.
+// Never run a binary from the evidence directory or write into it.
+@import("../sylor/native_test_util.syl")
+
+struct CpuStudy {
+    root: []u8, dual: bool, names: Strings, streams: Strings,
+    history: Strings, states: Strings,
+}
+struct SampleSet {
+    times: *f64, simulation: *f64, swap: *f64, count: i32, late: i32,
+    app: f64, process: f64, server: f64, peak: i32, clicks: Strings,
+}
+
+fn cpu_samples() SampleSet {
+    return SampleSet{.times=_zag_malloc(2160*8) as *f64,.simulation=_zag_malloc(2160*8) as *f64,
+        .swap=_zag_malloc(2160*8) as *f64,.count=0,.late=0,.app=0.0,.process=0.0,.server=0.0,
+        .peak=0,.clicks=strings()};
+}
+
+fn cpu_reference(root: []u8,dual: bool) CpuStudy {
+    let baseline: []u8="rgba4/mesa-0";
+    let names: []u8="gl mesa combined light";
+    if (dual) { baseline="rgba2/edges-0"; names="edges cull shm"; }
+    let base: []u8=path(root,baseline);
+    let csv: []u8=cat(base,".csv");
+    let log: []u8=cat(base,".log");
+    // Both studies used exactly the same CPU workload. Pin tick through freed
+    // (no timer columns) and the ordered per-tick material digests separately.
+    let fields: []u8=capture(tri("cut -d, -f2-15 < ",quote(csv)," | openssl dgst -sha256 -r"));
+    let hashes: []u8=capture(tri("grep '^state ' < ",quote(log)," | openssl dgst -sha256 -r"));
+    nt_expect(starts(fields,0,"8728f43563dec88e61fdd0fdcdff24c2e8e7dd11d5207261adae32091f7c31a3"),csv);
+    nt_expect(starts(hashes,0,"4fe016ec28639f171135e67b7f2d2ffc7244c5ff010401d69170b050515b2aa1"),log);
+    let states: Strings=strings();
+    let lines: Strings=split(read(log),"\n");
+    let i: i32=0;
+    while (i<lines.n) {
+        if (starts(lines.data[i],0,"state ")) { append(&states,lines.data[i]); }
+        i=i+1;
+    }
+    let history: Strings=split(read(csv),"\n");
+    nt_expect(history.n==733 && states.n==732,base);
+    let kernels: Strings=split(names," ");
+    i=0;
+    while (i<kernels.n) {
+        let file: []u8=path(root,cat(kernels.data[i],"/kernel.wasm"));
+        nt_expect(eq(native_hash(file),"d3893e28b00f49e772ac0496a1822ea222751d6677a33feacc04c33fbdd9575d"),file);
+        i=i+1;
+    }
+    let pins: []u8=path(kit_root(),"tools/experiments/cpu-streams.txt");
+    return CpuStudy{.root=root,.dual=dual,.names=kernels,.streams=split(read(pins),"\n"),.history=history,.states=states};
+}
+
+fn cpu_pin(s: CpuStudy,folder: []u8,name: []u8) Strings {
+    let study: []u8="union";
+    let reference: []u8="gl";
+    if (eq(name,"mesa") || eq(name,"combined")) { reference="mesa"; }
+    if (s.dual) { study="dual"; reference="edges"; }
+    let label: []u8=tri(study," ",path(folder,reference));
+    let i: i32=1;
+    while (i<s.streams.n) {
+        if (starts(s.streams.data[i],0,cat(label," "))) {
+            let pins: Strings=split(s.streams.data[i]," ");
+            nt_expect(pins.n==8,label);
+            return pins;
+        }
+        i=i+1;
+    }
+    fail(cat("Missing stream digest for ",label));
+    return strings();
+}
+
+fn cpu_stream(s: CpuStudy,d: JsonDocument,folder: []u8,name: []u8,frames: i32,file: []u8) void {
+    let pins: Strings=cpu_pin(s,folder,name);
+    nt_expect(eq(pins.data[2],num(frames)) && eq(check_field(d,"sha256_rgba"),pins.data[3]) &&
+        eq(check_field(d,"changed_bytes"),pins.data[4]) && eq(check_field(d,"changed_frames"),pins.data[5]) &&
+        eq(check_field(d,"changed_pixels"),pins.data[7]),cat(file," RGBA stream"));
+    if (s.dual) {
+        let total: i64=4970072; let expected_bytes: []u8=_zag_i64_to_str(total*frames);
+        nt_expect(eq(check_field(d,"sha256_atlas_state"),pins.data[6]) &&
+            eq(check_field(d,"bytes_atlas_state"),expected_bytes),cat(file," atlas and state"));
+        _zag_str_free(expected_bytes);
+        return;
+    }
+    nt_expect(eq(check_field(d,"sha256_model"),pins.data[6]) && eq(check_field(d,"bytes_model"),num(2479672*frames)) &&
+        eq(check_field(d,"above_one"),"0"),cat(file," model or image error"));
+    let changed: i32=nt_int(pins.data[7]);
+    let hist: i32=nt_at(d,d.root,"hist");
+    let bins: JsonValue=json_value_at(d,hist);
+    nt_expect(bins.kind==json_kind_array() && bins.child_count==256 && eq(check_field(d,"peak"),num((changed>0) as i32)),file);
+    let i: i32=0;
+    while (i<256) {
+        let expected: i32=0;
+        if (i==0) { expected=1024000*frames-changed; }
+        if (i==1) { expected=changed; }
+        let v: JsonValue=json_value_at(d,json_value_child(d,hist,i));
+        nt_expect(v.kind==json_kind_number() && nt_int(v.text)==expected,cat(file," pixel histogram"));
+        i=i+1;
+    }
+}
+
+fn cpu_flag(d: JsonDocument,key: []u8,expected: i32) bool {
+    let flag: JsonValue=nt_val(d,key);
+    return flag.kind==json_kind_bool() && flag.boolean==expected;
+}
+
+fn cpu_run(s: CpuStudy,folder: []u8,name: []u8,rep: i32,frames: i32,timed: bool,p: *SampleSet) void {
+    let base: []u8=path(path(s.root,folder),tri(name,"-",num(rep)));
+    let d: JsonDocument=check_json(cat(base,".json"));
+    let log: []u8=read(cat(base,".log"));
+    let rows: Strings=split(read(cat(base,".csv")),"\n");
+    let warmup: i32=0;
+    if (timed) { warmup=12; }
+    let total: i32=frames+warmup;
+    let threads: []u8=folder[folder.len-1..folder.len];
+    let alpha: []u8="alpha bits 0";
+    if (starts(folder,0,"rgba")) { alpha="alpha bits 8"; }
+    let shared: bool=eq(name,"shm") || eq(name,"combined") || eq(name,"light");
+    let driver: []u8="core330-turf / llvmpipe (LLVM 15.0.6, 128 bits) / 4.5 (Core Profile) Mesa 22.3.6, swap interval 0";
+    nt_expect(eq(check_field(d,"kernel"),"Wasm AOT") && eq(check_field(d,"mode"),"input") &&
+        eq(check_field(d,"driver"),driver) && eq(check_field(d,"presentation"),"unverified") &&
+        cpu_flag(d,"indexed",1) && cpu_flag(d,"ui_only",0) && cpu_flag(d,"display",0) &&
+        cpu_flag(d,"constant_area",0) && eq(check_field(d,"threads"),threads) && contains(log,alpha) &&
+        contains(log,"XShm 32-bit backbuffer")==shared,cat(base," renderer"));
+    nt_expect(eq(check_field(d,"count"),"100") && eq(check_field(d,"frames"),num(frames)) &&
+        eq(check_field(d,"game_frames"),num(total)) && eq(check_field(d,"warmup"),num(warmup)) &&
+        rows.n==frames+1 && eq(rows.data[0],s.history.data[0]),cat(base," workload"));
+    if (shared && !s.dual) { nt_expect(contains(log,"opaque 553600 scan 80000"),base); }
+    if (total==732 && !eq(name,"gl")) {
+        nt_expect(contains(log,"game triangles 7273620 / 12636678, label rebuilds 2"),cat(base," game"));
+    }
+    let lines: Strings=split(log,"\n");
+    let count: i32=0;
+    let i: i32=0;
+    while (i<lines.n) {
+        if (starts(lines.data[i],0,"state ")) {
+            nt_expect(!timed && count<frames && eq(lines.data[i],s.states.data[count]),tri(base," state ",num(count+1)));
+            count=count+1;
+        }
+        i=i+1;
+    }
+    let last: Strings=split(s.states.data[total-1]," ");
+    nt_expect((timed || count==frames) && eq(check_field(d,"state"),last.data[2]),cat(base," final state"));
+    if (!timed) { cpu_stream(s,d,folder,name,frames,base); }
+    let late: i32=0;
+    i=0;
+    while (i<frames) {
+        let tick: i32=i+warmup+1;
+        let row: Strings=split(rows.data[i+1],",");
+        let wanted: Strings=split(s.history.data[tick],",");
+        nt_expect(row.n==24 && eq(row.data[0],num(i)),tri(base," frame ",num(i)));
+        let col: i32=1;
+        while (col<15) {
+            // The GL baseline uses a different draw count and upload format.
+            if (!eq(name,"gl") || (col!=9 && col!=11)) {
+                if (!eq(row.data[col],wanted.data[col])) { fail(tri(base," game or workload differs at tick ",num(tick))); }
+            }
+            col=col+1;
+        }
+        if (i==frames-1) { nt_expect(eq(check_field(d,"score"),row.data[4]),cat(base," score")); }
+        if (timed) {
+            let t: f64=nt_number(row.data[19]);
+            let sim: f64=nt_number(row.data[16]);
+            let swap: f64=nt_number(row.data[20]);
+            let k: i32=p.*.count;
+            nt_expect(t>0.0 && sim>0.0 && sim<=t && swap>=0.0 && k<2160,tri(base," timing ",num(tick)));
+            p.*.times[k]=t; p.*.simulation[k]=sim; p.*.swap[k]=swap; p.*.count=k+1;
+            if (t*60.0>1000.0) { late=late+1; }
+            if (tick==433) { append(&p.*.clicks,nt_ms(t)); }
+        }
+        i=i+1;
+    }
+    if (timed) {
+        let process: f64=nt_number(check_field(d,"process_cpu_s"));
+        let server: f64=nt_number(check_field(d,"server_cpu_s"));
+        let measured: f64=nt_number(check_field(d,"measured_cpu_s"));
+        let rss: i32=nt_int(check_field(d,"peak_kib"));
+        nt_expect(process>measured && measured>0.0 && server>=0.0 && rss>0 &&
+            eq(check_field(d,"over_budget"),num(late)),cat(base," CPU time or late frames"));
+        p.*.process=p.*.process+process; p.*.server=p.*.server+server;
+        p.*.app=p.*.app+measured; p.*.late=p.*.late+late;
+        if (rss>p.*.peak) { p.*.peak=rss; }
+    }
+}
+
+fn cpu_median(x: *f64,n: i32) f64 {
+    let gap: i32=n/2;
+    while (gap>0) {
+        let i: i32=gap;
+        while (i<n) {
+            let value: f64=x[i]; let j: i32=i;
+            while (j>=gap && x[j-gap]>value) { x[j]=x[j-gap]; j=j-gap; }
+            x[j]=value; i=i+1;
+        }
+        gap=gap/2;
+    }
+    return (x[(n-1)/2]+x[n/2])*0.5;
+}
+
+fn cpu_summary(p: SampleSet) []u8 {
+    let n: i32=p.count;
+    nt_expect(n==2160 && p.clicks.n==3,"Expected three complete timed rotations");
+    let result: Strings=strings();
+    nt_pair(&result,"frames",num(n));
+    nt_pair(&result,"median_ms",nt_ms(cpu_median(p.times,n)));
+    nt_pair(&result,"p99_ms",nt_ms(p.times[(99*n-1)/100]));
+    nt_pair(&result,"worst_ms",nt_ms(p.times[n-1]));
+    nt_pair(&result,"late",num(p.late));
+    nt_pair(&result,"click_ms",tri("[",join(p.clicks,","),"]"));
+    nt_pair(&result,"simulation_median_ms",nt_ms(cpu_median(p.simulation,n)));
+    nt_pair(&result,"swap_median_ms",nt_ms(cpu_median(p.swap,n)));
+    nt_pair(&result,"measured_cpu_ms",nt_ms(1000.0*p.app/(n as f64)));
+    nt_pair(&result,"process_s",nt_ms(p.process));
+    nt_pair(&result,"server_s",nt_ms(p.server));
+    nt_pair(&result,"peak_kib",num(p.peak));
+    return nt_object(result);
+}
+
+fn main() i32 {
+    let key: []u8=supplied(1);
+    let check: bool=eq(supplied(3),"--check-only");
+    if ((!eq(key,"dual") && !eq(key,"union")) || _zag_argc()!=3+(check as i32)) {
+        fail("Usage: check-cpu dual|union RUN_DIRECTORY [--check-only]");
+    }
+    let s: CpuStudy=cpu_reference(full_path(supplied(2)),eq(key,"dual"));
+    let folders: Strings=split("rgba2 rgb2 rgba4 rgb4"," ");
+    let i: i32=0;
+    let empty: SampleSet=cpu_samples();
+    while (i<folders.n) {
+        let folder: []u8=folders.data[i];
+        let frames: i32=32;
+        if ((eq(folder,"rgba2") || eq(folder,"rgb4"))==s.dual) { frames=732; }
+        let j: i32=0;
+        while (j<s.names.n) {
+            cpu_run(s,folder,s.names.data[j],0,frames,false,&empty); j=j+1;
+        }
+        i=i+1;
+    }
+    let output: Strings=strings();
+    nt_pair(&output,"study",json(key));
+    nt_pair(&output,"replay_ticks",num(1528*s.names.n));
+    nt_pair(&output,"controls","100");
+    nt_pair(&output,"presentation",json("unverified"));
+    if (!check) {
+        let workers: i32=2;
+        while (workers<=4) {
+            let folder: []u8=cat("time",num(workers));
+            let j: i32=1;
+            if (s.dual) { folder=cat("long",num(workers)); j=0; }
+            while (j<s.names.n) {
+                let name: []u8=s.names.data[j];
+                let p: SampleSet=cpu_samples(); let rep: i32=0;
+                while (rep<3) { cpu_run(s,folder,name,rep,720,true,&p); rep=rep+1; }
+                nt_pair(&output,cat(name,num(workers)),cpu_summary(p));
+                j=j+1;
+            }
+            workers=workers+2;
+        }
+    }
+    // Emit nothing until every requested check, including the last run, passed.
+    _zag_println(nt_object(output));
+    return 0;
+}

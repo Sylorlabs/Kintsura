@@ -1,0 +1,19 @@
+[
+  {"rest":8},
+  {"id":"field","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"id":"field","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"oil","start":[0.15,0.5],"end":[0.85,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"rest":120},
+  {"id":"field","start":[0.15,0.35],"end":[0.85,0.62],"ticks":30,"pressure":1,"tool":"paint"},
+  {"id":"oil","at":[0.5,0.4],"ticks":3,"pressure":1,"tool":"brush"},
+  {"id":"oil","start":[0.2,0.65],"end":[0.8,0.21],"ticks":48,"pressure":1,"tool":"paint"},
+  {"id":"field","at":[0.42,0.5],"ticks":2,"pressure":1,"tool":"brush"},
+  {"rest":90},
+  {"rest":50},
+  {"id":"oil","start":[0.85,0.5],"end":[0.15,0.5],"ticks":30,"pressure":1,"tool":"brush"},
+  {"id":"oil","at":[0.5,0.5],"ticks":45,"pressure":1,"tool":"brush"},
+  {"rest":240},
+  {"id":"field","start":[0.15,0.35],"end":[0.85,0.62],"ticks":30,"pressure":1,"tool":"erase"},
+  {"id":"oil","at":[0.5,0.5],"ticks":3,"pressure":0.5,"tool":"brush"},
+  {"rest":120}
+]

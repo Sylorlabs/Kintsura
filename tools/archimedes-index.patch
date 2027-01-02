@@ -1,0 +1,337 @@
+diff --git a/zag-poc/selfhost/native/acodegen.syl b/zag-poc/selfhost/native/acodegen.syl
+index e23d606..0fd55fb 100644
+--- a/zag-poc/selfhost/native/acodegen.syl
++++ b/zag-poc/selfhost/native/acodegen.syl
+@@ -288,6 +288,7 @@ struct ACg {
+     ret_ty: []u8,       // current fn's return type
+     nl_off: i32,        // data offset of the interned "\n" (-1 = not yet)
+     decls: ArrayList[*Node],
++    lookup: *ADeclIndex,
+     v2_edition: i32,    // 1 when the project is edition 2027 (v2 ownership rules)
+     safety_checked: i32, // emit edition-2027 raw-pointer null/alignment guards
+     sanitize_memory: i32, // checked provenance plus exit-time leak failure
+@@ -458,38 +459,107 @@ fn ac_loop_top(labels: ArrayList[i32]) i32 {
+ 
+ // ── type registry ────────────────────────────────────────────────────────────
+ 
+-fn ac_find_struct(cg: *ACg, name: []u8, out: *StructDecl) i32 {
++// Index the final monomorphized declaration list once per lowering.
++// Store positions, not copies: closure capture metadata can still change.
++// A collision only adds candidates. Lookups check both kind and exact name.
++struct ADeclIndex {
++    heads: ArrayList[i32],
++    next: ArrayList[i32],
++    interfaces: ArrayList[*Node],
++}
++
++fn ac_decl_bucket(name: []u8, count: i32) i32 {
++    let h: i64 = 0;
+     let i: i32 = 0;
+-    while (i < len[*Node](cg.*.decls)) {
++    while (i < name.len) {
++        h = (h * 131 + (name[i] as i64)) % (count as i64);
++        i = i + 1;
++    }
++    return h as i32;
++}
++
++fn ac_index_decls(decls: ArrayList[*Node]) ADeclIndex {
++    let count: i32 = decls.len + 1;
++    let heads: ArrayList[i32] = make[i32](count);
++    let next: ArrayList[i32] = make[i32](count);
++    let interfaces: ArrayList[*Node] = make[*Node](4);
++    let i: i32 = 0;
++    while (i < decls.len) {
++        push[i32](&heads, 0 - 1);
++        push[i32](&next, 0 - 1);
++        // find_iface in parse.syl searches for exactly "__iface_" + name.
++        switch (decls.data[i].*) {
++            .fn_decl => |f| {
++                if (cg_starts_with(f.name, "__iface_") == 1) {
++                    push[*Node](&interfaces, decls.data[i]);
++                }
++            }
++            else => { }
++        }
++        i = i + 1;
++    }
++    push[i32](&heads, 0 - 1);
++    // Insert backwards so duplicate names are visited in source order.
++    while (i > 0) {
++        i = i - 1;
++        let name: []u8 = "";
++        switch (decls.data[i].*) {
++            .struct_ => |s| { name = s.name; }
++            .union_ => |u| { name = u.name; }
++            .enum_ => |e| { name = e.name; }
++            .fn_decl => |f| { name = f.name; }
++            else => { }
++        }
++        let bucket: i32 = ac_decl_bucket(name, count);
++        next.data[i] = heads.data[bucket];
++        heads.data[bucket] = i;
++    }
++    return ADeclIndex{.heads=heads, .next=next, .interfaces=interfaces};
++}
++
++fn ac_release_index(index: *ADeclIndex) void {
++    free[i32](&index.*.heads);
++    free[i32](&index.*.next);
++    free[*Node](&index.*.interfaces);
++}
++
++fn ac_first_decl(cg: *ACg, name: []u8) i32 {
++    let heads: ArrayList[i32] = cg.*.lookup.*.heads;
++    return heads.data[ac_decl_bucket(name, heads.len)];
++}
++
++fn ac_find_struct(cg: *ACg, name: []u8, out: *StructDecl) i32 {
++    let i: i32 = ac_first_decl(cg, name);
++    while (i >= 0) {
+         switch (get[*Node](cg.*.decls, i).*) {
+             .struct_ => |sd| {
+                 if (@strEq(sd.name, name)) { out.* = sd; return 1; }
+             }
+             else => { }
+         }
+-        i = i + 1;
++        i = cg.*.lookup.*.next.data[i];
+     }
+     return 0;
+ }
+ 
+ fn ac_find_union(cg: *ACg, name: []u8, out: *UnionDecl) i32 {
+-    let i: i32 = 0;
+-    while (i < len[*Node](cg.*.decls)) {
++    let i: i32 = ac_first_decl(cg, name);
++    while (i >= 0) {
+         switch (get[*Node](cg.*.decls, i).*) {
+             .union_ => |ud| {
+                 if (@strEq(ud.name, name)) { out.* = ud; return 1; }
+             }
+             else => { }
+         }
+-        i = i + 1;
++        i = cg.*.lookup.*.next.data[i];
+     }
+     return 0;
+ }
+ 
+ // Index of member `m` in enum `ename`, or -1 (also -1 if no such enum).
+ fn ac_enum_member(cg: *ACg, ename: []u8, m: []u8) i32 {
+-    let i: i32 = 0;
+-    while (i < len[*Node](cg.*.decls)) {
++    let i: i32 = ac_first_decl(cg, ename);
++    while (i >= 0) {
+         switch (get[*Node](cg.*.decls, i).*) {
+             .enum_ => |ed| {
+                 if (@strEq(ed.name, ename)) {
+@@ -503,19 +573,19 @@ fn ac_enum_member(cg: *ACg, ename: []u8, m: []u8) i32 {
+             }
+             else => { }
+         }
+-        i = i + 1;
++        i = cg.*.lookup.*.next.data[i];
+     }
+     return 0 - 1;
+ }
+ 
+ fn ac_is_enum(cg: *ACg, name: []u8) i32 {
+-    let i: i32 = 0;
+-    while (i < len[*Node](cg.*.decls)) {
++    let i: i32 = ac_first_decl(cg, name);
++    while (i >= 0) {
+         switch (get[*Node](cg.*.decls, i).*) {
+             .enum_ => |ed| { if (@strEq(ed.name, name)) { return 1; } }
+             else => { }
+         }
+-        i = i + 1;
++        i = cg.*.lookup.*.next.data[i];
+     }
+     return 0;
+ }
+@@ -609,7 +679,7 @@ fn ac_type_size(cg: *ACg, ty0: []u8) i32 {
+         return 8 + maxp;
+     }
+     // interface: M fn-ptr slots + 1 data-ptr slot
+-    let iM: i32 = iface_method_count(cg.*.decls, ty);
++    let iM: i32 = iface_method_count(cg.*.lookup.*.interfaces, ty);
+     if (iM > 0) { return (iM + 1) * 8; }
+     return 8;
+ }
+@@ -730,7 +800,7 @@ fn ac_is_aggregate(cg: *ACg, ty0: []u8) i32 {
+     if (ac_find_struct(cg, ty, &sd) == 1) { return 1; }
+     let ud: UnionDecl = UnionDecl{ .name = "", .fields = make[Param](1) };
+     if (ac_find_union(cg, ty, &ud) == 1) { return 1; }
+-    if (iface_method_count(cg.*.decls, ty) > 0) { return 1; }
++    if (iface_method_count(cg.*.lookup.*.interfaces, ty) > 0) { return 1; }
+     return 0;
+ }
+ 
+@@ -1101,8 +1171,8 @@ fn ac_find_fn_ret(syms: ArrayList[AFnSym], name: []u8) []u8 {
+ // do not pass through the parser's usual implicit-call conversion. Recognize
+ // the annotation in the backend just as the x86 lowering does.
+ fn ac_is_desugared_const(cg: *ACg, name: []u8) i32 {
+-    let i: i32 = 0;
+-    while (i < len[*Node](cg.*.decls)) {
++    let i: i32 = ac_first_decl(cg, name);
++    while (i >= 0) {
+         switch (get[*Node](cg.*.decls, i).*) {
+             .fn_decl => |f| {
+                 if (@strEq(f.name, name) && len[Param](f.params) == 0) {
+@@ -1115,14 +1185,14 @@ fn ac_is_desugared_const(cg: *ACg, name: []u8) i32 {
+             }
+             else => { }
+         }
+-        i = i + 1;
++        i = cg.*.lookup.*.next.data[i];
+     }
+     return 0;
+ }
+ 
+ fn ac_fn_param_type(cg: *ACg, fname: []u8, idx: i32) []u8 {
+-    let di: i32 = 0;
+-    while (di < len[*Node](cg.*.decls)) {
++    let di: i32 = ac_first_decl(cg, fname);
++    while (di >= 0) {
+         switch (get[*Node](cg.*.decls, di).*) {
+             .fn_decl => |f| {
+                 if (@strEq(f.name, fname) && idx < len[Param](f.params)) {
+@@ -1131,7 +1201,7 @@ fn ac_fn_param_type(cg: *ACg, fname: []u8, idx: i32) []u8 {
+             }
+             else => { }
+         }
+-        di = di + 1;
++        di = cg.*.lookup.*.next.data[di];
+     }
+     return "";
+ }
+@@ -1560,11 +1630,11 @@ fn ac_emit_darwin_cabi_stack_to_packed(out: *ArrayList[AInstr], caller_off: i32,
+ }
+ 
+ fn ac_iface_mret(cg: *ACg, iname: []u8, mname: []u8) []u8 {
+-    let M: i32 = iface_method_count(cg.*.decls, iname);
++    let M: i32 = iface_method_count(cg.*.lookup.*.interfaces, iname);
+     let mi: i32 = 0;
+     while (mi < M) {
+-        if (@strEq(iface_method_name(cg.*.decls, iname, mi), mname)) {
+-            return iface_method_ret(cg.*.decls, iname, mi);
++        if (@strEq(iface_method_name(cg.*.lookup.*.interfaces, iname, mi), mname)) {
++            return iface_method_ret(cg.*.lookup.*.interfaces, iname, mi);
+         }
+         mi = mi + 1;
+     }
+@@ -1774,7 +1844,7 @@ fn ac_expr_type(n: *Node, env: *AEnv, syms: ArrayList[AFnSym], cg: *ACg) []u8 {
+                     if (!@strEq(mf.fname, "*") && !@strEq(mf.fname, "?") && !@strEq(mf.fname, "has") && !@strEq(mf.fname, "val")) {
+                         let rty0: []u8 = ac_expr_type(mf.base, env, syms, cg);
+                         if (rty0.len > 1 && rty0[0] == '*') { rty0 = rty0[1..]; }
+-                        if (iface_method_count(cg.*.decls, rty0) > 0) {
++                        if (iface_method_count(cg.*.lookup.*.interfaces, rty0) > 0) {
+                             return ac_iface_mret(cg, rty0, mf.fname);
+                         }
+                         if (rty0.len > 0) {
+@@ -2900,11 +2970,11 @@ fn ac_push_jcc_false(out: *ArrayList[AInstr], op: []u8, lbl: i32) void {
+ // Coerce a concrete lvalue to interface `iname`: build the (M+1)-word fat
+ // block [fn0..fnM-1, data_ptr] in the frame; returns its displacement.
+ fn ac_iface_coerce(out: *ArrayList[AInstr], arg: *Node, concrete_ty: []u8, iname: []u8, env: *AEnv, syms: ArrayList[AFnSym], cg: *ACg) i32 {
+-    let M: i32 = iface_method_count(cg.*.decls, iname);
++    let M: i32 = iface_method_count(cg.*.lookup.*.interfaces, iname);
+     let fat: i32 = ac_slot_scratch(cg, M + 1);
+     let mi: i32 = 0;
+     while (mi < M) {
+-        let meth: []u8 = iface_method_name(cg.*.decls, iname, mi);
++        let meth: []u8 = iface_method_name(cg.*.lookup.*.interfaces, iname, mi);
+         let fn_name: []u8 = _zag_str_concat(_zag_str_concat(concrete_ty, "_"), meth);
+         let fn_lbl: i32 = ac_find_fn(syms, fn_name);
+         if (fn_lbl < 0) {
+@@ -2927,11 +2997,11 @@ fn ac_iface_coerce(out: *ArrayList[AInstr], arg: *Node, concrete_ty: []u8, iname
+ fn ac_lower_iface_dispatch(out: *ArrayList[AInstr], recv: *Node, mname: []u8, extra_args: ArrayList[*Node], env: *AEnv, syms: ArrayList[AFnSym], cg: *ACg) void {
+     let iname: []u8 = ac_expr_type(recv, env, syms, cg);
+     if (iname.len > 1 && iname[0] == '*') { iname = iname[1..]; }
+-    let M: i32 = iface_method_count(cg.*.decls, iname);
++    let M: i32 = iface_method_count(cg.*.lookup.*.interfaces, iname);
+     let midx: i32 = 0 - 1;
+     let mi: i32 = 0;
+     while (mi < M) {
+-        if (@strEq(iface_method_name(cg.*.decls, iname, mi), mname)) { midx = mi; }
++        if (@strEq(iface_method_name(cg.*.lookup.*.interfaces, iname, mi), mname)) { midx = mi; }
+         mi = mi + 1;
+     }
+     if (midx < 0) {
+@@ -3863,7 +3933,7 @@ fn ac_lower_call(out: *ArrayList[AInstr], c: Call, env: *AEnv, syms: ArrayList[A
+             }
+             let rty: []u8 = ac_expr_type(mf.base, env, syms, cg);
+             if (rty.len > 1 && rty[0] == '*') { rty = rty[1..]; }
+-            if (iface_method_count(cg.*.decls, rty) > 0) {
++            if (iface_method_count(cg.*.lookup.*.interfaces, rty) > 0) {
+                 ac_lower_iface_dispatch(out, mf.base, mf.fname, c.args, env, syms, cg);
+                 return;
+             }
+@@ -3984,7 +4054,7 @@ fn ac_lower_call(out: *ArrayList[AInstr], c: Call, env: *AEnv, syms: ArrayList[A
+                     }
+                     ac_emit_lea(out, A_X0(), ob);
+                     push[AInstr](out, ai_push(A_X0()));
+-                } else if (iface_method_count(cg.*.decls, pt) > 0 && iface_method_count(cg.*.decls, aty) == 0) {
++                } else if (iface_method_count(cg.*.lookup.*.interfaces, pt) > 0 && iface_method_count(cg.*.lookup.*.interfaces, aty) == 0) {
+                     // concrete value → interface param: build fat vtable block
+                     let fat: i32 = ac_iface_coerce(out, a, aty, pt, env, syms, cg);
+                     ac_emit_lea(out, A_X0(), fat);
+@@ -10130,6 +10200,7 @@ fn aload_program_target_metadata(decls0: ArrayList[*Node], errout: *i32, dataout
+     let mm_lbl: i32 = next_id + 23;
+     let ge_lbl: i32 = next_id + 24;
+     let u2_lbl: i32 = next_id + 25;
++    let lookup: ADeclIndex = ac_index_decls(decls);
+     let cg: ACg = ACg{
+         .next = next_id + 26,
+         .err = top_err,
+@@ -10196,6 +10267,7 @@ fn aload_program_target_metadata(decls0: ArrayList[*Node], errout: *i32, dataout
+         .ret_ty = "",
+         .nl_off = 0 - 1,
+         .decls = decls,
++        .lookup = &lookup,
+         .v2_edition = v2_edition,
+         .safety_checked = safety_checked,
+         .sanitize_memory = sanitize_memory,
+@@ -10222,6 +10294,7 @@ fn aload_program_target_metadata(decls0: ArrayList[*Node], errout: *i32, dataout
+             errout.* = cg.err;
+             push[AInstr](&out, ai_mov_imm(A_X0(), 0));
+             push[AInstr](&out, ai_syscall(93));
++            ac_release_index(&lookup);
+             return out;
+         }
+ 
+@@ -10295,6 +10368,7 @@ fn aload_program_target_metadata(decls0: ArrayList[*Node], errout: *i32, dataout
+     if (cg.use_u2 == 1) { ac_emit_u64s(&out, cg.u2_lbl, &cg); }
+ 
+     errout.* = cg.err;
++    ac_release_index(&lookup);
+     return out;
+ }
+ 
+diff --git a/zag-poc/tests/differential/t59_decl_lookup.syl b/zag-poc/tests/differential/t59_decl_lookup.syl
+new file mode 100644
+index 0000000..2d093c5
+--- /dev/null
++++ b/zag-poc/tests/differential/t59_decl_lookup.syl
+@@ -0,0 +1,21 @@
++// Nine declarations, so A, K, U, and i land in the same bucket with the
++// ten-bucket index. Both different kinds and same-kind collisions matter.
++struct A { left: i32, right: i32 }
++struct K { code: i32, pair: A }
++enum U { bad, ok }
++union V { payload: K, other: i32 }
++interface Value { fn value(self) i32; }
++fn (self: K) value() i32 { return self.pair.right + self.code; }
++fn i(v: Value) i32 { return v.value(); }
++fn read_payload(u: U, v: V) i32 {
++    if (u != U.ok) { return 1; }
++    switch (v) {
++        .payload => |k| { return i(k.*); }
++        .other => |n| { return n; }
++    }
++    return 2;
++}
++fn main() i32 {
++    let k: K = K{.code=5, .pair=A{.left=0, .right=37}};
++    return read_payload(U.ok, V{.payload=k});
++}

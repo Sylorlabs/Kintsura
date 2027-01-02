@@ -1,0 +1,22 @@
+@import("ui.syl") as ui
+
+fn pane(rate: f64) ui.Finish {
+    let f: ui.Finish = ui.surface(11, "#A0BEC6", "#1B484E");
+    f.roughness = 0.09;
+    f.recovery = 0.69;
+    f.radius = 0.24;
+    return ui.wetting(ui.rainfall(f, rate), 1.0, 1.0, 1.0);
+}
+
+pub fn main() i32 {
+    ui.page("Weather", "Observe droplets on resting glass.", "en");
+    ui.model("weather", "count", 0);
+    ui.layer("plates");
+    ui.button("wet", "Showers", "showers", pane(1.5));
+    ui.button("dry", "Still glass", "still", pane(0.0));
+    ui.end_layer();
+    ui.readout("Touches");
+    ui.end_model();
+    ui.end_page();
+    return 0;
+}

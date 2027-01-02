@@ -1,0 +1,47 @@
+@import("../../zk/site.syl") as ui
+
+pub fn wing() ui.Finish {
+    let f: ui.Finish = ui.surface(2, "#1374F5", "#F0BC48");
+    f.recovery = 0.72;
+    f.roughness = 0.22;
+    f.radius = 0.23;
+    f.stick = 0.45;
+    return ui.tagged(f, 11);
+}
+
+pub fn feather() ui.Finish {
+    let f: ui.Finish = ui.surface(2, "#1E9580", "#A13156");
+    f.recovery = 0.39;
+    f.roughness = 0.16;
+    f.radius = 0.22;
+    f.stick = 0.36;
+    return ui.tagged(f, 12);
+}
+
+pub fn main() i32 {
+    ui.page("Lustre · Kintsura", "Stroke a butterfly wing and a burnished feather in this interactive study of structural colour.", "en");
+    ui.html("<main><header><div class='brand'><svg role='presentation' viewBox='0 0 40 40' width='34' fill='none' stroke='currentColor' stroke-width='1.6'><path d='M4 36Q-3 8 36 4Q39 37 4 36M4 36Q6 12 36 4Q33 28 4 36M4 36Q14 21 36 4Q24 22 4 36'/></svg>Lustre</div>");
+    ui.settings();
+    ui.html("</header><section class='intro'><div><p class='index'>Optical studies <i></i> Vol. 01</p><h1>On the <em>wing.</em></h1></div>");
+    ui.paragraph("Brush the scales or stroke a feather to tilt the reflected light. Hold still to deepen the colour, then lift to let it fade.");
+    ui.html("</section>");
+    ui.model("book","collect",0);
+    ui.html("<div class='toolbar'>");
+    ui.tools();
+    ui.action("reset","Clear marks");
+    ui.html("</div>");
+    ui.layer("studies");
+    ui.html("<article>");
+    ui.button("wing","Blue morpho","wing",wing());
+    ui.html("<div class='caption'><span>I.</span><div><h2>Wing scales</h2><p>Rows of overlapping scales flash from cobalt to violet, then return to blue.</p></div></div></article><article>");
+    ui.button("feather","Sunbird","feather",feather());
+    ui.html("<div class='caption'><span>II.</span><div><h2>Feather barbs</h2><p>Fine green filaments catch a band of copper light. The feather holds its tilt longer.</p></div></div></article>");
+    ui.end_layer();
+    ui.html("<footer><p>Drag to brush. Tap a specimen in Brush mode to count it.</p>");
+    ui.readout("Taps");
+    ui.html("</footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

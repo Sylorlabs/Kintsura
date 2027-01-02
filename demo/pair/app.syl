@@ -1,0 +1,5 @@
+// action is 1 for the first button in site.syl and 2 for the second.
+// Change what a click does here. Each surface retains its own material state.
+pub fn count(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    return value + amount;
+}

@@ -1,0 +1,251 @@
+// Exercise the public CLI and compare independent Wasm and native runs.
+@import("review_base.syl")
+
+struct ReviewTest { root: []u8, bin: []u8, work: []u8 }
+fn test_option(name: []u8) i32 {
+    if (eq(supplied(1),name)) { return 1; }
+    return option(name);
+}
+fn expect(value: bool,msg: []u8) void {
+    if (!value) { fail(cat("Review regression · ",msg)); }
+}
+fn includes(s: []u8,fragment: []u8) void { expect(contains(s,fragment),cat("expected ",fragment)); }
+fn check_cli(h: ReviewTest,args: []u8,stdin: []u8,error: []u8) []u8 {
+    let input: []u8=path(h.work,"stdin");
+    let log: []u8=path(h.work,"stdout");
+    let err: []u8=path(h.work,"stderr");
+    write(input,stdin);
+    let cmd: Buf=buf();
+    add(&cmd,args); add(&cmd,cat(" < ",quote(input))); add(&cmd,cat(" > ",quote(log))); add(&cmd,cat(" 2> ",quote(err)));
+    let status: i32=_zag_exec_cmd(text(cmd));
+    let output: []u8=trim(read(log)); let message: []u8=trim(read(err));
+    if ((status==0)!=(error.len==0) || (error.len>0 && !contains(message,error))) {
+        _zag_eprintln(args); _zag_eprintln(message);
+        if (output.len>0 && output.len<2000) { _zag_eprintln(output); }
+        fail(tri("Expected ",error,cat(" at ",h.work)));
+    }
+    return output;
+}
+fn tested(h: ReviewTest,args: []u8) []u8 { return check_cli(h,tri(h.bin," ",args),"",""); }
+fn demo_cmd(h: ReviewTest,action: []u8,demo: []u8) []u8 {
+    return tri(action," ",quote(path(h.root,cat("demo/",demo))));
+}
+fn check_probe(h: ReviewTest) void {
+    let build: []u8=tested(h,tri(demo_cmd(h,"build","strata")," -o ",quote(path(h.work,"strata"))));
+    includes(build,"dune · sand over hammered metal · tag 1");
+    includes(build,"geode · frost over agate · tag 2");
+    let cmd: []u8=cat(demo_cmd(h,"probe","strata")," --id geode");
+    let standard: []u8=tested(h,cat(cmd," --ticks 120 --hold 30 --at .5 .5 --pressure .65"));
+    let data: []u8="[{\"ticks\":30,\"at\":[0.5,0.5],\"pressure\":0.65},{\"rest\":90},{\"ticks\":30,\"at\":[0.5,0.5],\"pressure\":0.2}]";
+    let longer: []u8=check_cli(h,tri(h.bin," ",cat(cmd," --sequence - --sample .5 .5")),data,"");
+    let a: JsonDocument=review_json(standard,"regular probe");
+    let b: JsonDocument=review_json(longer,"history probe");
+    expect(eq(prop(b,b.root,"material"),"frost over agate · tag 2"),"material name");
+    let tr: i32=section(b,b.root,"trace"); let initial: i32=section(a,a.root,"trace");
+    let i: i32=0; let peak: f64=0.0; let rest: f64=0.0; let final: f64=0.0;
+    while (i<json_value_at(b,tr).child_count) {
+        let item: i32=json_value_child(b,tr,i);
+        if (i<json_value_at(a,initial).child_count) {
+            expect(eq(raw_value(a,json_value_child(a,initial,i)),raw_value(b,item)),"sequence diverged from single contact");
+        }
+        let tick: []u8=prop(b,item,"tick");
+        let mark: JsonFloatResult=json_parse_float(prop(b,section(b,item,"sample"),"memory"));
+        if (eq(tick,"30")) { peak=mark.value; }
+        if (eq(tick,"120")) { rest=mark.value; }
+        if (eq(tick,"150")) { final=mark.value; }
+        i=i+1;
+    }
+    expect(peak>0.7 && peak>rest && rest>0.45 && final>rest,"rest and renewed pressure");
+    let info: JsonDocument=review_json(tested(h,cat(demo_cmd(h,"review","strata")," --json")),"strata");
+    let geode: i32=json_value_child(info,section(info,info.root,"controls"),1);
+    let memory: i32=section(info,geode,"memory");
+    let test: i32=section(info,info.root,"test");
+    let hold: []u8=tri("{\"at\":",field_json(info,test,"at"),cat(",\"ticks\":",prop(info,test,"hold_ticks")));
+    let second: Strings=strings();
+    append(&second,tri("{\"rest\":",prop(info,test,"rest_ticks"),"}"));
+    append(&second,cat(hold,",\"pressure\":0.1}"));
+    let keys: Strings=split("after_rest after_light"," ");
+    i=0;
+    while (i<2) {
+        let input: []u8=tri("[",hold,tri("},",second.data[i],"]"));
+        let run: []u8=check_cli(h,tri(h.bin," ",cat(cmd," --sequence -")),input,"");
+        let d: JsonDocument=review_json(run,"probe comparison");
+        let points: i32=section(d,d.root,"trace");
+        let last: i32=json_value_child(d,points,json_value_at(d,points).child_count-1);
+        expect(eq(prop(d,section(d,last,"sample"),"memory"),prop(info,memory,keys.data[i])),"probe and review memory");
+        i=i+1;
+    }
+    let file: []u8=path(h.work,"my strokes.json");
+    write(file,"[{\"rest\":7},{\"ticks\":30,\"start\":[0.1,0.5],\"end\":[0.9,0.5]},{\"ticks\":10,\"at\":[0.7,0.5],\"tool\":\"paint\"}]");
+    let sweep: []u8=cat(demo_cmd(h,"probe","strata")," --id dune --sequence ");
+    let stroke: JsonDocument=review_json(tested(h,tri(sweep,quote(file)," --sample .5 .5")),"stroke file");
+    let points: i32=section(stroke,stroke.root,"trace");
+    let last: i32= -1; let mark: f64=0.0; i=0;
+    while (i<json_value_at(stroke,points).child_count) {
+        last=json_value_child(stroke,points,i);
+        let m: JsonFloatResult=json_parse_float(prop(stroke,section(stroke,last,"sample"),"memory"));
+        if (i==1) { expect(m.value==0.0,"memory on idle sand"); }
+        if (eq(prop(stroke,last,"tick"),"37")) { mark=m.value; }
+        i=i+1;
+    }
+    expect(mark>0.4 && eq(prop(stroke,last,"tick"),"47") && eq(prop(stroke,last,"stage"),"3"),"stroke duration and memory");
+    let stages: i32=section(stroke,stroke.root,"stages");
+    expect(eq(prop(stroke,json_value_child(stroke,stages,2),"tool"),"1"),"paint selection");
+    let invalid: []u8=tri(h.bin," ",cat(cmd," --compiler /missing/archimedes --sequence -"));
+    rejected(h,invalid,"[]","array"); rejected(h,invalid,"{}","array");
+    rejected(h,invalid,"[1]","stroke or a rest"); rejected(h,invalid,"[{\"rest\":true}]","positive integer");
+    rejected(h,invalid,"[{\"rest\":1,\"tool\":\"paint\"}]","mix rest");
+    rejected(h,invalid,"[{\"ticks\":1}]","coordinates");
+    rejected(h,invalid,"[{\"ticks\":1,\"at\":[true,0]}]","coordinates");
+    rejected(h,invalid,"[{\"ticks\":1,\"at\":[0.2,0.4],\"tool\":\"draw\"}]","brush");
+    rejected(h,invalid,"[{\"ticks\":1,\"at\":[1,0],\"pressure\":1.1}]","pressure");
+    rejected(h,invalid,"[{\"rest\":36000},{\"rest\":1}]","36000");
+    rejected(h,cat(invalid," --hold 1"),"[]","sequence");
+    _zag_println("✓ Probe history, file sweeps, precompile diagnostics, compiled material names and review agreement");
+}
+fn check_copy(h: ReviewTest) void {
+    let dir: []u8=path(h.work,"Copy d'été");
+    ensure(dir);
+    cp_one(path(h.root,"zk/site.syl"),path(dir,"ui.syl"));
+    cp_one(path(h.root,"demo/starter/app.syl"),path(dir,"app.syl"));
+    write(path(dir,"sylor.mod"),"[package]\nname = \"copy\"\nversion = \"1.0.0\"\nedition = \"2027\"\n");
+    write(path(dir,"kintsura.json"),"{\"columns\":17,\"rows\":9}");
+    let src: Buf=buf();
+    add(&src,"@import(\"ui.syl\") as ui\npub fn main() i32 {\n");
+    add(&src,"    ui.page(\"Title\", \"Description\", \"en\");\n");
+    add(&src,"    ui.html(\"<script>throw Error('secret')</script><style>.secret{}</style>\");\n");
+    add(&src,"    ui.html(\"<p hidden>secret</p><span style='display:none'>secret</span>\");\n");
+    add(&src,"    ui.html(\"<details><summary>Help</summary><p>secret</p></details>\");\n");
+    add(&src,"    ui.layer(\"cards\");\n    ui.html(\"<article><h2><b>01</b> Fête &amp; sun</h2>\");\n");
+    add(&src,"    ui.button(\"a\", \"First <sample>\", \"Evening & dawn\", ui.tagged(ui.frost(),42));\n");
+    add(&src,"    ui.html(\"<p>Brush <em>here</em>.</p></article><article><div>Second card</div>\");\n");
+    add(&src,"    ui.slider(\"other\", \"Volume\", \"recipe\", ui.grass(), 3);\n");
+    add(&src,"    ui.html(\"</article><button data-kid='end' aria-label='Next'><b>Go</b> on</button>\");\n");
+    add(&src,"    ui.end_layer();\n    ui.paragraph(\"Read the guide.\");\n    ui.end_page();\n    return 0;\n}\n");
+    write(path(dir,"site.syl"),text(src));
+    let cmd: []u8=cat("review ",quote(dir));
+    let report: []u8=tested(h,cat(cmd," --json"));
+    expect(!contains(report,"secret"),"hidden content in reading order");
+    includes(report,"\"cols\":17,\"rows\":9"); includes(report,"\"label\":\"First <sample>\"");
+    includes(report,"\"label\":\"Volume\",\"aria_label\":null,\"native_recipe\":null");
+    includes(report,"\"label\":\"Go on\",\"aria_label\":\"Next\",\"native_recipe\":\"end\"");
+    includes(report,"[{\"text\":\"Help\"},{\"text\":\"01 Fête & sun\"},{\"id\":\"a\"},{\"text\":\"Brush here.\"}");
+    let one: []u8=tested(h,cat(cmd," --id a"));
+    expect(!contains(one,"Second card"),"unselected card in reading order");
+    includes(one,"native recipe “Evening & dawn”"); includes(one,"Read the guide.");
+    expect(seek(one,0,"frost · tag 42")<seek(one,0,"Brush here."),"reading order");
+    _zag_println("✓ Headings, hidden text, sibling cards, labels, entities and custom grids");
+}
+fn check_samples(h: ReviewTest) void {
+    let paired: []u8=tested(h,cat(demo_cmd(h,"review","pair")," --pair lagoon meadow"));
+    includes(paired,"action 2 · 0 → 1"); includes(paired,"action 1 · 1 → 2");
+    includes(paired,"Shared gesture guide · Drag to brush"); includes(paired,"Wind right 0.62"); includes(paired,"pigment #FFE085");
+    expect(seek(paired,0,"“Meadow”")<seek(paired,0,"“Lagoon”"),"model pair changed reading order");
+    let wing: []u8=tested(h,cat(demo_cmd(h,"review","lustre")," --id wing"));
+    includes(wing,"Blue morpho"); includes(wing,"shade_11 replaces the lighting");
+    let oil: []u8=tested(h,cat(demo_cmd(h,"review","pigment")," --id oil"));
+    includes(oil," from shine(");
+    let meadow: []u8=tested(h,cat(demo_cmd(h,"review","meadow")," --json"));
+    includes(meadow,"\"total\":100"); includes(meadow,"{\"omitted\":true}");
+    let d: JsonDocument=review_json(meadow,"meadow");
+    expect(json_value_at(d,section(d,d.root,"controls")).child_count==8,"sample limit");
+    expect(json_value_at(d,section(d,d.root,"reading_order")).child_count<25,"unbounded reading order");
+    let one: JsonDocument=review_json(tested(h,cat(demo_cmd(h,"review","meadow")," --id 100 --json")),"meadow end");
+    let last: i32=section(one,one.root,"controls");
+    expect(json_value_at(one,last).child_count==1 && eq(prop(one,json_value_child(one,last,0),"id"),"100"),"last visible control");
+    rejected(h,tri(h.bin," ",cat(demo_cmd(h,"review","meadow")," --id missing")),"","Unknown control");
+    expect(read(path(h.work,"stderr")).len<220,"unknown control diagnostic length");
+    _zag_println("✓ Reversed pair actions, shared guides, custom lighting, model bindings and bounded review");
+}
+fn check_invalid(h: ReviewTest,cmd: []u8,folder: []u8) void {
+    rejected(h,cmd,"[{\"rest\":60,\"id\":\"velvet\"}]","id on a stroke only");
+    rejected(h,cmd,"[{\"ticks\":1,\"id\":\"lost\",\"at\":[0,0]}]","names");
+    rejected(h,cmd,"[{\"ticks\":60,\"at\":[0,0],\"pressure\":1.1}]","pressure");
+    rejected(h,cmd,"[{\"ticks\":60,\"at\":[-1,0]}]","coordinates");
+    rejected(h,cmd,"[{\"ticks\":1,\"at\":[true,0]}]","coordinates");
+    rejected(h,cmd,"[{\"ticks\":1,\"at\":[1,0],\"tool\":\"draw\"}]","brush");
+    rejected(h,cmd,"[{\"rest\":1,\"ticks\":1}]","mix rest");
+    rejected(h,cmd,"[{\"rest\":36000},{\"rest\":1}]","36000");
+    rejected(h,cmd,"[{\"rest\":true}]","positive integer");
+    rejected(h,cmd,"[]","array");
+    let data: Buf=buf(); add(&data,"[{\"rest\":1}");
+    let i: i32=0;
+    while (i<1024) { add(&data,",{\"rest\":1}"); i=i+1; }
+    add(&data,"]");
+    rejected(h,cmd,text(data),"1024");
+    expect(!exists(folder),"invalid input created an output folder");
+    _zag_println("✓ Invalid targets, units, pressure, coordinates, tools and sequence limits");
+}
+fn compare_failure(h: ReviewTest,folder: []u8,file: []u8,old: []u8,next: []u8,error: []u8) void {
+    let p: []u8=path(folder,file);
+    let original: []u8=read(p);
+    includes(original,old);
+    write(p,insert(original,old,next));
+    rejected(h,tri("node ",quote(path(h.root,"tools/site_replay.mjs")),cat(" ",quote(folder))),"",error);
+    write(p,original);
+}
+fn check_replay(h: ReviewTest) void {
+    let folder: []u8=path(h.work,"recording");
+    let base: []u8=tri(h.bin," ",demo_cmd(h,"replay","nocturne"));
+    let cmd: []u8=tri(base," --pair velvet grass --sequence - -o ",quote(folder));
+    check_invalid(h,cmd,folder);
+    if (test_option("--hardware")==0) { cmd=cat(cmd," --software"); }
+    if (test_option("--browsers")>0) { cmd=cat(cmd," --browser chromium --browser webkit"); }
+    let source: []u8=trim(read(path(h.root,"demo/nocturne/strokes.json")));
+    let sequence: Buf=buf(); add(&sequence,source[0..source.len-1]);
+    add(&sequence,",{\"ticks\":6,\"start\":[0,0],\"end\":[1,1],\"pressure\":0.32109876}");
+    add(&sequence,",{\"ticks\":1,\"start\":[0.5,0.5],\"end\":[0.512,0.5]}");
+    add(&sequence,",{\"ticks\":1,\"start\":[0.5,0.5],\"end\":[0.51,0.5]}");
+    add(&sequence,",{\"ticks\":30,\"at\":[1,1],\"tool\":\"paint\"},{\"rest\":12},{\"rest\":1},{\"rest\":1}]");
+    let output: []u8=check_cli(h,cmd,text(sequence),"");
+    includes(output,"Node matched"); includes(output,"Review ");
+    let data: JsonDocument=review_json(read(path(folder,"report.json")),"replay report");
+    let trace: i32=section(data,data.root,"trace");
+    let actions: Strings=split("0 1 1 1 1 1 2 2 2 3 3 3 3 3"," ");
+    expect(json_value_at(data,trace).child_count==actions.n,"stage count");
+    let i: i32=0;
+    while (i<actions.n) {
+        let item: i32=json_value_child(data,trace,i);
+        expect(eq(prop(data,item,"actions"),actions.data[i]),cat("release actions at stage ",num(i+1)));
+        i=i+1;
+    }
+    expect(eq(prop(data,data.root,"ticks"),"231") && eq(prop(data,data.root,"states"),"462"),"state tick count");
+    includes(read(path(folder,"sequence.txt")),"1 6 0 3210988 0 0 10000000 10000000");
+    let html: []u8=read(path(folder,"index.html"));
+    expect(!contains(html,h.work) && !contains(html,"__DATA__"),"portable viewer exposed a build path or template marker");
+    expect(exists(path(folder,"desktop/stage-012.png")) && exists(path(folder,"game/final.png")) &&
+        !exists(path(folder,"game/stage-013.png")),"recording image limits");
+    rejected(h,cmd,text(sequence),"fresh replay directory");
+    compare_failure(h,folder,"game/states.csv","1,1,0,0,0,0,","1,1,0,0,0,1,","game tick");
+    compare_failure(h,folder,"game/model.csv","action,40,4,0,1,1,","action,40,4,0,2,1,","game decisions");
+    compare_failure(h,folder,"sequence.json","\"units\": 10000000","\"units\": 11000000","stage 2, tick 11");
+    let bad: []u8=path(h.work,"invalid.txt");
+    let native: []u8=tri("SDL_VIDEODRIVER=dummy ",quote(path(folder,"build/greenhouse"))," --software --scenario ");
+    native=cat(native,tri(quote(path(h.work,"invalid"))," --strokes ",quote(bad)));
+    let invalid: Strings=split("3 1 0 0 0 0 0 0|1 36001 0 0 0 0 0 0|1 10 3 0 0 0 0 0|1 NaN","|");
+    let giant: Buf=buf(); i=0; while (i<250) { add(&giant,"9"); i=i+1; }
+    append(&invalid,text(giant)); i=0;
+    while (i<invalid.n) {
+        write(bad,cat(invalid.data[i],"\n")); i=i+1;
+        rejected(h,native,"","Invalid normalized stage");
+    }
+    _zag_println("✓ Desktop and game releases, independent web stepping, bounded captures and intentional mismatches");
+}
+fn main() i32 {
+    let bin: []u8=_zag_getenv("KINTSURA_BIN");
+    if (bin.len==0) { bin=path(tool_dir(),"kintsura"); }
+    let base: []u8=full_path("out/sylor-site");
+    if (test_option("--out")>0) { base=full_path(supplied(test_option("--out")+1)); }
+    ensure(base);
+    let h: ReviewTest=ReviewTest{.root=kit_root(),.bin=quote(full_path(bin)),.work=temp_dir(base)};
+    _zag_println(cat("Testing in ",h.work));
+    if (test_option("--replay-only")==0) { check_probe(h); check_copy(h); check_samples(h); }
+    if (test_option("--skip-replay")==0) { check_replay(h); }
+    if (test_option("--keep")==0) { dispose_temp(h.work); }
+    _zag_println("Review tests passed");
+    return 0;
+}
+fn rejected(h: ReviewTest,args: []u8,stdin: []u8,error: []u8) void {
+    let output: []u8=check_cli(h,args,stdin,error);
+    expect(!contains(output,"Review /"),"failed replay reported a finished viewer");
+}

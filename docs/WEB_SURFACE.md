@@ -1,13 +1,13 @@
 # Use the study in a browser
 
-Run these commands from Kintsura with the supplied study folder. Choose a new or empty output directory. No JS build tool or Sylor compiler is required.
+Run these commands from Kintsura with the supplied study folder. Choose a new or empty output directory. See [developer setup](LEGACY_TOOLS.md) for the Sylor CLI.
 
 ```sh
-python3 tools/export_surface.py ../luna-input out/study
-python3 -m http.server 8000 --directory out/study
+kintsura legacy export-surface ../luna-input out/study
+kintsura serve --dist out/study --port 8000
 ```
 
-Visit [localhost:8000](http://localhost:8000/). Drag to rotate or focus the canvas and press the arrow keys. Choose **Cutaway** for a sliding reveal or **Open skull** for hinged caps. The page requires HTTP(S), a JavaScript MIME type for `.mjs`, and WebGL 2 with depth.
+Visit [127.0.0.1:8000](http://127.0.0.1:8000/). Drag to rotate or focus the canvas and press the arrow keys. Choose **Cutaway** for a sliding reveal or **Open skull** for hinged caps. The page requires HTTP(S), a JavaScript MIME type for `.mjs`, and WebGL 2 with depth.
 
 ## Embed
 
@@ -26,7 +26,7 @@ Copy the exported folder to `study/` next to your page. Give the canvas both CSS
 </script>
 ```
 
-The [module](../web/surface.mjs) loads each selected mesh once, validates the [packed format](MESH.md#study-mesh-bytes) and passes the original vertex and index blocks to the GPU. The [exporter](../tools/export_surface.py) inlines both [surface shaders](SURFACE.md) verbatim. Regenerate the export after shader changes. For direct use inside the repo, import `web/surface.mjs` and pass `assets: './models/'` relative to the page. Serve `render/` alongside `web/`.
+The [module](../web/surface.mjs) loads each selected mesh once, validates the [packed format](MESH.md#study-mesh-bytes) and passes the original vertex and index blocks to the GPU. The [exporter](../tools/sylor/legacy_export.syl) inlines both [surface shaders](SURFACE.md) verbatim. Regenerate the export after shader changes. For direct use inside the repo, import `web/surface.mjs` and pass `assets: './models/'` relative to the page. Serve `render/` alongside `web/`.
 
 | Layer | Required full-detail files |
 | --- | --- |

@@ -1,0 +1,6 @@
+// A tap opens that specimen's note. The action number is stable if the
+// labels or layout change. A brush drag changes the stone and keeps the note.
+pub fn examine(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    if (action == 1 || action == 2) { return action; }
+    return value;
+}

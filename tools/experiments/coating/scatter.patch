@@ -1,0 +1,198 @@
+--- a/web/living/renderer.mjs
++++ b/web/living/renderer.mjs
+@@ -9,10 +9,10 @@
+   dest[offset+2] = (color & 255) / 255;
+ };
+ 
+-export function link(g, light=fragment) {
++export function link(g, light=fragment, vs=vertex) {
+   const p = g.createProgram();
+   try {
+-    for (const [kind, code] of [[g.VERTEX_SHADER,vertex], [g.FRAGMENT_SHADER,light]]) {
++    for (const [kind, code] of [[g.VERTEX_SHADER,vs], [g.FRAGMENT_SHADER,light]]) {
+       const s = g.createShader(kind);
+       g.shaderSource(s,glsl+"#define KINTSURA_SPLIT\n"+code);
+       g.compileShader(s);
+@@ -27,6 +27,25 @@
+     return p;
+   } catch (error) { g.deleteProgram(p); throw error; }
+ }
++
++// One eight-byte point names one RGBA32F texel and its new wetness.
++// gl.POINTS hits the center of a single pixel in a single-sample target.
++const wetVertex = `
++precision highp float;
++layout(location=0) in vec2 address;
++layout(location=1) in float wetness;
++uniform vec2 scale;
++flat out float value;
++void main() {
++  gl_Position=vec4((address+0.5)*scale-1.0,0.0,1.0);
++  gl_PointSize=1.0;
++  value=wetness;
++}`;
++const wetFragment = `
++precision highp float;
++flat in float value;
++out vec4 color;
++void main() { color=vec4(0.0,0.0,value,0.0); }`;
+ 
+ // One retained canvas per group. Consecutive changed slots travel in one
+ // upload. A separate coating cache can outlive thousands of wind updates.
+@@ -60,6 +79,9 @@
+     if (!this.strip || this.width > limit) throw RangeError('This material layer exceeds the texture limit');
+     this.ext = g.getExtension('EXT_disjoint_timer_query_webgl2');
+     this.pending = [];
++    this.points=this.address=this.scatter=null;
++    this.triedScatter=false;
++    this.used=this.scatterSlots=0;
+     this.program=link(g,this.light);
+     this.split = this.texture = this.coat = this.coating = null;
+     g.enable(g.BLEND);
+@@ -134,7 +156,76 @@
+       this.texture=this.makeTexture(g.TEXTURE0,g.RGBA32F,this.height);
+     }
+   }
++  prepareScatter() {
++    const g=this.context;
++    if (!g.getExtension('EXT_color_buffer_float')) return;
++    const dims=g.getParameter(g.MAX_VIEWPORT_DIMS);
++    const w=this.width,h=this.height/2;
++    if (w>Math.min(65536,dims[0]) || h>Math.min(65536,dims[1])) return;
++    const fb=g.createFramebuffer();
++    if (!fb) return;
++    g.bindFramebuffer(g.FRAMEBUFFER,fb);
++    g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,this.coat,0);
++    const ready=g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE;
++    g.bindFramebuffer(g.FRAMEBUFFER,null);
++    if (!ready) { g.deleteFramebuffer(fb); return; }
++    let p;
++    try { p=link(g,wetFragment,wetVertex); }
++    catch { g.deleteFramebuffer(fb); return; }
++    g.useProgram(p);
++    g.uniform2f(g.getUniformLocation(p,'scale'),2/w,2/h);
++    g.useProgram(this.program);
++    const vao=g.createVertexArray(),vbo=g.createBuffer();
++    if (!vao || !vbo) {
++      g.deleteVertexArray(vao);g.deleteBuffer(vbo);g.deleteProgram(p);g.deleteFramebuffer(fb);
++      return;
++    }
++    // Limit staging to 64 KiB. Overflow keeps the original cropped uploads.
++    const points=new Float32Array(2*Math.min(8192,this.cols*this.rows*this.capacity));
++    this.points=points;
++    this.address=new Uint16Array(points.buffer);
++    this.scatter={fb,p,vao,vbo};
++    g.bindVertexArray(vao);
++    g.bindBuffer(g.ARRAY_BUFFER,vbo);
++    g.bufferData(g.ARRAY_BUFFER,points.byteLength,g.STREAM_DRAW);
++    g.enableVertexAttribArray(0);
++    g.vertexAttribPointer(0,2,g.UNSIGNED_SHORT,false,8,0);
++    g.enableVertexAttribArray(1);
++    g.vertexAttribPointer(1,1,g.FLOAT,false,8,4);
++    g.bindVertexArray(null);
++    g.bindBuffer(g.ARRAY_BUFFER,this.buffer);
++  }
++  submitScatter() {
++    const g=this.context, {fb,p,vao,vbo}=this.scatter;
++    g.bindFramebuffer(g.FRAMEBUFFER,fb);
++    g.viewport(0,0,this.width,this.height/2);
++    g.useProgram(p);
++    g.disable(g.BLEND);
++    g.colorMask(false,false,true,false);
++    g.bindVertexArray(vao);
++    g.bindBuffer(g.ARRAY_BUFFER,vbo);
++    g.bufferSubData(g.ARRAY_BUFFER,0,this.points,0,this.used);
++    g.drawArrays(g.POINTS,0,this.used/2);
++    g.bindVertexArray(null);
++    g.bindBuffer(g.ARRAY_BUFFER,this.buffer);
++    g.colorMask(true,true,true,true);
++    g.enable(g.BLEND);
++    g.useProgram(this.program);
++    g.bindFramebuffer(g.FRAMEBUFFER,null);
++    this.stats.uploadBytes+=this.used*4;
++    this.stats.coatingBytesSaved+=this.scatterSlots*this.cols*this.rows*16-this.used*4;
++    this.stats.coatingPatches+=this.scatterSlots;
++    this.stats.drawCalls++;
++    this.used=this.scatterSlots=0;
++  }
+   dropTextures() {
++    if (this.scatter) {
++      const g=this.context,{fb,p,vao,vbo}=this.scatter;
++      g.deleteFramebuffer(fb);g.deleteProgram(p);
++      g.deleteVertexArray(vao);g.deleteBuffer(vbo);
++      this.points=this.address=this.scatter=null;
++    }
++    this.triedScatter=false;
+     if (this.texture) this.context.deleteTexture(this.texture);
+     if (this.coat) this.context.deleteTexture(this.coat);
+     this.texture=this.pixels=this.coat=this.coating=this.bare=null;
+@@ -142,7 +233,7 @@
+   get memory() {
+     // Known payloads only. Does not claim to include driver-private copies.
+     return {atlas:this.texture?this.width*this.height*(this.split?12:16):0,
+-      staging:(this.pixels?.byteLength || 0)+(this.coating?.byteLength||0)+
++      staging:2*(this.points?.byteLength||0)+(this.pixels?.byteLength || 0)+(this.coating?.byteLength||0)+
+         (this.bare?.byteLength||0)+this.entries.byteLength+(this.indexBytes||0),
+       photos:this.photos?.bytes||0,color:this.canvas.width*this.canvas.height*4};
+   }
+@@ -207,6 +298,9 @@
+   packSplit({slot,record},crop) {
+     const v=record.read, xy=this.pixels, coat=this.coating;
+     let changed=false, bare=true;
++    const points=this.points, address=this.address;
++    let n=this.used, wet=crop && points!==null;
++    const x0=Math.floor(slot/this.strip)*this.cols, y0=(slot%this.strip)*this.rows;
+     let left=this.cols,right=-1,first=-1,last=-1;
+     for (let i=0,j=slot*v.length/4,b=j*2;i<v.length;i+=8,j+=2,b+=4) {
+       xy[j]=v[i];xy[j+1]=v[i+1];
+@@ -214,9 +308,19 @@
+       const z=Math.fround(v[i+6]), w=Math.fround(v[i+7]);
+       if (bare && (x!==0 || y!==0 || z!==0 || w!==0)) bare=false;
+       if (x!==coat[b] || y!==coat[b+1] || z!==coat[b+2] || w!==coat[b+3]) {
++        // A point handles only a normal wetness update or a clear.
++        // Preserve all other channels, odd floats and overflows by texSubImage.
++        if (wet && (x!==coat[b] || y!==coat[b+1] || w!==coat[b+3] ||
++            !(z===0 || z>=1.1754943508222875e-38 && z<=1) || n>=points.length)) wet=false;
+         coat[b]=x;coat[b+1]=y;coat[b+2]=z;coat[b+3]=w;
+         if (crop) {
+           const cell=i/8, col=cell%this.cols;
++          if (wet) {
++            address[2*n]=x0+col;
++            address[2*n+1]=y0+Math.floor(cell/this.cols);
++            points[n+1]=z;
++            n+=2;
++          }
+           left=Math.min(left,col);
+           right=Math.max(right,col);
+           if (!changed) first=cell;
+@@ -232,7 +336,10 @@
+       // Dense updates still join the normal runs. A patch includes newly
+       // empty texels so a cleared mark cannot survive a later slot change.
+       if (w!==this.cols || h!==this.rows) {
+-        this.uploadPatch(slot,left,top,w,h);
++        if (wet && n-this.used>=4) {
++          this.used=n;
++          this.scatterSlots++;
++        } else this.uploadPatch(slot,left,top,w,h);
+         return false;
+       }
+     }
+@@ -304,6 +411,10 @@
+     // Each strip is packed with a constant row pitch even when only a
+     // narrow rectangle is submitted. No per-stroke allocation or repack.
+     const crop=transfer && g && this.split;
++    if (crop && !this.triedScatter && items.length>=16) {
++      this.triedScatter=true;
++      this.prepareScatter();
++    }
+     if (crop) g.pixelStorei(g.UNPACK_ROW_LENGTH,this.cols);
+     let start=-1, end=-1, coatStart=-1, coatEnd=-1;
+     for (const item of items) {
+@@ -327,6 +438,7 @@
+     if (g && start>=0) this.upload(start,end);
+     if (g && coatStart>=0) this.upload(coatStart,coatEnd,true);
+     if (crop) g.pixelStorei(g.UNPACK_ROW_LENGTH,0);
++    if (g && this.used) this.submitScatter();
+     // A retained buffer permits no draws at all while asleep. If a single
+     // item changes, avoid invalidating its sleeping siblings.
+     const full = invalid || rebuilt || items.length < 2 || items.every(i=>!i.visible || i.record.dirty);

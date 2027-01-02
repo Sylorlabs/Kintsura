@@ -1,0 +1,53 @@
+    let sand: mat.Surface = p.sand(8.0, 6.0);
+    let furrow: mat.Surface = p.rake(8.0, 6.0, -42.0, 0.0, 128.0, 0.0, 0.0);
+    let level: mat.Surface = p.rake(8.0, 6.0, -42.0, 0.0, 128.0, 0.0, 6.0);
+    if (m.v3_len(m.v3_sub(sand.normal, furrow.normal)) < 0.05) { return 41; }
+    if (m.v3_len(m.v3_sub(sand.normal, level.normal)) != 0.0) { return 42; }
+    let options: terrain.Sand = terrain.sand_defaults();
+    options.settle = 0.0;
+    let fixed: mat.Surface = terrain.rake(8.0, 6.0, -42.0, 0.0, 128.0, 0.0, 90.0, options);
+    if (m.v3_len(m.v3_sub(fixed.normal, furrow.normal)) > 0.000001) { return 43; }
+    let patch: i32 = 0;
+    let delta: f64 = 0.0;
+    while (patch < 40) {
+        let xpos: f64 = patch as f64;
+        let field: mat.Surface = p.turf(xpos, 8.0);
+        let right: mat.Surface = p.brush(xpos, 8.0, 0.0, 8.0, 40.0, 8.0, 0.0);
+        let left: mat.Surface = p.brush(xpos, 8.0, 40.0, 8.0, 0.0, 8.0, 0.0);
+        let recovered: mat.Surface = p.brush(xpos, 8.0, 40.0, 8.0, 0.0, 8.0, 1.25);
+        let outsideBrush: mat.Surface = p.brush(xpos, 8.0, 40.0, 60.0, 0.0, 60.0, 0.1);
+        delta = delta + m.v3_len(m.v3_sub(right.normal, left.normal));
+        if (m.v3_len(m.v3_sub(field.normal, recovered.normal)) != 0.0) { return 44; }
+        if (m.v3_len(m.v3_sub(field.normal, outsideBrush.normal)) != 0.0) { return 45; }
+        patch = patch + 1;
+    }
+    if (delta < 2.0) { return 46; }
+    let base: mat.Surface = p.molasses(49.0, 0.0);
+    let hit: mat.Surface = p.ripple(49.0, 0.0, 0.0, 0.0, 0.5);
+    let done: mat.Surface = p.ripple(49.0, 0.0, 0.0, 0.0, 3.0);
+    if (m.v3_len(m.v3_sub(base.normal, hit.normal)) < 0.1) { return 20; }
+    if (m.v3_len(m.v3_sub(base.normal, done.normal)) != 0.0) { return 21; }
+    let sum: f64 = 0.0;
+    let i: i32 = 0;
+    while (i < 64) {
+        let hot: mat.Surface = p.lava(i as f64, 3.0, 1.0);
+        let off: mat.Surface = p.lava(i as f64, 3.0, 0.0);
+        if (off.emission.x != 0.0) { return 22; }
+        sum = sum + hot.emission.x;
+        i = i + 1;
+    }
+    if (sum < 0.01) { return 23; }
+    let clear: glass.Glass = p.liquid_glass(8.0, 8.0, 72.0, 40.0);
+    let sea: glass.Glass = p.sea_glass(8.0, 8.0, 72.0, 40.0);
+    let fb: hdr.Fb = hdr.fb_new(88, 56);
+    hdr.fb_clear(&fb, 0.5, 0.5, 0.5);
+    glass.paint(clear, &fb);
+    let c: m.V3 = hdr.fb_get(&fb, 44, 28);
+    hdr.fb_clear(&fb, 0.5, 0.5, 0.5);
+    glass.paint(sea, &fb);
+    let s: m.V3 = hdr.fb_get(&fb, 44, 28);
+    let outside: m.V3 = hdr.fb_get(&fb, 2, 2);
+    hdr.fb_free(&fb);
+    if (s.y - s.x < 0.1 || m.abs_d(c.y-c.x) > 0.01 || outside.x != 0.5) { return 24; }
+    return 0;
+}

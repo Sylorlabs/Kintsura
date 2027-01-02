@@ -1,0 +1,13 @@
+// Use ui.tagged(f, 1) on a finish. Untagged controls are handled by Kintsura.
+// Tool 0 brushes, 1 paints and 2 erases. Hover has zero press. Each root
+// has its own (u,v), swept touch and memory. The pointer is relative to the
+// button's top-left. Drag speed is in button heights per second.
+pub fn living_effect(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    let rate: f64 = 1.8; // @tune 0.1 8 0.1 "1/s" "How quickly the mark fades"
+    let gain: f64 = 18.0; // @tune 1 60 1 "1/s" "How quickly a brush stroke builds up"
+    let add: f64 = 0.0;
+    if (tool == 0 && press > 0.0) { add = gain * touch * press; }
+    return living_deposit(memory, dt, add, rate);
+}

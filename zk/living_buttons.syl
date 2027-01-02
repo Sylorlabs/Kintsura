@@ -1,0 +1,4 @@
+// Default living controls with ordinary Kintsura input.
+@import("living.syl")
+@import("living_input.syl")
+@import("living_nodes.syl")

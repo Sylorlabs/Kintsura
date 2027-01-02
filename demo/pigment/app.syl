@@ -1,0 +1,36 @@
+// A tap on either sample changes the mixture for both surfaces.
+pub fn choose(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    if (action == 1) { return 85; }
+    if (action == 2) { return 15; }
+    return value;
+}
+
+// The mixing desk passes a slider value through the same family of functions.
+pub fn set_load(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    if (action == 1) { return amount; }
+    return choose(value, action - 1, amount, coverage, wetness);
+}
+
+pub fn load(value: i32) f64 {
+    return (value as f64) / 100.0;
+}
+
+pub fn breeze(value: i32) f64 {
+    return 1.1 - 2.2 * load(value);
+}
+
+pub fn shine(value: i32) f64 {
+    return 0.74 - 0.68 * load(value);
+}
+
+pub fn footprint(value: i32) f64 {
+    return 0.09 + 0.16 * load(value);
+}
+
+pub fn flow(value: i32) f64 {
+    return 0.78 * (1.0 - load(value));
+}
+
+pub fn drag(value: i32) f64 {
+    return 1.8 - 1.5 * load(value);
+}

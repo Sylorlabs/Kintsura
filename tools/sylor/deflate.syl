@@ -1,0 +1,123 @@
+// Raw DEFLATE for developer-side texture and component generation.
+// Fixed Huffman codes, a bounded match chain, and standard LZ77 overlap.
+// The shipping renderer and the application do not need this encoder.
+@import("web_util.syl")
+@import("std:checksum")
+
+struct StreamBits {
+    block: Buf,
+    hold: i32,
+    bits: i32,
+}
+
+fn bits_new(guess: i32) StreamBits {
+    return StreamBits{.block=buffer(guess), .hold=0, .bits=0};
+}
+
+fn bits_emit(p: *StreamBits, value: i32, count: i32) void {
+    let n: i32=p.*.bits+count;
+    let w: i32=p.*.hold | (value << p.*.bits);
+    while (n>=8) {
+        byte(&p.*.block,w & 255);
+        w=w>>8;
+        n=n-8;
+    }
+    p.*.hold=w;
+    p.*.bits=n;
+}
+
+fn reverse_bits(value: i32, n: i32) i32 {
+    let t: i32=0;
+    while (n>0) {
+        t=(t<<1) | (value & 1);
+        value=value>>1;
+        n=n-1;
+    }
+    return t;
+}
+
+fn emit_fixed(p: *StreamBits, sym: i32) void {
+    if (sym<144) { bits_emit(p,reverse_bits(sym+48,8),8); return; }
+    if (sym<256) { bits_emit(p,reverse_bits(sym-144+400,9),9); return; }
+    if (sym<280) { bits_emit(p,reverse_bits(sym-256,7),7); return; }
+    bits_emit(p,reverse_bits(sym-280+192,8),8);
+}
+
+fn emit_pair(p: *StreamBits, n: i32, distance: i32) void {
+    if (n==258) { emit_fixed(p,285); }
+    else if (n<=10) { emit_fixed(p,257+n-3); }
+    else {
+        let x: i32=n-3;
+        let k: i32=1;
+        while (x >= (8<<k)) { k=k+1; }
+        emit_fixed(p,261+k*4+(x>>k)-4);
+        bits_emit(p,x & ((1<<k)-1),k);
+    }
+    let d: i32=distance-1;
+    if (d<4) { bits_emit(p,reverse_bits(d,5),5); return; }
+    let b: i32=1;
+    while (d >= (4<<b)) { b=b+1; }
+    let symbol: i32=2*b+(d>>b);
+    bits_emit(p,reverse_bits(symbol,5),5);
+    bits_emit(p,d & ((1<<b)-1),b);
+}
+
+fn hash_triple(s: []u8, off: i32) i32 {
+    let x: i32=s[off] as i32;
+    let y: i32=s[off+1] as i32;
+    let z: i32=s[off+2] as i32;
+    return ((x*251+y)*251+z) & 65535;
+}
+
+fn deflated(data: []u8) []u8 {
+    let p: StreamBits=bits_new(data.len/2+64);
+    bits_emit(&p,3,3);
+    let head: *i32=_zag_malloc(65536*@sizeOf[i32]()) as *i32;
+    let chain: *i32=_zag_malloc(32768*@sizeOf[i32]()) as *i32;
+    let t: i32=0;
+    while (t<65536) { head[t]=-1; t=t+1; }
+    let i: i32=0;
+    while (i+2<data.len) {
+        let hash: i32=hash_triple(data,i);
+        let q: i32=head[hash];
+        let limit: i32=data.len-i;
+        if (limit>258) { limit=258; }
+        let longest: i32=2;
+        let best: i32=0;
+        let budget: i32=17;
+        while (q>=0 && i-q<=32768 && budget>0) {
+            if (data[q+longest]==data[i+longest] && data[q]==data[i]) {
+                let n: i32=1;
+                while (n<limit && data[q+n]==data[i+n]) { n=n+1; }
+                if (n>longest) {
+                    longest=n;
+                    best=i-q;
+                    if (n==limit || n>=105) { break; }
+                }
+            }
+            q=chain[q & 32767];
+            budget=budget-1;
+        }
+        if (longest>=4 || (longest==3 && best<=4096)) {
+            emit_pair(&p,longest,best);
+        } else {
+            emit_fixed(&p,data[i] as i32);
+            longest=1;
+        }
+        let end: i32=i+longest;
+        while (i<end) {
+            if (i+2<data.len) {
+                let id: i32=hash_triple(data,i);
+                chain[i & 32767]=head[id];
+                head[id]=i;
+            }
+            i=i+1;
+        }
+    }
+    while (i<data.len) { emit_fixed(&p,data[i] as i32); i=i+1; }
+    emit_fixed(&p,256);
+    if (p.bits>0) { bits_emit(&p,0,8-p.bits); }
+    _zag_free(chain as *i8);
+    _zag_free(head as *i8);
+    return text(p.block);
+}

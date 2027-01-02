@@ -1,0 +1,34 @@
+extern fn _zag_malloc(n:i32) *i8 @alloc @panic;
+extern fn _zag_free(p:@consumes *i8) void @alloc;
+extern fn _zag_write_file(path:@borrows []u8, data:@borrows []u8) i32 @io;
+
+fn main() i32 {
+    let p:*f64=_zag_malloc(136) as *f64;
+    let a:*f64=_zag_malloc(18496) as *f64;
+    let b:*f64=_zag_malloc(18496) as *f64;
+    let c:*f64=_zag_malloc(18496) as *f64;
+    let bytes:i32=2313 * 8 * 3 * (30+60+120) * 6;
+    let log:*f64=_zag_malloc(bytes) as *f64;
+    let result:i32=0;
+    let hz:i32=30;
+    let offset:i32=0;
+    while (hz<=120 && result==0) {
+        let mode:i32=0;
+        while (mode<6 && result==0) {
+            result=water_check(hz,mode,p,a,b,c,&log[offset]);
+            offset=offset + 2313 * 3 * hz;
+            mode=mode+1;
+        }
+        hz=hz*2;
+    }
+    let data:*u8=log as *u8;
+    if (result==0) {
+        if (_zag_write_file("water.bin",data[0..bytes])!=0) { result=10; }
+    }
+    _zag_free(data as *i8);
+    _zag_free(p as *i8);
+    _zag_free(a as *i8);
+    _zag_free(b as *i8);
+    _zag_free(c as *i8);
+    return result;
+}

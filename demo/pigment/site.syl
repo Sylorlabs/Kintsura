@@ -1,0 +1,122 @@
+@import("../../zk/site.syl") as ui
+
+pub fn vermilion() ui.Finish {
+    let f: ui.Finish = ui.surface(2, "#F34720", "#FFF3A2");
+    f.stick = 0.71;
+    f.transfer = 0.08;
+    return f;
+}
+
+pub fn grass() ui.Finish {
+    let f: ui.Finish = ui.surface(0, "#476B15", "#FFCC44");
+    f.height = 1.18;
+    f.stick = 0.3;
+    return f;
+}
+
+pub fn ink() ui.Finish {
+    return ui.surface(2, "#323D94", "#DBEEFF");
+}
+
+fn bindings() void {
+    ui.bind("oil", "roughness", "shine");
+    ui.bind("oil", "radius", "footprint");
+    ui.bind("oil", "gravity", "flow");
+    ui.bind("oil", "recovery", "drag");
+    ui.bind("field", "radius", "footprint");
+    ui.bind("field", "wind", "breeze");
+    ui.bind("field", "weight", "load");
+    ui.bind("field", "adhesion", "load");
+}
+
+fn header(mixing: i32) void {
+    ui.html("<header><a class='word' href='index.html'><svg viewBox='0 0 44 40' fill='currentColor' aria-hidden='true'>");
+    ui.html("<circle cx='12' cy='22' r='11'/><circle cx='29' cy='12' r='11'/><circle cx='32' cy='29' r='10'/></svg>Pigment</a>");
+    ui.html("<nav aria-label='Studio'>");
+    if (mixing == 0) {
+        ui.html("<a href='index.html' aria-current='page'>Study</a><a href='mix.html'>Mixer</a>");
+    } else {
+        ui.html("<a href='index.html'>Study</a><a href='mix.html' aria-current='page'>Mixer</a>");
+    }
+    ui.html("</nav>");
+    ui.settings();
+    ui.html("</header><main>");
+}
+
+fn toolbar() void {
+    ui.html("<div class='toolbar'>");
+    ui.tools();
+    ui.html("<div class='options'>");
+    ui.action("pause", "Pause motion");
+    ui.action("reset", "Clean surfaces");
+    ui.html("</div></div>");
+}
+
+fn pair() void {
+    ui.layer("plates");
+    ui.button("oil", "01   Heavy", "vermilion", vermilion());
+    ui.button("field", "02   Light", "grass", grass());
+    ui.end_layer();
+    ui.html("<div class='legend'><div><i></i>Vermilion oil <span>01</span></div><div><i></i>Meadow grass <span>02</span></div></div>");
+}
+
+fn foot() void {
+    ui.html("</main><footer><span>Sylor &amp; Kintsura</span><a href='notes.html'>Read the field notes ↗</a></footer>");
+    ui.end_page();
+}
+
+pub fn main() i32 {
+    ui.page("Wet paint — Pigment", "Try two weights of wet paint on rippled oil and moving grass.", "en");
+    header(0);
+    ui.model("pigment", "choose", 85);
+    bindings();
+    ui.html("<section class='lead'><h1>Wet paint<span>.</span></h1>");
+    ui.guide("Paint a gold stripe on each surface. Switch to Brush and tap Heavy for a left breeze or Light for a right breeze. Watch the wet paint move.");
+    ui.html("</section>");
+    toolbar();
+    pair();
+    ui.html("<aside class='mix' aria-live='polite'>");
+    ui.html("<div class='number'>");
+    ui.readout("Load");
+    ui.html("</div>");
+    ui.view(85);
+    ui.paragraph("Heavy coat. Thick ridges hold their shape and wet tips cling together.");
+    ui.end_view();
+    ui.view(15);
+    ui.paragraph("Light coat. Oil flows down the surface and the blades spring back.");
+    ui.end_view();
+    ui.link("mix.html", "Mix your own →");
+    ui.html("</aside>");
+    ui.end_model();
+    foot();
+
+    ui.page_at("mix.html", "Mix your own — Pigment", "Change the load, weight, wind and flow with a single slider.", "en");
+    header(1);
+    ui.html("<section class='lead'><h1>Mixer<span>.</span></h1>");
+    ui.guide("Lay down gold with Paint. Move the blue slider while the paint is still wet. In Brush, tap Heavy or Light to pick a starting point.");
+    ui.html("</section>");
+    ui.model("pigment", "set_load", 50);
+    bindings();
+    ui.html("<div class='board'>");
+    ui.layer("dial");
+    ui.model_slider("mix", "Paint load", "ink", ink(), 50);
+    ui.end_layer();
+    ui.readout("Load");
+    ui.html("</div>");
+    toolbar();
+    pair();
+    ui.end_model();
+    foot();
+
+    ui.article_at("notes.html", "Field notes — Pigment", "How a single setting changes two independent materials.", "en");
+    ui.html("<main class='notes'><a href='index.html'>← Pigment</a>");
+    ui.heading("Field notes");
+    ui.title("Wet oil");
+    ui.paragraph("Try the same curve with a light and a heavy load. A heavy brush leaves a wider band. Move to a light wash and watch the color run. The roughness of the oil also changes how much light catches its ridges.");
+    ui.title("On grass");
+    ui.paragraph("A lighter coat leaves the tips free to bend. A heavy coat pulls them down and draws wet neighbors together. At the halfway mark the air is still. Move the slider past halfway to turn the wind to the left.");
+    ui.link("mix.html", "Try the mixer →");
+    ui.html("</main>");
+    ui.end_article();
+    return 0;
+}

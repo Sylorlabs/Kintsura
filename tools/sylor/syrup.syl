@@ -1,0 +1,300 @@
+// Pour overlapping coils of viscous liquid onto a periodic 1024 x 480
+// film. Store normals and the refracted light field in padded atlas halves.
+@import("thermal_field.syl")
+
+struct Syrup {
+    level: *f64, thread: *f64, nx: *f64, ny: *f64,
+    key: *f64, fill: *f64, air: *f64, temp: *f64,
+}
+
+fn new_syrup() Syrup {
+    let n: i32=1024*480;
+    let s: Syrup=Syrup{.level=field_buffer(n),.thread=field_buffer(n),.nx=field_buffer(n),.ny=field_buffer(n),
+        .key=field_buffer(n),.fill=field_buffer(n),.air=field_buffer(1048576),.temp=field_buffer(1048576)};
+    field_clear(s.key,n); field_clear(s.fill,n); field_clear(s.air,1048576); field_clear(s.thread,n);
+    return s;
+}
+
+struct Coil {
+    x: f64, y: f64, rx: f64, ry: f64, c: f64, s: f64,
+    width: f64, cp: f64, sp: f64, height: f64,
+}
+
+fn coil(x: f64,y: f64,rx: f64,ry: f64,angle: f64,w: f64,phase: f64,h: f64) Coil {
+    return Coil{.x=x,.y=y,.rx=rx,.ry=ry,.c=m.cos_d(angle),.s=m.sin_d(angle),.width=w,
+                .cp=m.cos_d(phase),.sp=m.sin_d(phase),.height=h};
+}
+
+fn periodic_offset(x: f64,period: f64) f64 {
+    return x-period*m.floor_d(x/period+0.5);
+}
+
+fn syrup_band(y: f64, width: f64) f64 {
+    let scale: f64=480.0/m.pi();
+    return gaussian(m.sin_d(y/scale)*scale/width);
+}
+
+fn thread_lobe(d: f64) f64 { return d*gaussian(d*0.70710678); }
+
+fn add_coil(c: *Coil,a: f64,b: f64,thread: *f64,k: i32) f64 {
+    let dx: f64=periodic_offset(a-c.*.x,1024.0);
+    let dy: f64=periodic_offset(b-c.*.y,480.0);
+    if (dy>215.0 || dy< -215.0) { return 0.0; }
+    let u: f64=(dx*c.*.c-dy*c.*.s)/c.*.rx;
+    let v: f64=(dy*c.*.c+dx*c.*.s)/c.*.ry;
+    let r: f64=m.sqrt_fast(u*u+v*v);
+    if (r<=0.16) { return 0.0; }
+    let sine: f64=(v*c.*.cp+u*c.*.sp)/r;
+    let cosine: f64=(u*c.*.cp-v*c.*.sp)/r;
+    let w: f64=c.*.width*(1.0+0.21*cosine);
+    let d: f64=(r-1.0)*c.*.ry/w;
+    if (d>4.1) { return 0.0; }
+    let mask: f64=m.smoothstep(0.16,0.40,r)*m.smoothstep(0.0,39.0,212.0-m.abs_d(dy))*(0.67+0.33*sine);
+    // Paired dark and light bands formed by the fold's thin contact line.
+    let t: f64=d+0.21*sine;
+    let fold: f64=0.31*thread_lobe((t+0.79)*w)+0.42*thread_lobe((t-0.96)*w)+0.14*thread_lobe((t-1.24)*w);
+    thread[k]=thread[k]+mask*fold;
+    let imprint: f64=gaussian((d-1.62)*4.5)+0.61*gaussian((d+1.43)*4.7);
+    return c.*.height*mask*(gaussian(d)+0.049*imprint);
+}
+
+fn pour(s: *Syrup) void {
+    let rng: RandomSource=RandomSource{.x=147};
+    let first: Coil=coil(743.0,231.0,207.0,105.0,0.21,37.0,-2.3,32.0);
+    let second: Coil=coil(143.0,235.0,174.0,108.0,-0.26,36.0,0.4,25.0);
+    let third: Coil=coil(420.0,268.0,258.0,94.0,0.34,34.0,0.37,43.0);
+    let warp_x: FieldNoise=field_noise(&rng,480,86.0,86.0);
+    let warp_y: FieldNoise=field_noise(&rng,480,92.0,92.0);
+    let ripple_x: FieldNoise=field_noise(&rng,480,63.0,63.0);
+    let ripple_y: FieldNoise=field_noise(&rng,480,43.0,43.0);
+    let broad: FieldNoise=field_noise(&rng,480,81.0,81.0);
+    let small: FieldNoise=field_noise(&rng,480,56.0,56.0);
+    let fine: FieldNoise=field_noise(&rng,480,18.0,18.0);
+    let avg: f64=0.0;
+    let k: i32=0;
+    while (k<491520) {
+        let x: f64=(k&1023) as f64;
+        let y: f64=(k>>10) as f64;
+        let u: f64=x*(m.tau()/1024.0);
+        let v: f64=y*(m.tau()/480.0);
+        let a: f64=x+12.0*m.sin_d(v)+7.0*field_at(&warp_x,x,y)+1.5*field_at(&ripple_x,x,y);
+        let b: f64=y-63.0*m.sin_d(u-1.4)+10.0*field_at(&warp_y,x,y)+field_at(&ripple_y,x,y);
+        let base: f64=4.0*field_at(&broad,x,y)+0.44*field_at(&small,x,y)+0.043*field_at(&fine,x,y);
+        let h: f64=base+18.0*syrup_band(b-56.0,52.0)+21.0*syrup_band(b-159.0,33.0)+8.0*syrup_band(b-363.0,29.0);
+        h=h+(11.0+8.0*m.sin_d(u))*syrup_band(b-422.0+17.0*m.sin_d(2.0*u+0.4),22.0);
+        h=h+add_coil(&first,a,b,s.*.thread,k);
+        h=h+add_coil(&second,a,b,s.*.thread,k);
+        h=h+add_coil(&third,a,b,s.*.thread,k);
+        s.*.level[k]=h;
+        avg=avg+h;
+        k=k+1;
+    }
+    avg=avg/491520.0;
+    k=0;
+    while (k<491520) { s.*.level[k]=59.0+s.*.level[k]-avg; k=k+1; }
+    field_blur(s.*.level,s.*.temp,480,4.7);
+}
+
+// Trace an oblique strip light through the surface into the receiver.
+// Bilinear splats conserve the projected flux even at a tile boundary.
+fn scatter_ray(dst: *f64,x: f64,y: f64,sx: f64,sy: f64,nx: f64,ny: f64,nz: f64,h: f64) void {
+    let eta: f64=1.0/1.48;
+    let scale: f64=eta/m.sqrt_fast(1.0+sx*sx+sy*sy);
+    let projected: f64=scale*(nz-nx*sx-ny*sy);
+    if (projected<=0.0) { return; }
+    let normal: f64=projected-m.sqrt_fast(1.0-eta*eta+projected*projected);
+    let t: f64=h/(scale-normal*nz);
+    let ax: f64=x+t*(sx*scale+normal*nx);
+    let ay: f64=y+t*(sy*scale+normal*ny);
+    let weight: f64=projected/(scale*nz);
+    let i: i32=m.floor_d(ax) as i32;
+    let j: i32=m.floor_d(ay) as i32;
+    let fx: f64=ax-(i as f64);
+    let fy: f64=ay-(j as f64);
+    let a: i32=field_index(i,j,480);
+    let b: i32=field_index(i+1,j,480);
+    let c: i32=field_index(i,j+1,480);
+    let d: i32=field_index(i+1,j+1,480);
+    dst[a]=dst[a]+weight*(1.0-fx)*(1.0-fy);
+    dst[b]=dst[b]+weight*fx*(1.0-fy);
+    dst[c]=dst[c]+weight*(1.0-fx)*fy;
+    dst[d]=dst[d]+weight*fx*fy;
+}
+
+fn syrup_light(s: *Syrup) void {
+    let k: i32=0;
+    let h: *f64=s.*.level;
+    while (k<491520) {
+        let i: i32=k&1023; let j: i32=k>>10;
+        let x: f64=i as f64; let y: f64=j as f64;
+        let nx: f64=0.5*(h[field_index(i-1,j,480)]-h[field_index(i+1,j,480)]);
+        let ny: f64=0.5*(h[field_index(i,j-1,480)]-h[field_index(i,j+1,480)]);
+        let nz: f64=1.0/m.sqrt_fast(1.0+nx*nx+ny*ny);
+        nx=nx*nz; ny=ny*nz;
+        s.*.nx[k]=nx; s.*.ny[k]=ny;
+        scatter_ray(s.*.key,x,y,0.43,0.65,nx,ny,nz,h[k]);
+        scatter_ray(s.*.fill,x,y,-0.29,-0.46,nx,ny,nz,h[k]);
+        k=k+1;
+    }
+    let broad: *f64=field_copy(s.*.key,491520);
+    field_blur(s.*.key,s.*.temp,480,1.45);
+    field_blur(s.*.fill,s.*.temp,480,2.5);
+    field_blur(broad,s.*.temp,480,12.0);
+    k=0;
+    while (k<491520) {
+        let light: f64=0.60*s.*.key[k]+0.21*s.*.fill[k]+0.19*broad[k];
+        s.*.key[k]=light*m.exp_d(s.*.thread[k]);
+        k=k+1;
+    }
+    _zag_free(broad as *i8);
+}
+
+struct Pockets { positions: *f64, count: i32, rng: RandomSource, values: *f64 }
+
+fn bubble_clear(s: *Pockets,x: f64,y: f64,r: f64) bool {
+    let p: *f64=s.*.positions;
+    let i: i32=0;
+    while (i<s.*.count) {
+        let dx: f64=periodic_offset(x-p[i],1024.0);
+        let dy: f64=periodic_offset(y-p[i+1],1024.0);
+        let gap: f64=r+p[i+2]+0.45;
+        if (dx*dx+dy*dy<gap*gap) { return false; }
+        i=i+3;
+    }
+    if (r>3.0) {
+        p[i]=x; p[i+1]=y; p[i+2]=r;
+        s.*.count=i+3;
+    }
+    return true;
+}
+
+// Air in syrup has a narrow forward cone. Outside it the room and
+// the bright bed return on opposite rims through total internal reflection.
+fn bubble(s: *Pockets,x: f64,y: f64,r: f64) void {
+    let cx: f64=periodic_offset(x-512.0,1024.0)+512.0;
+    let cy: f64=periodic_offset(y-512.0,1024.0)+512.0;
+    if (!bubble_clear(s,cx,cy,r)) { return; }
+    let aspect: f64=spread(&s.*.rng,0.86,1.05);
+    let shear: f64=spread(&s.*.rng,-0.19,0.19);
+    let angle: f64=spread(&s.*.rng,0.61,1.55);
+    let ca: f64=m.cos_d(angle); let sa: f64=m.sin_d(angle);
+    let key: f64=1.0/m.sqrt_fast(0.0015+0.095/(r*r));
+    let power: f64=m.min_d(1.0,m.pow_d(r/2.74,1.55))*spread(&s.*.rng,0.53,1.04);
+    let luma: f64=spread(&s.*.rng,-0.045,0.14);
+    let edge: f64=0.021+0.30/r;
+    let size: i32=(1.5*r+4.0) as i32;
+    let j: i32=(cy as i32)-size;
+    while (j<=(cy as i32)+size) {
+        let dy: f64=((j as f64)-cy)/(r*aspect);
+        let i: i32=(cx as i32)-size;
+        while (i<=(cx as i32)+size) {
+            let dx: f64=((i as f64)-cx)*aspect/r+shear*dy;
+            let d: f64=m.sqrt_fast(dx*dx+dy*dy);
+            if (d<1.18+1.3*edge) {
+                let q: f64=ca*dx+sa*dy;
+                let cone: f64=1.0-m.smoothstep(0.68-1.4*edge,0.68+1.4*edge,d);
+                let rim: f64=1.0-m.smoothstep(0.991-1.4*edge,0.991+1.4*edge,d);
+                let bed: f64=gaussian((d-0.82)*1.414/(0.103+edge*0.4));
+                let spec: f64=gaussian((dx+0.13)*key*0.57735)*gaussian((q+0.32)*key);
+                let l: f64=0.74*cone-0.98*rim+bed*(0.21+1.37*m.saturate(-1.25*q));
+                l=l+2.34*spec+cone*(luma+0.36*dy);
+                l=l+1.34*gaussian((d-1.039)*1.414/(0.032+edge*0.4))*m.saturate(q+0.24);
+                l=l+0.88*gaussian((d-0.59)*1.414/(0.024+edge*0.46))*m.saturate(0.75*q+0.18);
+                let index: i32=((j&1023)<<10)+(i&1023);
+                s.*.values[index]=s.*.values[index]+l*power;
+            }
+            i=i+1;
+        }
+        j=j+1;
+    }
+}
+
+fn bubble_group(s: *Pockets,n: i32,lo: f64,hi: f64) void {
+    let i: i32=0;
+    while (i<n) {
+        let x: f64=uniform(&s.*.rng)*1024.0;
+        let y: f64=uniform(&s.*.rng)*1024.0;
+        bubble(s,x,y,spread(&s.*.rng,lo,hi)); i=i+1;
+    }
+}
+
+fn syrup_pockets(s: *Syrup) void {
+    let p: Pockets=Pockets{.positions=field_buffer(3*256),.count=0,.rng=RandomSource{.x=314159},.values=s.*.air};
+    bubble_group(&p,9,15.0,23.0);
+    bubble_group(&p,44,5.0,12.0);
+    bubble_group(&p,188,2.7,5.0);
+    bubble_group(&p,714,0.9,2.7);
+    bubble_group(&p,1160,0.58,0.9);
+    // A stretched train trails each cluster. Correlation between size,
+    // spacing and axis keeps these groups distinct from random dust.
+    let i: i32=0;
+    while (i<51) {
+        let x: f64=uniform(&p.rng)*1024.0;
+        let y: f64=uniform(&p.rng)*1024.0;
+        let angle: f64=spread(&p.rng,-0.75,0.8);
+        let c: f64=m.cos_d(angle); let a: f64=m.sin_d(angle);
+        let j: i32=0;
+        while (j<19) {
+            let u: f64=spread(&p.rng,-28.0,28.0);
+            let v: f64=spread(&p.rng,-8.5,8.5)+u*u*0.012;
+            let radius: f64=spread(&p.rng,0.58,2.9)*(1.0-0.012*m.abs_d(u));
+            bubble(&p,x+c*u-a*v,y+a*u+c*v,radius);
+            j=j+1;
+        }
+        i=i+1;
+    }
+    field_blur(s.*.air,s.*.temp,1024,0.38);
+    // Seam inclusions follow the same deformation as the optical film.
+    let flecks: *f64=field_buffer(491520);
+    let rng: RandomSource=RandomSource{.x=125};
+    let offset: i32=0;
+    while (offset<=480) {
+        let k: i32=0;
+        while (k<491520) {
+            flecks[k]=0.0;
+            if (uniform(&rng)<m.abs_d(s.*.thread[k])*0.39) { flecks[k]=1.0; }
+            k=k+1;
+        }
+        field_blur(flecks,s.*.temp,480,0.65);
+        k=0;
+        while (k<491520) {
+            let index: i32=field_index((k&1023)+43,(k>>10)+offset-85,1024);
+            s.*.air[index]=s.*.air[index]+flecks[k]*spread(&rng,0.11,1.12);
+            k=k+1;
+        }
+        offset=offset+480;
+    }
+    _zag_free(flecks as *i8); _zag_free(p.positions as *i8);
+}
+
+fn honey_map() []u8 {
+    let s: Syrup=new_syrup();
+    pour(&s);
+    syrup_light(&s);
+    _zag_free(s.fill as *i8);
+    syrup_pockets(&s);
+    _zag_free(s.temp as *i8); _zag_free(s.thread as *i8);
+    let rgb: *u8=_zag_malloc(3145728) as *u8;
+    let i: i32=0;
+    while (i<1048576) {
+        let j: i32=field_index(i&1023,((i>>10)&511)-16,480);
+        rgb[3*i]=component8(96.0+97.0*s.air[i]);
+        if (i<524288) {
+            rgb[3*i+1]=component8(128.0+140.0*s.nx[j]);
+            rgb[3*i+2]=component8(128.0+140.0*s.ny[j]);
+        } else {
+            rgb[3*i+1]=component8(2.0*s.level[j]);
+            rgb[3*i+2]=component8(112.0+55.0*m.log2_d(m.max_d(0.01,s.key[j])));
+        }
+        i=i+1;
+    }
+    _zag_free(s.level as *i8); _zag_free(s.key as *i8); _zag_free(s.air as *i8);
+    _zag_free(s.nx as *i8); _zag_free(s.ny as *i8);
+    return texture_png(1024,1024,rgb);
+}
+
+pub fn main() i32 {
+    if (_zag_argc()!=2) { fail("Usage: kintsura-syrup OUTPUT.png"); }
+    write(_zag_arg(1),honey_map());
+    return 0;
+}

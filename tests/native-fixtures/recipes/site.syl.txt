@@ -1,0 +1,19 @@
+@import("ui.syl") as ui
+
+pub fn main() i32 {
+    ui.page("Field samples", "Two imported finishes", "en");
+    ui.layer("samples");
+    let f: ui.Finish = ui.surface(261,"#5A3075","#C1B5FF");
+    f.wind = 0.54;
+    f.recovery = 0.93;
+    f.radius = 0.18;
+    f.weight = 0.37;
+    f.adhesion = 0.29;
+    f.exchange = 0.33;
+    f.transfer = 0.15;
+    ui.button("row-17", "Sample", "Amethyst", f);
+    ui.button("row-93", "Sample", "Tidepool", ui.surface(4,"#0F667D","#D8DC85"));
+    ui.end_layer();
+    ui.end_page();
+    return 0;
+}

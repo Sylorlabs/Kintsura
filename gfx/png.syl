@@ -1,4 +1,4 @@
-@import("../std/rt.syl")
+@import("std:rt")
 @import("hex.syl")
 @import("../core/alloc.syl") as al
 

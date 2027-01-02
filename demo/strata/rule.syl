@@ -1,0 +1,18 @@
+// Speed is measured in control heights per second. Tool 0 is Brush.
+// Paint and Erase work independently of the opening in the surface.
+pub fn living_effect(kind: i32, tool: i32, dt: f64, time: f64, u: f64, v: f64,
+    touch: f64, press: f64, memory: f64, pointer_u: f64, pointer_v: f64,
+    drag_x: f64, drag_y: f64) f64 {
+    let sweep: f64 = 48.0; // @tune 4 100 1 "1/s" "How quickly motion clears the grains"
+    let refill: f64 = 0.42; // @tune 0.05 2 0.01 "1/s" "Sand falling into a channel"
+    let warmth: f64 = 6.4; // @tune 1 24 0.1 "1/s" "How quickly a steady touch melts frost"
+    let freeze: f64 = 0.23; // @tune 0.05 2 0.01 "1/s" "How quickly the crystals regrow"
+    let speed2: f64 = drag_x * drag_x + drag_y * drag_y;
+    let force: f64 = 0.0;
+    if (tool == 0) { force = touch * press; }
+    if (living_tag(kind) == 1) {
+        let lift: f64 = sweep * speed2 / (1.1 + speed2);
+        return living_deposit(memory, dt, force * lift, refill);
+    }
+    return living_deposit(memory, dt, warmth * force / (1.0 + speed2), freeze);
+}

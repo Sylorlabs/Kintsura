@@ -35,13 +35,13 @@ For a new design, write a normal Sylor function that returns a Surface or
 Glass, or use the HDR framebuffer directly for a custom pass. No compiler
 extension is needed. To add a discoverable built-in, put a public function
 below a `// preset:` description in `zk/presets.syl`. Provide example values
-for any new parameter names in `tools/materials.py`. The Python tool is
-only needed at development time. Run `python3 tests/check_presets.py`
+for any new parameter names in `tools/sylor/legacy_materials.syl`.
+Run `kintsura legacy check-presets`
 to compile and run all generated examples. The catalog is separate from
 the widget theme, so an application opts into each effect.
 
 For numerical and image checks run the native fixtures
 `tests/w3_math.syl`, `tests/w3_glass.syl`, `tests/nature.syl` and
 `./demo/build_material_live.sh --test`. Run
-`python3 tests/check_optics_mutations.py` to verify the optics fixture
+`kintsura legacy check-optics` to verify the optics fixture
 rejects broken builds that still compile.

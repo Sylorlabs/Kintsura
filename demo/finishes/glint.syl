@@ -1,0 +1,10 @@
+// In site.syl, return ui.tagged(f, 1) from a finish. The tag can be
+// shared with a physical law. Use a non-fibre finish such as oil paint
+// to get a pressure mark from the default law.
+pub fn shade_1(lit: f64, paint: f64, memory: f64, bend_x: f64, x: f64, y: f64) f64 {
+    let strength: f64 = 0.7; // @tune 0 1 0.01 "ratio" "Light caught by a pressure mark"
+    let fleck: f64 = fx_noise(x * 0.32, y * 0.32);
+    let angle: f64 = fx_wave(0.017 * x + 0.021 * y + 0.37 * bend_x);
+    let fire: f64 = (paint + 0.2) * (0.37 + 0.14 * angle + 0.73 * fleck);
+    return fx_mix(lit, fire, strength * memory);
+}

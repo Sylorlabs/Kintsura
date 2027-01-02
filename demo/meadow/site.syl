@@ -1,0 +1,39 @@
+// Same layout and fixed physical grid at every load. Each seed and
+// each control history stays attached to its own numeric ID.
+@import("../../zk/site.syl") as ui
+
+fn cell(i: i32) void {
+    let s: []u8 = _zag_i64_to_str(i as i64);
+    let f: ui.Finish = ui.grass();
+    f.wind = 0.36 + 0.063 * ((i % 11) as f64);
+    if (i % 3 == 0) { f.tint = "#40692D"; }
+    if (i % 3 == 1) { f.tint = "#537F20"; }
+    if (i % 3 == 2) { f.tint = "#326536"; }
+    ui.button(s, s, "grass", f);
+    _zag_str_free(s);
+}
+
+pub fn main() i32 {
+    ui.page("Meadow · 100 running simulations","A stress scene with one hundred separate grass controls.","en");
+    ui.html("<main><header><h1>Meadow</h1><div>");
+    ui.tools();
+    ui.action("pause", "Pause motion");
+    ui.action("reset", "Reset");
+    ui.settings();
+    ui.html("</div></header>");
+    ui.model("presses","count_press",0);
+    ui.layer("meadow");
+    let i: i32 = 1;
+    while (i <= 100) {
+        cell(i);
+        i = i + 1;
+    }
+    ui.end_layer();
+    ui.html("<footer><span>100 independent surfaces</span>");
+    ui.readout("Activations");
+    ui.html("</footer>");
+    ui.end_model();
+    ui.html("</main>");
+    ui.end_page();
+    return 0;
+}

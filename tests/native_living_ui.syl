@@ -1,0 +1,44 @@
+// Full host integration, built separately with the same platform
+// frameworks as the rest of Kintsura. Runs without opening a window.
+@import("../zk.syl") as zk
+@import("../zk/living_ui.syl") as live
+@import("../zk/site.syl") as site
+
+fn exercise(ui: @borrows_mut *zk.Ui, pool: @borrows_mut *live.Controls) i32 {
+    let x: f64 = 0.0;
+    let y: f64 = 0.0;
+    let i: i32 = 0;
+    while (i < 5) {
+        let down: bool = i == 1 || i == 3;
+        let tool: i32 = 0;
+        if (i >= 3) { tool = 1; }
+        zk.test_pointer(ui, x, y, down);
+        if (!zk.frame(ui)) { return 1; }
+        live.begin(pool, ui.*.io.dt);
+        zk.screen(ui);
+        let tap: bool = live.control(pool, ui, 41, "Plant", zk.Btn.primary, site.frost(), tool);
+        let id: i32 = zk.last(ui);
+        let second: bool = live.control(pool, ui, 42, "Harvest", zk.Btn.secondary, site.grass(), 0);
+        zk.close(ui);
+        zk.settle(ui);
+        let box: zk.Rect = zk.frame_of(ui, id);
+        if (box.w < 1.0 || box.h < 1.0) { return 2; }
+        x = box.x + 0.5 * box.w;
+        y = box.y + 0.5 * box.h;
+        if (second || tap != (i == 2)) { return 3 + i; }
+        if (i > 0 && pool.*.visible != 2) { return 8; }
+        i = i + 1;
+    }
+    if (live.mean(pool, 41, 7) <= 0.0 || live.mean(pool, 41, 5) <= 0.0) { return 9; }
+    if (live.mean(pool, 42, 7) != 0.0 || live.mean(pool, 42, 5) != 0.0) { return 10; }
+    return 0;
+}
+
+fn main() i32 {
+    let ui: zk.Ui = zk.ui_new_headless(zk.Device.desktop);
+    let pool: live.Controls = live.init(2, 17, 7);
+    let result: i32 = exercise(&ui, &pool);
+    live.destroy(&pool);
+    zk.ui_free(&ui);
+    return result;
+}

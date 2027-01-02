@@ -1,0 +1,214 @@
+@import("legacy_mesh.syl")
+@import("legacy_png.syl")
+
+fn ensure(ok: bool,info: []u8) void { if (!ok) { fail(info); } }
+
+fn snapshot(root: []u8,dir: []u8) void {
+    legacy_copy(path(root,"sylor.mod"),dir);
+    legacy_copy(path(root,"core"),dir);
+    legacy_copy(path(root,"render"),dir);
+    legacy_copy(path(root,"zk"),dir);
+    run(cat("mkdir ",quote(path(dir,"demo"))));
+}
+
+fn catalog_check(root: []u8,dir: []u8,live: bool) void {
+    snapshot(root,dir);
+    let bin: []u8=cat(quote(_zag_arg(0))," materials ");
+    let output: []u8=path(dir,"catalog.json");
+    let args: []u8="--json"; if (live) { args="--live --json"; }
+    run(tri(cat(bin,args)," > ",quote(output)));
+    let doc: JsonDocument=json_parse_value(read(output));
+    let records: JsonValue=json_value_at(doc,doc.root);
+    ensure(doc.ok==1 && records.kind==json_kind_array() && records.child_count>0,"Invalid material catalog");
+    if (!live) {
+        let file: []u8=path(dir,"error");
+        let status: i32=_zag_exec_cmd(tri(bin,"tuf 2> ",quote(file)));
+        ensure(status==2 && contains(read(file),"turf"),"Missing closest preset suggestion");
+    }
+    let imports: Buf=buf();
+    add(&imports,"@import(\"../core/math.syl\") as m\n@import(\"../zk/material.syl\") as mat\n");
+    add(&imports,"@import(\"../render/glass.syl\") as glass\n@import(\"../zk/presets.syl\") as p\n");
+    add(&imports,"@import(\"../render/hdr.syl\") as hdr\n@import(\"../zk/terrain.syl\") as terrain\n");
+    let tests: Buf=buf(); add(&tests,"fn main() i32 {\n");
+    let names: Strings=strings();
+    let i: i32=0;
+    while (i<records.child_count) {
+        let index: i32=json_value_child(doc,doc.root,i);
+        let name: []u8=json_value_at(doc,json_object_find(doc,index,"name")).text;
+        ensure(name.len>0 && word_end(name,0)==name.len && position(names,name)<0,"Invalid preset name");
+        append(&names,name);
+        let source: []u8=tri("demo/",name,".syl");
+        let call: []u8=cat(bin,quote(name));
+        if (live) {
+            run(tri(call," --live > ",quote(path(dir,source))));
+            compile_legacy(dir,source,name,"--analyze-strict");
+            run(quote(path(dir,name)));
+            _zag_println(cat("PASS ",name));
+            i=i+1; continue;
+        }
+        run(tri(call," --example > ",quote(path(dir,source))));
+        add(&imports,tri("@import(\"",name,tri(".syl\") as e_",name,"\n")));
+        let block: Buf=buf();
+        if (json_value_at(doc,json_object_find(doc,index,"reads_backdrop")).boolean==1) {
+            add(&block,"    let gN: glass.Glass = e_NAME.custom(16.0, 8.0, 64.0, 32.0);\n");
+            add(&block,"    if (gN.x != 16.0 || gN.h != 32.0) { return RC; }\n");
+        } else {
+            add(&block,"    let aN: mat.Surface = e_NAME.custom(16.0, 8.0);\n");
+            add(&block,"    if (m.abs_d(m.v3_len(aN.normal) - 1.0) > 0.000001) { return RC; }\n");
+        }
+        let controls: i32=json_object_find(doc,index,"controls");
+        if (controls>=0) {
+            let radius: i32=json_object_find(doc,controls,"radius");
+            let value: JsonValue=json_value_at(doc,json_object_find(doc,radius,"default"));
+            let number: JsonFloatResult=json_parse_float(value.text);
+            ensure(value.kind==json_kind_number() && number.ok==1 && number.value>0.0,"Expected positive brush radius");
+            let adv: []u8=tri("demo/advanced_",name,".syl");
+            run(tri(call," --example --advanced > ",quote(path(dir,adv))));
+            add(&imports,tri("@import(\"advanced_",name,tri(".syl\") as advanced_",name,"\n")));
+            add(&block,"    let bN: mat.Surface = advanced_NAME.custom(80.0, 73.0, 32.0, 60.0, 220.0, 92.0, 0.08);\n");
+            add(&block,"    let cN: mat.Surface = p.NAME(80.0, 73.0, 32.0, 60.0, 220.0, 92.0, 0.08);\n");
+            add(&block,tri("    if (m.v3_len(m.v3_sub(bN.normal,cN.normal)) > 0.000001) { return ",num(30+i),"; }\n"));
+        }
+        add(&tests,replace(replace(replace(text(block),"NAME",name),"RC",num(i+1)),"N",num(i)));
+        i=i+1;
+    }
+    if (live) {
+        ensure(position(names,"clear")>=0 && position(names,"gel")>=0 && position(names,"molasses")>=0 && position(names,"enamel")>=0,"Missing live recipe");
+        return;
+    }
+    add(&tests,read(path(root,"tests/legacy_presets.syl.txt")));
+    write(path(dir,"demo/check.syl"),cat(text(imports),text(tests)));
+    compile_legacy(dir,"demo/check.syl","check","");
+    run(quote(path(dir,"check")));
+    _zag_println(tri("PASS ",num(names.n)," generated examples and native material checks"));
+}
+
+// The original study and stage writers produce RGB8 with filter zero.
+// Validate CRCs, decompression size and row filter before reading pixels.
+fn rgb_readback(file: []u8,w: i32,h: i32) ZlibInflateResult {
+    let dims: Size=png_dimensions(file);
+    let source: []u8=read(file);
+    ensure(dims.width==w && dims.height==h && at(source,25)==2,"Unexpected RGB screenshot dimensions");
+    let z: Buf=buf(); let pos: i32=8;
+    while (pos+12<=source.len) {
+        let size: i32=png_word(source,pos) as i32;
+        if (starts(source,pos+4,"IDAT")) { add(&z,source[pos+8..pos+8+size]); }
+        pos=pos+12+size;
+    }
+    let stride: i32=w*3+1;
+    let data: ZlibInflateResult=zlib_inflate(text(z),(h*stride) as i64);
+    ensure(data.error==ZlibInflateError.none && data.bytes.len==h*stride,"Unexpected pixel count");
+    let y: i32=0;
+    while (y<h) { ensure(data.bytes.data[y*stride]==0,"Expected unfiltered scanlines"); y=y+1; }
+    return data;
+}
+
+fn panel_mesh(x1: i32,y1: i32,x2: i32,y2: i32,z: i32) []u8 {
+    let b: Buf=buf(); le_write(&b,4,4); le_write(&b,6,4);
+    let i: i32=0;
+    while (i<4) {
+        let x: i32=x1; let y: i32=y1;
+        if (i==1 || i==2) { x=x2; }
+        if (i>1) { y=y2; }
+        le_write(&b,x as i64,2); le_write(&b,y as i64,2); le_write(&b,z as i64,2);
+        i=i+1;
+    }
+    i=0;
+    while (i<4) { byte(&b,0); byte(&b,0); byte(&b,129); byte(&b,127); i=i+1; }
+    le_write(&b,0,2);le_write(&b,1,2);le_write(&b,2,2);
+    le_write(&b,0,2);le_write(&b,2,2);le_write(&b,3,2);
+    return text(b);
+}
+
+fn study_check(root: []u8,dir: []u8) void {
+    snapshot(root,dir);
+    let guide: []u8=read(path(root,"docs/MESH.md"));
+    let fence: []u8="```";
+    let start: i32=seek(guide,0,cat(fence,"syl\n"))+7;
+    let end: i32=seek(guide,start,fence);
+    ensure(start>=7 && end>start,"Missing study code in docs/MESH.md");
+    let src: []u8=guide[start..end];
+    src=insert(src,"480,400","100,80");
+    src=insert(src,"-0.67","0.0"); src=insert(src,"0.22","0.0"); src=insert(src,"0.47","0.5");
+    src=insert(src,"0xDB8674","0xFF0000"); src=insert(src,"0xF9E3C8","0x00FF00");
+    run(cat("mkdir ",quote(path(dir,"out"))));
+    write(path(dir,"demo/study.syl"),src);
+    compile_legacy(dir,"demo/study.syl","study","--analyze-strict");
+    let command: []u8=tri("cd ",quote(dir)," && ./study");
+    let file: []u8=path(dir,"out/cutaway.png");
+    write(path(dir,"cortex.bin"),panel_mesh(600,400,1000,0,200));
+    let shell: []u8=path(dir,"cranium.bin"); let bytes: []u8=panel_mesh(600,400,1000,0,0);
+    ensure(_zag_exec_cmd(command)==2 && !exists(file),"Accepted a missing mesh");
+    write(shell,bytes[0..bytes.len-1]);
+    ensure(_zag_exec_cmd(command)==2 && !exists(file),"Accepted a truncated mesh");
+    write(shell,bytes); run(command);
+    let decoded: ZlibInflateResult=rgb_readback(file,100,80);
+    let p: *u8=decoded.bytes.data;
+    let y: i32=0;
+    while (y<80) {
+        let x: i32=0;
+        while (x<100) {
+            let i: i32=y*301+1+x*3;
+            let r: i32=p[i] as i32; let g: i32=p[i+1] as i32; let b: i32=p[i+2] as i32;
+            let ok: bool=r==20 && g==18 && b==24;
+            if (x>=14 && x<86 && y>=4 && y<76) { ok=(x<50 && g>r+50) || (x>=50 && r>g+50); }
+            if (!ok) { fail(tri("Unexpected study pixel at ",num(x),cat(",",num(y)))); }
+            x=x+1;
+        }
+        y=y+1;
+    }
+    _zag_println("PASS study framing, foreground occlusion, missing and truncated files");
+}
+
+// Rebuild the control and each mutation in an independent location.
+// Confirm the assertion IDs as well as status and the terminal summary.
+fn optics_trial(root: []u8,trial: i32) void {
+    let dir: []u8=temporary();
+    let files: Strings=split("sylor.mod tests/w3_glass.syl render/glass.syl render/sdf.syl render/hdr.syl core/math.syl core/alloc.syl"," ");
+    let labels: Strings=split("baseline|constant lens strength|negative partial-coverage depth|missing squircle root derivative","|");
+    let wanted: []u8="";
+    run(tri("cd ",quote(dir)," && mkdir tests render core"));
+    let i: i32=0;
+    while (i<files.n) {
+        let name: []u8=files.data[i]; let src: []u8=read(path(root,name));
+        if (i==2 && trial==1) {
+            src=insert(src,"thick * g.refr * lens_strength(g.ior)","thick * g.refr * 0.42");
+            wanted="145";
+        }
+        if (i==2 && trial==2) {
+            src=insert(src,"m.max_d(0.0 - s.d, 0.5 * c)","0.0 - s.d");
+            wanted="173";
+        }
+        if (i==3 && trial==3) {
+            src=insert(src,"m.pow_d(ax / f, n - 1.0)","n * m.pow_d(ax, n - 1.0)");
+            src=insert(src,"m.pow_d(ay / f, n - 1.0)","n * m.pow_d(ay, n - 1.0)");
+            wanted="210 220";
+        }
+        write(path(dir,name),src);
+        i=i+1;
+    }
+    compile_legacy(dir,"tests/w3_glass.syl","glass","");
+    let rc: i32=_zag_exec_cmd(tri("cd ",quote(dir)," && (ulimit -t 60; ./glass) >run.log"));
+    let output: []u8=read(path(dir,"run.log"));
+    let rows: Strings=split(output,"\n"); let codes: Strings=strings();
+    let summary: Strings=strings(); i=0;
+    while (i<rows.n) {
+        let line: []u8=rows.data[i]; i=i+1;
+        if (starts(line,0,"  FAIL ")) { append(&codes,trim(line[7..line.len])); }
+        if (trim(line).len>0) { append(&summary,line); }
+    }
+    let bad: i32=0; let verdict: []u8="PASS";
+    if (trial>0) { bad=1; verdict="FAIL"; }
+    let ok: bool=rc==bad && summary.n>=2 && eq(summary.data[summary.n-1],cat("W3-5 GLASS: ",verdict)) &&
+        eq(summary.data[summary.n-2],cat("W3-5 GLASS failures=",num(codes.n)));
+    let required: Strings=split(wanted," ");
+    i=0;
+    while (i<required.n) { if (position(codes,required.data[i])<0) { ok=false; } i=i+1; }
+    if (!ok || (trial==0 && codes.n!=0)) { fail(tri(labels.data[trial]," failed\n",output)); }
+    _zag_println(tri("PASS ",labels.data[trial],cat(" · expected assertions ",num(codes.n))));
+    release_temporary(dir);
+}
+fn check_optics(root: []u8) void {
+    let i: i32=0;
+    while (i<4) { optics_trial(root,i); i=i+1; }
+}

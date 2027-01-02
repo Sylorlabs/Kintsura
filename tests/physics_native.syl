@@ -1,0 +1,35 @@
+extern fn _zag_malloc(n:i32) *i8 @alloc @panic;
+extern fn _zag_free(p:@consumes *i8) void @alloc;
+extern fn _zag_write_file(path:@borrows []u8, data:@borrows []u8) i32 @io;
+extern fn _zag_argc() i32;
+extern fn _zag_arg(i:i32) []u8 @io;
+extern fn _zag_strcmp(a:[]u8,b:[]u8) i32;
+extern fn _zag_eprintln(s:@borrows []u8) void @io;
+extern fn _zag_exit(code:i32) void @io;
+// The driver compiles this once per application rule, in an isolated directory.
+fn main() i32 {
+    let p:*f64=_zag_malloc(17*8) as *f64;
+    let a:*f64=_zag_malloc(3072*8) as *f64;
+    let b:*f64=_zag_malloc(3072*8) as *f64;
+    let c:*f64=_zag_malloc(3072*8) as *f64;
+    let log:*f64=_zag_malloc((162*742+216*598)*8) as *f64;
+    let quick:bool=_zag_argc()==1;
+    let custom:bool=!quick && _zag_strcmp(_zag_arg(1),"afterglow")==1;
+    replay_cases(p,a,b,c,log);
+    rule_checks(custom,p,a,b,c);
+    if (!custom) {
+        motion_checks(p,a,b,c);
+        cadence_checks(p,a,b,c);
+        contact_checks(p,a,b,c,log);
+        blade_checks(a,log);
+        if (quick) { wind_checks(1024); } else { wind_checks(1000000); }
+        gesture_checks(quick,p,a,b,c);
+        pigment_checks(p,a,b,c); ripple_checks(p,a,b,c);
+    }
+    _zag_free(log as *i8);
+    _zag_free(c as *i8);
+    _zag_free(b as *i8);
+    _zag_free(a as *i8);
+    _zag_free(p as *i8);
+    return 0;
+}

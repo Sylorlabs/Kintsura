@@ -1,0 +1,12 @@
+pub fn check_wind(n:i32, phases:@borrows *f64, reference:@borrows_mut *f64,
+    candidate:@borrows_mut *f64) i32 {
+    unsafe {
+        let i:i32=0;
+        while (i<n) {
+            reference[i]=living_wave(phases[i]);
+            candidate[i]=living_wind_wave(phases[i]);
+            i=i+1;
+        }
+    }
+    return n;
+}

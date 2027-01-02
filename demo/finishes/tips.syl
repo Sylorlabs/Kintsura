@@ -1,0 +1,11 @@
+// In site.syl, return ui.tagged(f, 1) from a grass or velvet finish.
+// Pigment travels with its own strand as it bends.
+pub fn shade_1(lit: f64, paint: f64, along: f64, across: f64, variation: f64,
+    wet: f64, bend_x: f64, bend_y: f64, facing: f64) f64 {
+    let strength: f64 = 0.8; // @tune 0 1 0.01 "ratio" "Strength of the coloured tips"
+    let tip: f64 = fx_smooth(0.43 + 0.4 * variation, 1.0, along);
+    let tilt: f64 = fx_abs(bend_x) + 0.56 * bend_y;
+    let glint: f64 = 1.0 - fx_abs(across * 0.47 + facing + 0.16);
+    let light: f64 = 0.78 + tilt + 0.53 * wet + 0.37 * glint;
+    return fx_mix(lit, paint * light, tip * strength);
+}

@@ -1,0 +1,6 @@
+// Each activation calls this public function in the compiled application.
+// 'action' is the one-based control index. 'amount' is 1 for a button or the
+// value of a slider. Coverage and wetness come from the simulation.
+pub fn count(value: i32, action: i32, amount: i32, coverage: i32, wetness: i32) i32 {
+    return value + amount;
+}
