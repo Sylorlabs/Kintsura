@@ -1,0 +1,86 @@
+// Source-only candidate. Exercise the existing native control, semantic
+// registry and material shading APIs without a window or a renderer.
+@import("../zk/controls.syl") as ctl
+@import("../zk/talkback.syl") as tb
+@import("../core/math.syl") as m
+@import("../zk/material.syl") as mat
+@import("finish_control_model.syl") as model
+
+fn finish(value: i32) mat.Surface {
+    return mat.surface(m.v3(0.5, 0.5, 0.5), m.v3(0.0, 0.0, 1.0),
+        model.finish_roughness(value), 1.0, m.v3(0.0, 0.0, 0.0));
+}
+
+fn material_response() i32 {
+    let polished: mat.Surface = finish(0);
+    let brushed: mat.Surface = finish(100);
+    if (polished.roughness != 0.125 || brushed.roughness != 0.90625) { return 1; }
+    let middle: mat.Surface = finish(50);
+    if (middle.roughness != 0.515625) { return 2; }
+    if (polished.base.x != brushed.base.x || polished.base.y != brushed.base.y ||
+        polished.base.z != brushed.base.z || polished.metal != brushed.metal ||
+        polished.normal.z != brushed.normal.z) { return 3; }
+    let eye: m.V3 = m.v3(0.0, 0.0, 1.0);
+    let ambient: m.V3 = m.v3(0.0, 0.0, 0.0);
+    let reflection: m.V3 = m.v3(1.0, 1.0, 1.0);
+    let a: m.V3 = mat.indirect(polished, eye, ambient, reflection);
+    let b: m.V3 = mat.indirect(brushed, eye, ambient, reflection);
+    if (!(a.x > b.x && b.x > 0.0)) { return 4; }
+    return 0;
+}
+
+fn controls(tree: @borrows_mut *tb.Registry) i32 {
+    let fader: ctl.Control = ctl.fader(0.5);
+    let reference: ctl.Control = ctl.fader(0.25);
+    if (!ctl.configure(&fader, 0.0, 100.0, 50.0, 1.0, false) ||
+        !ctl.configure(&reference, 0.0, 100.0, 25.0, 1.0, false)) { return 10; }
+    ctl.nudge(&fader, 1);
+    if (fader.value != (model.finish_reduce(50, 2, 0) as f64) ||
+        reference.value != 25.0) { return 11; }
+
+    // A competing contact and a canceled gesture cannot change the saved value.
+    if (!ctl.down(&fader, 7, 20.0, 100.0, false) || fader.value != 20.0) { return 12; }
+    if (ctl.down(&fader, 8, 100.0, 100.0, false) || fader.value != 20.0 ||
+        ctl.drag(&fader, 8, 100.0, false) || fader.value != 20.0 ||
+        reference.value != 25.0) { return 13; }
+    if (!ctl.drag(&fader, 7, 80.0, false) || fader.value != 80.0) { return 14; }
+    if (!ctl.cancel(&fader, 7) || fader.value != 51.0 ||
+        ctl.up(&fader, 7) || reference.value != 25.0) { return 15; }
+    if (!ctl.down(&fader, 9, 0.0, 100.0, false) ||
+        !ctl.drag(&fader, 9, 100.0, false) || !ctl.up(&fader, 9) ||
+        fader.value != 100.0) { return 16; }
+    ctl.nudge(&fader, -1);
+    if (fader.value != (model.finish_reduce(100, 3, 0) as f64)) { return 17; }
+    if (!ctl.set_value(&fader, -5.0) || fader.value != 0.0) { return 18; }
+    ctl.reset(&fader);
+    if (fader.value != (model.finish_reduce(0, 6, 0) as f64)) { return 19; }
+
+    // Semantic IDs do not depend on positions or the order of registration.
+    tb.begin(tree);
+    if (ctl.publish(tree, "material.finish.reference", &reference, true, true) != tb.OK() ||
+        ctl.publish(tree, "material.finish.roughness", &fader, true, true) != tb.OK()) { return 20; }
+    let target: tb.Target = tb.lookup(tree, "material.finish.roughness");
+    if (tb.assert_value(tree, target, 0.5, 0.00001) != tb.OK()) { return 21; }
+    if (ctl.apply(&fader, tb.set_slider(tree, target, 0.8)) != tb.OK() ||
+        fader.value != (model.finish_reduce(50, 1, 80) as f64) ||
+        reference.value != 25.0) { return 22; }
+    let changed: mat.Surface = finish(fader.value as i32);
+    if (changed.roughness != 0.75) { return 23; }
+
+    tb.begin(tree);
+    if (ctl.publish(tree, "material.finish.roughness", &fader, false, true) != tb.OK() ||
+        ctl.publish(tree, "material.finish.reference", &reference, true, true) != tb.OK()) { return 24; }
+    if (ctl.apply(&fader, tb.set_slider(tree, target, 0.0)) != tb.STALE()) { return 25; }
+    if (ctl.apply(&fader, tb.replay_step(tree, "material.finish.roughness", tb.SET_SLIDER(), 0.0, 0.0)) != tb.DISABLED()) { return 26; }
+    if (fader.value != 80.0 || reference.value != 25.0) { return 27; }
+    return 0;
+}
+
+fn main() i32 {
+    let result: i32 = material_response();
+    if (result != 0) { return result; }
+    let tree: tb.Registry = tb.init();
+    let status: i32 = controls(&tree);
+    tb.deinit(&tree);
+    return status;
+}
