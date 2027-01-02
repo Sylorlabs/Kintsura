@@ -1,0 +1,24 @@
+// Pure portable state contract for a professional material finish control.
+// The 0..100 roughness setting maps to dyadic values, so host parity is exact.
+fn finish_bound(value: i32) i32 {
+    if (value < 0) { return 0; }
+    if (value > 100) { return 100; }
+    return value;
+}
+
+// Actions: set, increment, decrement, minimum, maximum, restore home.
+// Unknown action preserves the clamped value. Arithmetic follows clamping.
+pub fn finish_reduce(value: i32, action: i32, amount: i32) i32 {
+    let current: i32 = finish_bound(value);
+    if (action == 1) { return finish_bound(amount); }
+    if (action == 2) { return finish_bound(current + 1); }
+    if (action == 3) { return finish_bound(current - 1); }
+    if (action == 4) { return 0; }
+    if (action == 5) { return 100; }
+    if (action == 6) { return 50; }
+    return current;
+}
+
+pub fn finish_roughness(value: i32) f64 {
+    return 0.125 + (finish_bound(value) as f64) / 128.0;
+}
